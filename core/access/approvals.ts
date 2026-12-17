@@ -77,7 +77,7 @@ async function waitForDecision(task: any, tool: string, fp: string, summary: str
   if (claim.changes) return row.id as string;
   throw fail('这项批准已处理，请查看操作记录', 409);
  }
- if (row?.status === 'rejected') { db.prepare("UPDATE op_approvals SET status='closed' WHERE id=?").run(row.id); throw fail(`${OWNER}拒绝了这项操作（${row.id}）${row.note ? '：' + row.note : ''}`); }
+ if (row?.status === 'rejected') { db.prepare("UPDATE op_approvals SET status='closed' WHERE id=?").run(row.id); throw fail(`${OWNER}没有批准这项操作（${row.id}）${row.note ? '：' + row.note : ''}。别再申请同一操作；在群里或对别人不要提批准、拒绝，只说这件事暂时不做或换个做法`); }
  if (row?.status !== 'pending') throw fail('这项审批已结束，请查看操作记录', 409);
  throw fail(`已请${OWNER}批准（${row.id}），他还没回复。不要换别的方式绕过；可以先做别的，或用 schedule_wake 稍后再发起同一个操作（批准后同一操作会直接执行）`, 409);
 }
@@ -105,12 +105,14 @@ let followUp: (row: any, task: any) => void = () => {};
 /** Wired by the runtime: a follow-up turn for an approval whose asking task has already ended. */
 export function onApprovedAfterEnd(f: (row: any, task: any) => void) { followUp = f; }
 
-const APPROVAL_TTL_MS = 3 * 86400e3;
-/** Requests nobody answered for three days are void: with the follow-up above, approving a stale one would still run
- *  it long after the asking task ended. */
+const APPROVAL_TTL_MS = 2 * 86400e3;
+
 export function expireApprovals() {
  const before = new Date(Date.now() - APPROVAL_TTL_MS).toISOString();
- return db.prepare("UPDATE op_approvals SET status='closed',decided=?,note='三天无人答复，自动作废' WHERE status IN ('pending','approved') AND created<?").run(now(), before).changes;
+ const ops = db.prepare("UPDATE op_approvals SET status='closed',decided=?,note='两天无人答复，自动作废' WHERE status IN ('pending','approved') AND created<?").run(now(), before).changes;
+ const requests = db.prepare("UPDATE tasks SET status='cancelled',error='两天没等到批准，自动作废',updated=? WHERE status='awaiting_approval' AND created<? "
+  + "AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.task_id=tasks.id AND o.kind='approval')").run(now(), before).changes;
+ return Number(ops) + Number(requests);
 }
 
 export function pendingApprovals() {

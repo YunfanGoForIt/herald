@@ -9,7 +9,9 @@
 // cross-company read, so it cannot be posted where that audience may not see it.
 // Entry points: recordEpisode (a task finished) and backfillEpisodes; memoryFor (the block attached to a new message);
 // recall (the recall tool); episodeScope / recallScopes / keywords for other modules.
-import {db, now} from '../store.ts';
+import {db, now, root, hash} from '../store.ts';
+import {join} from 'node:path';
+import {existsSync, mkdirSync, readFileSync, chownSync, cpSync, rmSync, readdirSync, statSync} from 'node:fs';
 import {channelOf} from '../channel.ts';
 import {kbSearch} from './kb.ts';
 import {AGENT, OWNER, TZ_LABEL, localTime, profile, tzOffset} from '../profile.mjs';
@@ -60,6 +62,14 @@ function attachScopes(t: any): string[] {
 }
 
 const SILENT = /^\s*(\[静默\]|静默|NO_REPLY)\s*$/;
+const SENT_MESSAGES_SQL = "SELECT body FROM outbox WHERE task_id=? AND kind='message' AND status='sent' ORDER BY created";
+
+export function spokenResult(t: any): string {
+ const result = String(t?.result || '').trim();
+ if (result && !SILENT.test(result)) return result;
+ const sent = (db.prepare(SENT_MESSAGES_SQL).all(t.id) as any[]).map(r => String(r.body)).join('\n\n').trim();
+ return sent || result;
+}
 /** The person's request without the system's framing paragraphs (【…】 blocks added for the CLI and wakes). */
 function requestText(t: any) {
  const parts = String(t.prompt || '').split(/\n\n+/)
@@ -124,7 +134,7 @@ const UPSERT_EPISODE = `INSERT INTO episodes(task_id,scope,chat_id,place,asker,a
 export function recordEpisode(taskId: string) {
  const t: any = db.prepare('SELECT * FROM tasks WHERE id=?').get(taskId);
  if (!t) return;
- const o = origin(t), result = String(t.result || '').trim();
+ const o = origin(t), result = spokenResult(t);
  const drop = () => dropEpisode(t.id);
  const kept = () => leftTraces(t);
  if (t.mode === 'distill' || o.test || (t.executor === 'direct' && !kept())) return drop();
@@ -351,4 +361,71 @@ export function recall(w: any, b: any) {
  }));
  return {count: ranked.length, items,
   hint: ranked.length ? '用 id 读一条的全文（原始请求、完整答复、工具调用）' : '没找到：换个关键词（人名、项目名、作业号），或去掉日期/范围条件'};
+}
+
+
+
+const MEMORY_UID = 10001;
+const MEMORY_INDEX_MAX = 25000;
+export function memoryDirFor(t: any): string | null {
+ const o = origin(t);
+ if (o.test || t.mode === 'distill' || fromHook(o)) return null;
+
+ if (o.implicit || !['', '[]'].includes(String(t.taint ?? ''))) return null;
+
+ const owner = (!!o.isOwner || o.platform === 'dashboard' || o.cliUser === 'owner') && (!o.chatId || !!o.isPrivate);
+ const scope = owner ? 'owner'
+  : o.cliUser ? 'cli-' + hash(String(o.cliUser)).slice(0, 12)
+  : o.chatId && !o.isPrivate ? 'chat-' + hash(String(o.chatId)).slice(0, 12)
+  : o.senderId ? 'person-' + hash(String(o.senderId)).slice(0, 12) : null;
+ if (!scope) return null;
+ const dir = join(root, 'spaces', t.space_id, 'agent-memory', scope);
+ if (!existsSync(dir)) {
+  mkdirSync(dir, {recursive: true, mode: 0o770});
+  try { chownSync(dir, MEMORY_UID, MEMORY_UID); } catch {}
+ }
+ return dir;
+}
+/** MEMORY.md for harnesses that don't load it themselves. */
+export function memoryIndex(dir: string | null): string {
+ if (!dir) return '';
+ const f = join(dir, 'MEMORY.md');
+ return existsSync(f) ? readFileSync(f, 'utf8').slice(0, MEMORY_INDEX_MAX) : '';
+}
+
+// A turn that ends tainted (it read what this audience may not see: lifecycle.ts) must not leave it in the audience's
+// notes: the folder is copied when the turn starts and put back if it ends so. The owner's own folder needs none.
+const SNAP_DAY_MS = 24 * 3600e3;
+const snapOf = (dir: string, taskId: string) => join(dir, '..', `.snap-${taskId}`);
+export function snapshotMemory(dir: string | null, taskId: string) {
+ if (!dir || dir.endsWith('/owner')) return;
+ const parent = join(dir, '..');
+ for (const f of readdirSync(parent)) {
+  if (!f.startsWith('.snap-')) continue;
+  try { if (Date.now() - statSync(join(parent, f)).mtimeMs > SNAP_DAY_MS) rmSync(join(parent, f), {recursive: true, force: true}); } catch {}
+ }
+ const snap = snapOf(dir, taskId);
+ rmSync(snap, {recursive: true, force: true});
+ cpSync(dir, snap, {recursive: true, preserveTimestamps: true});
+}
+// The copy is made by the service: hand the folder back to the harness's user.
+function giveToHarness(dir: string) {
+ try { chownSync(dir, MEMORY_UID, MEMORY_UID); } catch { return; }
+ for (const f of readdirSync(dir, {withFileTypes: true})) {
+  const p = join(dir, f.name);
+  if (f.isDirectory()) giveToHarness(p);
+  else try { chownSync(p, MEMORY_UID, MEMORY_UID); } catch {}
+ }
+}
+/** At the end of the turn: back to the copy when the turn ended tainted, else drop the copy. */
+export function settleMemory(dir: string | null, taskId: string, tainted: boolean) {
+ if (!dir) return;
+ const snap = snapOf(dir, taskId);
+ if (!existsSync(snap)) return;
+ if (tainted) {
+  rmSync(dir, {recursive: true, force: true});
+  cpSync(snap, dir, {recursive: true, preserveTimestamps: true});
+  giveToHarness(dir);
+ }
+ rmSync(snap, {recursive: true, force: true});
 }

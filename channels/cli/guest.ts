@@ -23,7 +23,9 @@ export function startGuestForwards(gateway: string) {
  }
 }
 
-// CLI accounts: the owner (id 'owner') and friends. Keys are stored hashed; a friend has no access until approved.
+
+db.exec(`CREATE TABLE IF NOT EXISTS cli_links(platform TEXT NOT NULL, app_id TEXT NOT NULL, sender_id TEXT NOT NULL, user_id TEXT NOT NULL,
+ created TEXT NOT NULL, PRIMARY KEY(platform, app_id, sender_id))`);
 db.exec(`CREATE TABLE IF NOT EXISTS cli_users(id TEXT PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'friend',
  status TEXT NOT NULL DEFAULT 'pending', open_id TEXT UNIQUE, daily INTEGER NOT NULL DEFAULT 100,
  note TEXT NOT NULL DEFAULT '', created TEXT NOT NULL);
