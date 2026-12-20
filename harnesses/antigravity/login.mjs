@@ -54,15 +54,34 @@ const timer = setInterval(() => {
  }
 }, 1000);
 
+let finished = false;
+const finish = () => {
+ if (finished) return;
+ finished = true;
+ clearInterval(timer);
+ clearTimeout(timeoutTimer);
+ rmSync(DIR, {recursive: true, force: true});
+};
+const timeoutTimer = setTimeout(() => {
+ state.phase = 'failed';
+ state.error = '登录超时（10 分钟），请重新发起';
+ save();
+ try { p.kill('SIGTERM'); } catch {}
+ finish();
+}, 10 * 60 * 1000);
+
 p.on('error', () => {
  state.phase = 'failed';
  state.error = 'Antigravity (agy) 登录进程未启动';
  save();
- clearInterval(timer);
+ finish();
 });
 
 p.on('close', async code => {
  clearInterval(timer);
+ clearTimeout(timeoutTimer);
+ if (finished) return;
+ finished = true;
  try {
   if (code !== 0) throw Error('登录未完成，请重新发起 Google 登录流程');
   await exec(BIN, ['login', '--status'], {cwd: DIR, env, timeout: 30000});

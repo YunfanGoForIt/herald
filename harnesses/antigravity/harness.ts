@@ -5,7 +5,7 @@
 // The binary is a shared host tool: /srv/herald/tools/antigravity/bin/agy → /opt/tools/antigravity/bin/agy.
 //
 // Entry point: the default export (the harness definition the core loads); the relay (GET/POST /gemini/*) is in brokerRoutes.
-import {existsSync, readFileSync, writeFileSync, mkdirSync} from 'node:fs';
+import {existsSync, readFileSync, writeFileSync, mkdirSync, statSync} from 'node:fs';
 import {execFile, execFileSync} from 'node:child_process';
 import {promisify} from 'node:util';
 import {join} from 'node:path';
@@ -16,7 +16,6 @@ import {clearHarnessDown, credential, db, defineHarness, event, keyRefused, mont
 const exec = promisify(execFile);
 const BIN = join(root, 'tools', 'antigravity', 'bin', 'agy');
 const LOGIN_HOME = join(root, 'control', 'agy-login');
-const LOGIN_FLAG = join(LOGIN_HOME, '.gemini', 'antigravity-cli');
 const STATUS_FILE = join(root, 'control', 'agy-login-status.json');
 const DEFAULT_ENDPOINT = 'https://generativelanguage.googleapis.com';
 
@@ -24,14 +23,21 @@ const agyLoginState = () => {
  try { return JSON.parse(readFileSync(STATUS_FILE, 'utf8')); }
  catch { return {phase: 'not_started'}; }
 };
+let cachedAgyVersion: {mtime: number, value: string | null} | null = null;
 const agyVersion = () => {
- try { return existsSync(BIN) ? execFileSync(BIN, ['--version'], {timeout: 5000, encoding: 'utf8'}).trim() : null; }
- catch { return null; }
+ try {
+  if (!existsSync(BIN)) { cachedAgyVersion = null; return null; }
+  const mtime = statSync(BIN).mtimeMs;
+  if (cachedAgyVersion && cachedAgyVersion.mtime === mtime) return cachedAgyVersion.value;
+  const value = execFileSync(BIN, ['--version'], {timeout: 5000, encoding: 'utf8'}).trim();
+  cachedAgyVersion = {mtime, value};
+  return value;
+ } catch { return null; }
 };
 const agyStatus = () => {
  const login = agyLoginState();
  const agyInstalled = existsSync(BIN);
- const agyAuthenticated = login?.phase === 'authenticated' || existsSync(LOGIN_FLAG);
+ const agyAuthenticated = login?.phase === 'authenticated';
  return {login, agyInstalled, agyVersion: agyVersion(), agyAuthenticated};
 };
 /** Upstream request limit (30 min). */
@@ -72,7 +78,7 @@ const harness = defineHarness({
  ready() {
   if (!existsSync(BIN)) return {ok: false, reason: '服务器上还没有安装 agy'};
   if (credential('private', 'antigravity')?.apiKey) return {ok: true};
-  if (agyStatus().agyAuthenticated) return {ok: true};
+  if (agyStatus().agyAuthenticated) return {ok: false, reason: 'Google 登录态已保存；待接入订阅运行时后再启用（当前仅 API Key 模式可直接运行）'};
   return {ok: false, reason: '没有配置 Gemini API Key，也还没有登录 Google 账号'};
  },
  status: () => agyStatus(),

@@ -79,7 +79,7 @@ export const available = (id: string) => ready(id) && !limitedUntil(id);
 /** Runs new tasks: the first ready harness in the owner's order (optionally respecting role exclusions). */
 export function mainHarness(role?: Role): string {
  const o = harnessOrder();
- return o.find(id => available(id) && allowsRole(id, role)) || o.find(id => ready(id) && allowsRole(id, role)) || o.find(ready) || o[0] || '';
+ return o.find(id => available(id) && allowsRole(id, role)) || o.find(id => ready(id) && allowsRole(id, role)) || o.find(id => allowsRole(id, role)) || o.find(ready) || o[0] || '';
 }
 /** Who takes a task over from `from`: the next available harness in the order that allows `role`, else none. */
 export function takeover(from: string, role?: Role): string | null {

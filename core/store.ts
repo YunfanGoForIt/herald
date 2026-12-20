@@ -122,6 +122,9 @@ db.exec(`
 CREATE INDEX IF NOT EXISTS chat_messages_chat ON chat_messages(app_id, chat_id, created);
 CREATE INDEX IF NOT EXISTS tasks_created ON tasks(created);
 CREATE INDEX IF NOT EXISTS tasks_status ON tasks(status);
+CREATE INDEX IF NOT EXISTS tasks_status_space ON tasks(status, space_id);
+CREATE INDEX IF NOT EXISTS tasks_scheduled_wake ON tasks(status, next_wake) WHERE status='scheduled';
+CREATE INDEX IF NOT EXISTS tasks_origin_chat ON tasks(json_extract(origin,'$.chatId'), updated);
 CREATE INDEX IF NOT EXISTS tasks_updated ON tasks(updated);
 CREATE INDEX IF NOT EXISTS tasks_cli_created ON tasks(json_extract(origin,'$.cliUser'),created)
  WHERE json_extract(origin,'$.cliUser') IS NOT NULL;
@@ -129,10 +132,13 @@ CREATE INDEX IF NOT EXISTS tasks_cli_active ON tasks(json_extract(origin,'$.cliU
  WHERE status IN ('queued','running') AND json_extract(origin,'$.cli')=1;
 CREATE INDEX IF NOT EXISTS worker_tokens_task ON worker_tokens(task_id);
 CREATE INDEX IF NOT EXISTS events_task ON events(task_id) WHERE task_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS events_task_created ON events(task_id, created) WHERE task_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS tasks_test_session ON tasks(session_key) WHERE json_extract(origin,'$.test')=1;
 CREATE INDEX IF NOT EXISTS checkpoints_task ON checkpoints(task_id, id);
 CREATE INDEX IF NOT EXISTS outbox_task ON outbox(task_id, created);
 CREATE INDEX IF NOT EXISTS outbox_status ON outbox(status);
+CREATE INDEX IF NOT EXISTS outbox_status_created ON outbox(status, created);
+CREATE INDEX IF NOT EXISTS outbox_origin_chat ON outbox(json_extract(origin,'$.chatId'), created) WHERE status='sent';
 CREATE INDEX IF NOT EXISTS operations_task ON operations(task_id, created);
 CREATE INDEX IF NOT EXISTS questions_task ON questions(task_id);
 `);
