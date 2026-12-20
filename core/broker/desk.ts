@@ -262,7 +262,9 @@ function issueFriendKey(w: any, b: any) {
  if (selector) {
   u = findCliAccount(selector);
  } else if (rawName) {
-  u = db.prepare('SELECT * FROM cli_users WHERE name=?').get(rawName) || null;
+  const hits = db.prepare('SELECT * FROM cli_users WHERE name=? LIMIT 2').all(rawName) as any[];
+  if (hits.length > 1) throw fail(`有多个叫「${rawName}」的账号，请改用 id 指定`, 409);
+  u = hits[0] || null;
  } else {
   throw fail('issue 需要 id（已有账号）或 name（新同学名字，或已有账号名）');
  }

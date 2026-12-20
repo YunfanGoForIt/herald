@@ -180,6 +180,9 @@ async function sendFeishu(c: any, origin: any, o: any, files: {path: string, nam
    if (st && st < 500 && st !== 429 && !RATE_LIMITED.has(d?.code)) throw refused(`飞书拒绝（HTTP ${st}${d?.code ? ' ' + d.code : ''}）：${String(d?.msg || e?.message || '').slice(0, 200)}`);
    throw e;
   });
+  if (r.code !== 0 && canFallback(r)) {
+   return unwrap(await createDirect(payload));
+  }
   return unwrap(r);
  };
  const carded = await sendCard(c, o, origin, files, send);

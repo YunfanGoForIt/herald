@@ -116,7 +116,8 @@ async function idleCompaction(){
   const lastExec=(db.prepare(SQL_LAST_EXECUTOR).get(r.key) as any)?.executor;
   if(done[r.key]===r.last||sessionBusy(r.key))continue;
   // Before the summary replaces the conversation, the same session writes what is worth keeping into the knowledge library.
-  if(await distill(r.key,r.space,r.last))return;
+  // Don't starve other idle sessions out of their warm cache window while one distill is queued or running.
+  if(await distill(r.key,r.space,r.last))continue;
   if(busy)return;
   const h=harnessOf(lastExec);
   if(r.key.includes('~')||!h?.compact||!available(h.id)){

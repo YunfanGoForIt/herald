@@ -89,6 +89,7 @@ function linesOfThisRun(file){
   try{const e=JSON.parse(l);return !e.timestamp||e.timestamp>=runStart;}catch{return false;}
  });
 }
+let lastTraceSig='',lastSubSigs=new Map();
 function exportTrace(){
  try{
   if(!traceFile||task.compact)return;
@@ -98,14 +99,20 @@ function exportTrace(){
   for(const d of readdirSync(projects)){
    const f=join(projects,d,id+'.jsonl');
    if(!existsSync(f))continue;
-   const lines=linesOfThisRun(f);
+   const st=statSync(f),sig=`${f}:${st.size}:${st.mtimeMs}`;
    // Subagents (Agent tool) keep their own clean transcripts: the trace to submit for work a solver subagent did.
    const subs=join(projects,d,id,'subagents');
    if(existsSync(subs)){
     for(const a of readdirSync(subs).filter(x=>x.endsWith('.jsonl'))){
-     sessionWrite('trace/subagents',`${task.id.slice(0,8)}-${a}`,readFileSync(join(subs,a)));
+     const sp=join(subs,a),sst=statSync(sp),ssig=`${sst.size}:${sst.mtimeMs}`;
+     if(lastSubSigs.get(sp)===ssig)continue;
+     sessionWrite('trace/subagents',`${task.id.slice(0,8)}-${a}`,readFileSync(sp));
+     lastSubSigs.set(sp,ssig);
     }
    }
+   if(sig===lastTraceSig)return;
+   const lines=linesOfThisRun(f);
+   lastTraceSig=sig;
    if(!lines.length)return;
    sessionWrite('trace',traceFile.split('/').pop(),lines.join('\n')+'\n');
    return;
