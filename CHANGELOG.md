@@ -8,6 +8,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-21
+
+### Added
+
+- **Shared toolchain caches** (`core/tasks/dep-cache.ts`): pool-scoped shared caches mounted at `/cache` for Go, npm/pnpm, Corepack, pip, uv, Playwright, Lean (`ELAN_HOME`), PyTorch Hub (`TORCH_HOME`), matplotlib (`MPLCONFIGDIR`), and Hugging Face Hub (`HF_HUB_CACHE`).
+- **Recurring wake alert**: alerts the owner when a task that previously ran on a schedule finishes without booking its next wake or stating that it stopped.
+- **Chat CLI key issuance** (`owner_config friend op=issue`): creates an active CLI account or issues a new key for an existing one and sends the key directly to the owner's DM without entering model context or logs.
+- **Per-role harness exclusions** (`denyRoles`): exclude a harness from automatic routing or failover for specific roles (e.g. `cli`).
+- **Antigravity dashboard login card**: interactive Google OAuth login (`agy login --no-browser`) with 10-minute timeout and cleanup.
+
+### Changed
+
+- **Slimmer archives**: `ARCHIVE_EXCLUDES` now also skips `.lake`, `pydeps-build`, `.venv`, `venv`, and `venv_*`.
+- **Composite and hot-path SQLite indexes**: fixed duplicate index names with `tasks_status_space` and `outbox_status_created`, and added `tasks_scheduled_wake`, `tasks_origin_chat`, `outbox_origin_chat`, and `events_task_created`.
+- **Trace export cache**: `claude-code` skips re-reading unchanged `.jsonl` transcript and subagent files.
+- **Antigravity version cache**: cached `agy --version` by binary `mtimeMs`.
+
+### Fixed
+
+- **Feishu/Lark reply fallback**: avoids calling `reply` on `omt_` thread IDs and falls back to sending directly to the chat when the target message is invalid or withdrawn (both HTTP reject and non-zero API code paths).
+- **Idle compaction starvation**: a queued or running `distill` pass no longer blocks other idle sessions from compacting inside their warm prompt-cache window.
+- **`friend op=issue` duplicate-name guard**: rejects ambiguous names with `409` and asks for `id`.
+- **`mainHarness(role)` fallback**: preserves `allowsRole(id, role)` in the fallback chain.
+- **Antigravity readiness**: `ready()` reports ready only when `apiKey` is configured until OAuth runtime execution is wired up.
+
 ## [0.1.1] - 2026-12-17
 
 ### Added
