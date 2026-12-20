@@ -8,6 +8,31 @@
 
 ## [未发布]
 
+## [0.1.3] - 2026-12-21
+
+### 新增
+
+- **共享工具链缓存**（`core/tasks/dep-cache.ts`）：按信任池挂到 `/cache`，复用 Go、npm/pnpm、Corepack、pip、uv、Playwright、Lean（`ELAN_HOME`）、PyTorch Hub（`TORCH_HOME`）、matplotlib（`MPLCONFIGDIR`）和 Hugging Face Hub（`HF_HUB_CACHE`）缓存。
+- **定时任务漏排告警**：已经历过定时唤醒的任务如果结束时未安排下次唤醒且未说明停止，立即记告警并私信主人。
+- **对话签发 CLI 新密钥**（`owner_config friend op=issue`）：支持为新账号或已有活跃账号签发密钥，仅直接私信发给主人，不进入模型上下文或日志。
+- **执行器按角色排除**（`denyRoles`）：可禁止指定执行器自动接单或 failover 接手特定角色（如 `cli`）。
+- **Antigravity 看板登录卡片**：支持 `agy login --no-browser` 交互式登录，带 10 分钟超时与临时目录清理。
+
+### 变更
+
+- **归档瘦身**：`ARCHIVE_EXCLUDES` 新增排除 `.lake`、`pydeps-build`、`.venv`、`venv`、`venv_*`。
+- **SQLite 复合与热路径索引**：修复重复索引名（新增 `tasks_status_space`、`outbox_status_created`），并补齐 `tasks_scheduled_wake`、`tasks_origin_chat`、`outbox_origin_chat`、`events_task_created`。
+- **轨迹导出缓存**：`claude-code` 按 `(size, mtimeMs)` 跳过未变化的 `.jsonl` 主会话与 subagent 轨迹重读。
+- **Antigravity 版本缓存**：`agy --version` 按二进制 `mtimeMs` 缓存，避免每次状态轮询同步 spawn。
+
+### 修复
+
+- **飞书/Lark 回复回退**：不对 `omt_` 话题 ID 调 `reply`，目标消息失效/撤回时（覆盖 HTTP 拒绝与非 0 API 返回码）自动降级为直接发送到聊天。
+- **闲时压缩饿死**：单个 `distill` 排队或运行不再阻塞其他闲置会话在热缓存窗口内触发压缩。
+- **`friend op=issue` 重名保护**：按 `name` 查到多个账号时返回 `409`，要求传 `id`。
+- **`mainHarness(role)` 兜底**：兜底链优先保留 `allowsRole(id, role)`。
+- **Antigravity 就绪判定**：在订阅运行时接通前，`ready()` 仅以 `apiKey` 为准，避免误报就绪后 409。
+
 ## [0.1.1] - 2026-12-17
 
 ### 新增
