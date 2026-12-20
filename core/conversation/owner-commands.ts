@@ -85,6 +85,8 @@ function agentStatusLine(text:string){
 }
 export function trivialKind(text:string,fromAgent=false):'ack'|'social'|null{
  if(fromAgent&&agentStatusLine(text))return 'ack';
+
+ if(!fromAgent&&/@\S/.test(text)&&!text.replace(/@\S+/g,'').trim())return null;
  const names=collabSettings().aliases.map((a:string)=>a.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('|');
  const t=text
 

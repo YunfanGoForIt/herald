@@ -5,13 +5,35 @@
 // The binary is a shared host tool: /srv/herald/tools/antigravity/bin/agy → /opt/tools/antigravity/bin/agy.
 //
 // Entry point: the default export (the harness definition the core loads); the relay (GET/POST /gemini/*) is in brokerRoutes.
-import {existsSync} from 'node:fs';
+import {existsSync, readFileSync, writeFileSync, mkdirSync} from 'node:fs';
+import {execFile, execFileSync} from 'node:child_process';
+import {promisify} from 'node:util';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {clearHarnessDown, credential, db, defineHarness, event, keyRefused, monthKey, now, root} from '../../core/sdk.ts';
+import {z} from 'zod';
+import {clearHarnessDown, credential, db, defineHarness, event, keyRefused, monthKey, now, profileEnv, root} from '../../core/sdk.ts';
 
+const exec = promisify(execFile);
 const BIN = join(root, 'tools', 'antigravity', 'bin', 'agy');
+const LOGIN_HOME = join(root, 'control', 'agy-login');
+const LOGIN_FLAG = join(LOGIN_HOME, '.gemini', 'antigravity-cli');
+const STATUS_FILE = join(root, 'control', 'agy-login-status.json');
 const DEFAULT_ENDPOINT = 'https://generativelanguage.googleapis.com';
+
+const agyLoginState = () => {
+ try { return JSON.parse(readFileSync(STATUS_FILE, 'utf8')); }
+ catch { return {phase: 'not_started'}; }
+};
+const agyVersion = () => {
+ try { return existsSync(BIN) ? execFileSync(BIN, ['--version'], {timeout: 5000, encoding: 'utf8'}).trim() : null; }
+ catch { return null; }
+};
+const agyStatus = () => {
+ const login = agyLoginState();
+ const agyInstalled = existsSync(BIN);
+ const agyAuthenticated = login?.phase === 'authenticated' || existsSync(LOGIN_FLAG);
+ return {login, agyInstalled, agyVersion: agyVersion(), agyAuthenticated};
+};
 /** Upstream request limit (30 min). */
 const UPSTREAM_TIMEOUT_MS = 1800000;
 
@@ -45,11 +67,41 @@ const harness = defineHarness({
   {key: 'cachePrice', label: '缓存命中单价（每百万 token，按计价币种）', type: 'number'},
   {key: 'currency', label: '计价币种（ISO 代码，默认 USD）', placeholder: 'USD'},
  ]},
- models: {defaults: {work: 'gemini-3-pro'}},
+ models: {perRole: true, defaults: {work: 'helium-medium', qa: 'helium-light', light: 'helium-light', quiet: 'helium-light', cli: 'helium-medium'}},
  launch: {where: 'container', runner: 'run.mjs'},
  ready() {
   if (!existsSync(BIN)) return {ok: false, reason: '服务器上还没有安装 agy'};
-  return credential('private', 'antigravity')?.apiKey ? {ok: true} : {ok: false, reason: '没有配置 Gemini API Key'};
+  if (credential('private', 'antigravity')?.apiKey) return {ok: true};
+  if (agyStatus().agyAuthenticated) return {ok: true};
+  return {ok: false, reason: '没有配置 Gemini API Key，也还没有登录 Google 账号'};
+ },
+ status: () => agyStatus(),
+ connectors: {antigravity: {label: 'Antigravity', scenes: ['private'], status: () => {
+  const x = agyStatus();
+  const problem = !x.agyInstalled ? '服务器未安装 agy'
+   : !x.agyAuthenticated ? (x.login?.phase === 'waiting_for_login' ? '等待输入登录码' : '未登录 Google 账号') : '';
+  return {
+   configured: x.agyAuthenticated, enabled: true, required: false, status: problem ? 'needs_action' : 'ok',
+   detail: problem || ['已登录', x.agyVersion && `agy ${x.agyVersion}`].filter(Boolean).join(' · '),
+  };
+ }}},
+ routes(app) {
+  app.post('/api/execution/antigravity/login', async (_req, reply) => {
+   const s = agyStatus();
+   if (s.login?.phase === 'waiting_for_login' || s.login?.phase === 'starting') return s.login;
+   if (!s.agyInstalled) return reply.code(409).send({error: 'Antigravity (agy) 尚未安装'});
+   mkdirSync(LOGIN_HOME, {recursive: true, mode: 0o700});
+   await exec('systemd-run', ['--unit=herald-agy-login', '--collect', '--property=UMask=0077', '--setenv=PATH=/usr/local/bin:/usr/bin:/bin',
+    `--setenv=HERALD_PROFILE=${profileEnv().HERALD_PROFILE}`, '/usr/local/bin/node', join(import.meta.dirname, 'login.mjs')]);
+   return {phase: 'starting'};
+  });
+  app.post('/api/execution/antigravity/login-code', async (req, reply) => {
+   const p = z.object({code: z.string().trim().min(1).max(4096)}).parse(req.body);
+   if (agyStatus().login?.phase !== 'waiting_for_login') return reply.code(409).send({error: '没有等待登录的 Antigravity 流程'});
+   mkdirSync('/dev/shm/herald-agy-login', {recursive: true, mode: 0o700});
+   writeFileSync('/dev/shm/herald-agy-login/code', p.code, {mode: 0o600});
+   return {ok: true};
+  });
  },
  hasSession: home => existsSync(join(home, 'antigravity', 'conversation.json')),
  relayed: true,

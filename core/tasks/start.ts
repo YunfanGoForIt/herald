@@ -29,6 +29,7 @@ import {cooldown, kick} from './dispatch.ts';
 import {brokerURL, exec, running} from './lifecycle.ts';
 import {INPUT_FILE, TASK_LABEL, driverExited, watchContainer, writeTaskInput} from './runs.ts';
 import {freshenColdSession, prepareSessionHome} from './session-home.ts';
+import {depCacheArgs} from './dep-cache.ts';
 const START_COOLDOWN_MS=30000;
 export async function startTask(space:string,t:any){
  running.set(t.id,{starting:true,taskId:t.id,sessionKey:sessionKeyOf(t),space,background:t.mode==='distill'});
@@ -95,6 +96,8 @@ export async function startTaskInner(space:string,t:any){
    ...egressArgs(guest,await ownerWriteProxy(t,name)),
    // The deployment profile (owner, time zone, …) for the rules and tools inside the container.
    '-e',`HERALD_PROFILE=${profileEnv().HERALD_PROFILE}`,'-e',`TZ=${TZ}`,...scratch,
+   // Package caches shared within the space's pool (dep-cache.ts), after the work scratch's cache variables.
+   ...depCacheArgs(space),
    // Repos cloned by the git helper (uid 10003) live in the session; trust them for the agent's own git commands.
    // GIT_CONFIG_PARAMETERS, not GIT_CONFIG_COUNT/KEY_0/VALUE_0: some executors' shells drop env names matching /KEY|TOKEN|…/, which
    // can leave COUNT=1 without KEY_0, and git then fails with "missing config key GIT_CONFIG_KEY_0".

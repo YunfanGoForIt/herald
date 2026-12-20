@@ -33,6 +33,10 @@ test('stickers and empty messages are trivial, a real question is not', () => {
  assert.ok(trivialKind('<faceType=6,faceId="0",ext="eyJ0ZXh0Ijoi">'));
  assert.ok(trivialKind('[空消息]'));
  assert.equal(trivialKind('<faceType=1,faceId="298",ext="ey"> 这个部署成功了吗'), null);
+ // A person's lone @ asks for an answer to what came before; another agent's, and a sticker with an @, stay small talk.
+ assert.equal(trivialKind('@Herald'), null);
+ assert.ok(trivialKind('@Herald', true));
+ assert.ok(trivialKind('@Herald <faceType=1,faceId="10",ext="ey">'));
 });
 
 test('a wake of a big conversation whose cache went cold starts the next generation', async () => {

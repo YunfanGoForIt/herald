@@ -113,7 +113,7 @@ export function checkNames(ext: LoadedExtension, replacing?: LoadedExtension) {
  for (const u of Object.keys(ext.uploadTargets || {})) if (!/^[a-z][a-z0-9-]{0,30}$/.test(u) || UPLOAD_QUERY.includes(u) || (uploadTargetOf(u) && !replacing?.uploadTargets?.[u])) throw new Error(`上传目标名不可用：${u}`);
 }
 /** Names the core keeps for itself in the namespaces extensions extend. */
-export const CORE_FRIEND_OPS = ['list', 'approve', 'revoke', 'role', 'daily', 'rename', 'link'];
+export const CORE_FRIEND_OPS = ['list', 'approve', 'revoke', 'role', 'daily', 'rename', 'link', 'issue'];
 const CORE_SECTIONS = {context: ['spaces', 'documents', 'tasks', 'messages'], history: ['checkpoints', 'operations'],
  ops: ['help', 'health', 'tasks', 'task', 'events', 'logs', 'sql']};
 const UPLOAD_QUERY = ['path', 'offset', 'total'];

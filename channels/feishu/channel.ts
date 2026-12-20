@@ -146,25 +146,41 @@ async function sendFeishu(c: any, origin: any, o: any, files: {path: string, nam
    return !!(r?.data?.items?.[0]?.thread_id);
   } catch { return false; }
  };
- const reply = !!origin.messageId && (inThread || !origin.chatId || !(await hasTopic()));
+ // Only om_… message IDs can be replied to; omt_… is a thread_id and Feishu rejects it with 400 99992354.
+ const replyable = !!origin.messageId && !String(origin.messageId).startsWith('omt_');
+ const reply = replyable && (inThread || !origin.chatId || !(await hasTopic()));
+ const createDirect = (payload: any) => client.im.message.create({
+  params: {receive_id_type: origin.chatId ? 'chat_id' : 'open_id'},
+  data: {...payload, receive_id: origin.chatId || origin.openId},
+ });
  const post = (payload: any): Promise<any> => reply
    ? client.im.message.reply({path: {message_id: origin.messageId}, data: {...payload, reply_in_thread: inThread}})
-   : client.im.message.create({
-    params: {receive_id_type: origin.chatId ? 'chat_id' : 'open_id'},
-    data: {...payload, receive_id: origin.chatId || origin.openId},
-   });
+   : createDirect(payload);
+ const canFallback = (d: any) => reply && !!(origin.chatId || origin.openId)
+  && (d?.code === 99992354 || d?.code === 230011 || d?.code === 230006 || /not exists|not a valid|withdrawn/i.test(String(d?.msg || '')));
  const send = async (payload: any) => {
-  const r: any = await post(payload).catch((e: any) => {
+  const unwrap = (r: any) => {
+   if (r.code !== 0) {
+    if (RATE_LIMITED.has(r.code)) throw new Error(`飞书限流（${r.code}）`);
+    throw refused(`飞书拒绝（${r.code}）：${String(r.msg || '').slice(0, 200)}`);
+   }
+   return r.data || {};
+  };
+  const r: any = await post(payload).catch(async (e: any) => {
    // An HTTP 4xx (not 429) is the platform's answer; no response, 5xx and rate limits are not.
    const st = e?.response?.status, d = e?.response?.data;
+   // If the target message is gone or invalid, send directly to the chat instead of dropping the message.
+   if (st && st < 500 && canFallback(d)) {
+    return createDirect(payload).catch((e2: any) => {
+     const st2 = e2?.response?.status, d2 = e2?.response?.data;
+     if (st2 && st2 < 500 && st2 !== 429 && !RATE_LIMITED.has(d2?.code)) throw refused(`飞书拒绝（HTTP ${st2}${d2?.code ? ' ' + d2.code : ''}）：${String(d2?.msg || e2?.message || '').slice(0, 200)}`);
+     throw e2;
+    });
+   }
    if (st && st < 500 && st !== 429 && !RATE_LIMITED.has(d?.code)) throw refused(`飞书拒绝（HTTP ${st}${d?.code ? ' ' + d.code : ''}）：${String(d?.msg || e?.message || '').slice(0, 200)}`);
    throw e;
   });
-  if (r.code !== 0) {
-   if (RATE_LIMITED.has(r.code)) throw new Error(`飞书限流（${r.code}）`);
-   throw refused(`飞书拒绝（${r.code}）：${String(r.msg || '').slice(0, 200)}`);
-  }
-  return r.data || {};
+  return unwrap(r);
  };
  const carded = await sendCard(c, o, origin, files, send);
  if (carded) return carded.id;

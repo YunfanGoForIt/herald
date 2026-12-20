@@ -3,7 +3,8 @@
 // pending lists every item waiting on him; task/answer/friend act on one of them.
 // Entry points: ownerInbox, announceQuestion, answerQuestion, changedBy, ownerDesk (owner_config actions pending / task /
 // answer / friend / op / grant / settings / wakes / executor).
-import {db, event, now, credential, getSetting, listSpaces} from '../store.ts';
+import {randomBytes} from 'node:crypto';
+import {db, event, hash, now, credential, getSetting, listSpaces} from '../store.ts';
 import {decide, enqueue, ownerDestination} from '../conversation/collab.ts';
 import {kick, spaceInit, stopTask, taskCreate} from '../tasks/scheduler.ts';
 import {setCliAccountStatus} from '../tasks/cli-account.ts';
@@ -17,7 +18,7 @@ import {botChannels, channelOf} from '../channel.ts';
 import {ownerConfig} from './context.ts';
 import {findCliAccount} from '../access/who.ts';
 import {longWakeStatus} from '../tasks/longwake.ts';
-import {AGENT, TZ_LABEL, OWNER} from '../profile.mjs';
+import {AGENT, CLI_KEY_PREFIX, TZ_LABEL, OWNER, profile} from '../profile.mjs';
 import {CORE_FRIEND_OPS, extensionSettings, friendFields, friendOpList, friendOpOf} from '../extensions.ts';
 import {extensionAction} from './install.ts';
 import {secretAction} from './secrets.ts';
@@ -203,6 +204,7 @@ const friendsSql = () => `SELECT ${[...FRIEND_COLUMNS, ...friendFields()].join('
 async function friendAction(w: any, b: any) {
  const op = String(b.op || 'list');
  if (op === 'list') return db.prepare(friendsSql()).all();
+ if (op === 'issue') return issueFriendKey(w, b);
  const u = findCliAccount(String(b.id || ''));
  if (u.role === 'owner') throw fail('请选择成员账号（用 op=list 看 id）', 400);
  if (op === 'approve' || op === 'revoke') {
@@ -246,6 +248,54 @@ async function friendAction(w: any, b: any) {
  const extra = friendOpOf(op);
  if (extra) return extra.run(w, b, u);
  throw fail(`op 只能是 ${[...CORE_FRIEND_OPS, ...friendOpList().map(o => o.name)].join(' / ')}`);
+}
+
+/** Issue a new CLI key for an existing friend/visitor or create a new active account and DM the raw key to the owner.
+ *  The key itself never enters model context, logs, events or group chats. */
+function issueFriendKey(w: any, b: any) {
+ const to = ownerInbox(ownerConfig(origin(w.task)));
+ if (!to) throw fail(`没有找到可私信${OWNER}的机器人入口，无法安全发送新密钥`, 409);
+ const selector = String(b.id || '').trim();
+ const rawName = String(b.name || '').trim().slice(0, 60);
+ let u: any = null;
+ let created = false;
+ if (selector) {
+  u = findCliAccount(selector);
+ } else if (rawName) {
+  u = db.prepare('SELECT * FROM cli_users WHERE name=?').get(rawName) || null;
+ } else {
+  throw fail('issue 需要 id（已有账号）或 name（新同学名字，或已有账号名）');
+ }
+ if (!u) {
+  const role = b.role === undefined ? 'friend' : String(b.role);
+  if (!['friend', 'visitor'].includes(role)) throw fail('role 只能是 friend（成员）或 visitor（访客）');
+  const dailyDefault = role === 'visitor' ? 20 : 100;
+  const daily = b.daily !== undefined ? Math.max(1, Math.min(MAX_FRIEND_DAILY, Math.floor(Number(b.daily)) || dailyDefault)) : dailyDefault;
+  const note = String(b.note || '').slice(0, 200);
+  const id = 'u' + randomBytes(4).toString('hex');
+  db.prepare("INSERT INTO cli_users(id,name,role,status,daily,note,created) VALUES(?,?,?,'active',?,?,?)")
+   .run(id, rawName, role, daily, note, now());
+  u = db.prepare('SELECT * FROM cli_users WHERE id=?').get(id);
+  created = true;
+ }
+ if (u.role === 'owner') throw fail('不能用 friend op=issue 给本人签发密钥', 400);
+ if (u.status !== 'active') throw fail(`账号 ${u.name} 当前状态是 ${u.status}，请先 approve 后再发密钥`, 409);
+ const label = String(b.label || 'issued').trim().slice(0, 60) || 'issued';
+ const key = CLI_KEY_PREFIX + randomBytes(24).toString('base64url');
+ const prefix = key.slice(CLI_KEY_PREFIX.length, CLI_KEY_PREFIX.length + 8);
+ db.prepare('INSERT INTO cli_keys(hash,user_id,label,prefix,created,last_used) VALUES(?,?,?,?,?,NULL)')
+  .run(hash(key), u.id, label, prefix, now());
+ const url = String(getSetting('publicUrl', profile.publicUrl || '')).replace(/\/+$/, '');
+ const dm = [
+  `${AGENT}：已为${created ? '新' : ''}命令行账号「${u.name}」（${u.id}，${u.role === 'visitor' ? '访客' : '成员'}，每天 ${u.daily} 次）签发新密钥：`,
+  '',
+  `Key: \`${key}\``,
+  ...(url ? [`安装地址：${url}/cli`] : []),
+  `（标签：${label}；前 8 位：${prefix}。为防泄漏，密钥只私信发给你，未进入对话上下文。）`,
+ ].join('\n');
+ enqueue(to, dm, {taskId: w.task_id, kind: 'notice'});
+ event('auth', `${changedBy(w)}在对话里为 ${u.name}（${u.id}）签发了命令行新密钥（${prefix}…${created ? '，新建账号' : ''}）`);
+ return {ok: true, id: u.id, name: u.name, role: u.role, daily: u.daily, created, keyPrefix: prefix, label, sentTo: 'owner_dm', note: `密钥已直接私信发给${OWNER}，未放进回复上下文`};
 }
 
 // A harness the owner names must exist and be ready to run tasks.

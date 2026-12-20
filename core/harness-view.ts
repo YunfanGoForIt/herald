@@ -6,7 +6,7 @@ import {credential, event} from './store.ts';
 import {type Setting} from './extensions.ts';
 import {harnessModel, label} from './harness-failover.ts';
 import {type HarnessField, ROLES, allHarnesses, harnessOf} from './harness-registry.ts';
-import {clearHarnessDown, harnessDown, harnessOrder, limitedUntil, mainHarness, ready, save} from './harness-state.ts';
+import {clearHarnessDown, denyRolesOf, harnessDown, harnessOrder, limitedUntil, mainHarness, ready, save} from './harness-state.ts';
 // ---- settings and status contributed by harnesses
 export const harnessRelayRoutes = () => allHarnesses().flatMap(h => h.relayRoutes || []);
 export function harnessSettings(): Record<string, Setting> {
@@ -29,6 +29,7 @@ export function harnessView() {
    id, label: h.label, description: h.description || '', main: id === main, ready: r.ok, reason: r.reason || null,
    down: harnessDown(id), limitedUntil: limitedUntil(id),
    launch: h.launch.where, perRole: !!h.models?.perRole, suggestions: h.models?.suggestions || [],
+   denyRoles: denyRolesOf(id),
    models: Object.fromEntries(ROLES.map(role => [role, harnessModel(id, role)])),
    connection: h.connection ? {kind: h.connection.kind, fields: h.connection.fields.map(fieldView)} : null,
    status: h.status?.() || {},

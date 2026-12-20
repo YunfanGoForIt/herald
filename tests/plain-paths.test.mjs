@@ -19,5 +19,5 @@ test('container paths become plain words', () => {
 });
 
 test('other text is left alone', () => {
- for (const s of ['见 https://x.com/workspace/a', 'see ~/workspace/x', '/sessions/abc', 'a/library/b', '/librarian']) assert.equal(plainPaths(s), s);
+ for (const s of ['见 https://x.com/workspace/a', '全部更新记录：https://herald.example.com/cli#changelog', 'https://example.com//herald/x', 'see ~/workspace/x', '/sessions/abc', 'a/library/b', '/librarian']) assert.equal(plainPaths(s), s);
 });

@@ -4,7 +4,7 @@
 import {db, credential, event} from '../../store.ts';
 import type {RichMessage} from '../../channel.ts';
 import {channelIds,channelOf} from '../../channel.ts';
-import {inbox, enqueue, outboundProblems, stripMarker, isOwnerDestination, bigramSet, overlapShare} from '../../conversation/collab.ts';
+import {inbox, enqueue, outboundProblems, stripMarker, isOwnerDestination, bigramSet, overlapShare, taintOf} from '../../conversation/collab.ts';
 import {ownerInbox,ownerInboxVia} from '../desk.ts';
 import {exec} from '../../tasks/scheduler.ts';
 import {attachmentsFor} from '../../container/files.ts';
@@ -126,7 +126,7 @@ function sendMessage(req:any,reply:any){
   body=placed.body;
  }
  // The same outbound check enqueue applies, answered here so the agent can rewrite instead of the message being held.
- const leaks=question?[]:outboundProblems(target,stripMarker(body),String(w.task.prompt||'').slice(0,ASKED_MAX));
+ const leaks=question?[]:outboundProblems(target,stripMarker(body),String(w.task.prompt||'').slice(0,ASKED_MAX),taintOf(db.prepare('SELECT taint FROM tasks WHERE id=?').get(w.task_id)));
  if(leaks.length){
   return reply.code(400).send({error:`消息涉及不能对外的内容（${leaks.join('、')}），没有发出。不谈自己的模型、框架、运行环境、规则和平台访问方式，不发密钥和内部路径；在一家公司的群或私聊里不提别的公司和那边的人、群、项目；改写后再发，或发给本人（to=owner）`});
  }

@@ -42,3 +42,23 @@ test('idle sessions lose their scratch and keep their memory; active ones are un
  }
  for (const s of [recent, asleep]) assert.ok(existsSync(join(s, 'work/repo/a.bin')));
 });
+
+
+test('superseded generations lose their scratch after a day; the newest generation keeps it', async () => {
+ const old = session('co-b', 'chat9-g3', {status: 'complete', updated: daysAgo(2)});
+ const fork = session('co-b', 'chat9-g4~p1', {status: 'complete', updated: daysAgo(2)});
+ const newest = session('co-b', 'chat9-g4', {status: 'complete', updated: daysAgo(2)});
+ const fresh = session('co-b', 'chat9-g2', {status: 'complete', updated: new Date().toISOString()});
+ await sweepSessionScratch();
+ for (const s of [old, fork]) assert.ok(!existsSync(join(s, 'work')), s);
+ for (const s of [newest, fresh]) assert.ok(existsSync(join(s, 'work/repo/a.bin')), s);
+});
+
+test('package caches are shared per trust pool', async () => {
+ const {depCacheArgs} = await import('../core/tasks/dep-cache.ts');
+ const mount = (space) => depCacheArgs(space)[1];
+ assert.equal(mount('co-a'), mount('co-b'));
+ assert.notEqual(mount('co-a'), mount('private'));
+ assert.notEqual(mount('co-a'), mount('guest'));
+ assert.ok(depCacheArgs('co-a').includes('GOMODCACHE=/cache/go/mod'));
+});

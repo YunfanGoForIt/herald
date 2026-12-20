@@ -92,6 +92,9 @@ function firstBack(cur: string) {
 /** Decides what happens to a task whose run failed. Returns a description of what was done, or null (the caller blocks it). */
 export function handleFailure(t: any, err: string, lastSaid: string): string | null {
  const cur = t.executor, h = harnessOf(cur);
+ let failOrigin: any = {};
+ try { failOrigin = JSON.parse(t.origin || '{}'); } catch {}
+ const failRole: Role | undefined = failOrigin.cli ? 'cli' : undefined;
  const requeue = (to: string, error: string, pin = false) => {
   // A failover pin holds for the run it was made for only (executorAuto; the scheduler drops it when it claims the task).
   const sql = `UPDATE tasks SET status='queued',executor=?,${pin ? "origin=json_set(origin,'$.executor',?,'$.executorAuto',json('true'))," : ''}prompt=?,error=?,next_wake=NULL,updated=? WHERE id=?`;
@@ -107,7 +110,7 @@ export function handleFailure(t: any, err: string, lastSaid: string): string | n
    event('error', `${label(cur)} 账号不可用（${auth}），暂停使用 ${Math.round(AUTH_PAUSE_MS / 60e3)} 分钟`, t.space_id, t.id);
    noticeOwner(t.id, `${label(cur)} 账号不可用：${auth}。已暂停使用 ${label(cur)}，任务改由其他执行器接手；处理好账号后它会自动恢复（每 ${Math.round(AUTH_PAUSE_MS / 60e3)} 分钟重试一次）。`);
   }
-  const next = takeover(cur);
+  const next = takeover(cur, failRole);
   if (next) {
    requeue(next, `${label(cur)} 账号不可用（${auth}），改由 ${label(next)} 接着做`, true);
    event('progress', `${label(cur)} 账号不可用，改由 ${label(next)} 接着做`, t.space_id, t.id);
@@ -122,7 +125,7 @@ export function handleFailure(t: any, err: string, lastSaid: string): string | n
  const reset = h?.limitReset?.(err, lastSaid) || null;
  if (reset) {
   setLimited(cur, reset);
-  const next = takeover(cur);
+  const next = takeover(cur, failRole);
   if (next) {
    requeue(next, `${label(cur)} 用量额度已用完（${TZ_LABEL} ${hhmm(reset)} 重置），改由 ${label(next)} 执行`);
    event('progress', `${label(cur)} 用量额度已用完，改由 ${label(next)} 执行`, t.space_id, t.id);
@@ -138,7 +141,7 @@ export function handleFailure(t: any, err: string, lastSaid: string): string | n
  const outage = h?.relayed && db.prepare("SELECT 1 FROM usage WHERE task_id=? AND status IN ('rejected','outcome_unknown') AND created>=?")
   .get(t.id, new Date(Date.now() - OUTAGE_WINDOW_MS).toISOString());
  if (outage && !/^【执行器故障转/.test(String(t.error || ''))) {
-  const next = takeover(cur);
+  const next = takeover(cur, failRole);
   if (next) {
    requeue(next, `【执行器故障转 ${label(next)}】${label(cur)} 的模型服务出错，改由 ${label(next)} 执行`, true);
    event('progress', `${label(cur)} 的模型服务出错，改由 ${label(next)} 执行`, t.space_id, t.id);
@@ -147,7 +150,7 @@ export function handleFailure(t: any, err: string, lastSaid: string): string | n
  }
  // The model's own safeguards refused this turn (e.g. a false positive on SSH/rsync work): another harness takes it.
  if (h?.refused?.(err)) {
-  const next = takeover(cur);
+  const next = takeover(cur, failRole);
   if (next) {
    requeue(next, `${label(cur)} 的安全审查误拦了这条，改由 ${label(next)} 执行`);
    event('progress', `安全审查误拦，改由 ${label(next)} 执行`, t.space_id, t.id);

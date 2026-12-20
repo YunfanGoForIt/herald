@@ -8,9 +8,21 @@ import {type Harness, ROLES, type Role, harnessLabel, harnessOf, harnesses} from
 /** A standing assignment from the owner: tasks of one matter (a chat, a topic, keywords) go to one harness. */
 /** roles: the kinds of work it covers (taskRole: work, qa, light = overheard rounds, cli = CLI account requests, quiet). */
 export type Route = {id: string, name: string, use: string, source?: string, chat?: string, thread?: string, words?: string[], roles?: Role[], created: string};
-type State = {order: string[], down: Record<string, {reason: string, since: string, cred: string}>, limited: Record<string, string>, routes: Route[]};
-const state = (): State => ({order: [], down: {}, limited: {}, routes: [], ...(getSetting('harnesses', {}) || {})});
+type State = {order: string[], down: Record<string, {reason: string, since: string, cred: string}>, limited: Record<string, string>, routes: Route[], denyRoles?: Record<string, Role[]>};
+const state = (): State => ({order: [], down: {}, limited: {}, routes: [], denyRoles: {}, ...(getSetting('harnesses', {}) || {})});
 export const save = (s: State) => setSetting('harnesses', s);
+/** Roles a harness is barred from automatically handling (e.g. herald ask = 'cli'). Explicit owner pins still work. */
+export const denyRolesOf = (id: string): Role[] => [...(state().denyRoles?.[id] || [])];
+export const allowsRole = (id: string, role?: Role) => !role || !(state().denyRoles?.[id] || []).includes(role);
+export function setDenyRoles(id: string, roles: Role[]) {
+ if (!harnesses.has(id)) throw Object.assign(new Error(`没有这个执行器：${id}`), {statusCode: 400});
+ const clean = [...new Set(roles)];
+ const bad = clean.filter(r => !ROLES.includes(r));
+ if (bad.length) throw Object.assign(new Error(`没有这种工作类型：${bad.join('、')}（可选 ${ROLES.join(' / ')}）`), {statusCode: 400});
+ const s = state(), next = {...(s.denyRoles || {})};
+ if (clean.length) next[id] = clean; else delete next[id];
+ save({...s, denyRoles: next});
+}
 /** The order the owner chose: the first available one runs new tasks, the rest take over in turn. Registered harnesses
  *  missing from the stored order come last. */
 export function harnessOrder(): string[] {
@@ -64,14 +76,14 @@ export const ready = (id: string) => {
 };
 /** Can take a task right now: ready, not down, not over its limit. */
 export const available = (id: string) => ready(id) && !limitedUntil(id);
-/** Runs new tasks: the first ready harness in the owner's order (or the first in the order when none is). */
-export function mainHarness(): string {
+/** Runs new tasks: the first ready harness in the owner's order (optionally respecting role exclusions). */
+export function mainHarness(role?: Role): string {
  const o = harnessOrder();
- return o.find(ready) || o[0] || '';
+ return o.find(id => available(id) && allowsRole(id, role)) || o.find(id => ready(id) && allowsRole(id, role)) || o.find(ready) || o[0] || '';
 }
-/** Who takes a task over from `from`: the next available harness in the order, else none. */
-export function takeover(from: string): string | null {
- return harnessOrder().find(id => id !== from && available(id)) || null;
+/** Who takes a task over from `from`: the next available harness in the order that allows `role`, else none. */
+export function takeover(from: string, role?: Role): string | null {
+ return harnessOrder().find(id => id !== from && available(id) && allowsRole(id, role)) || null;
 }
 /** Whether any harness can run a task right now (background work is not created when none can). */
 export const canRunTasks = () => harnessOrder().some(available);
@@ -133,9 +145,9 @@ export function pickHarness(t: any, role?: Role): {id: string, problem?: string}
  const pin = String(origin.executor || ''), route = harnessOf(pin) ? null : routeFor(t, origin, role);
  // Not the harness that ran last (t.executor): that would keep recurring tasks on a failover's stand-in for good after
  // the main harness came back. A run that failed over carries its own pin.
- const chosen = harnessOf(pin) ? pin : route ? route.use : mainHarness();
- if (available(chosen)) return {id: chosen};
- const next = takeover(chosen);
+ const chosen = harnessOf(pin) ? pin : route ? route.use : mainHarness(role);
+ if (available(chosen) && (harnessOf(pin) || allowsRole(chosen, role))) return {id: chosen};
+ const next = takeover(chosen, role);
  if (next) return {id: next};
  return {id: chosen, problem: pickProblem(chosen)};
 }
