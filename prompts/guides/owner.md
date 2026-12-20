@@ -7,7 +7,7 @@ Only for tasks the owner started.
 - `member_work` (on, scope): let members request work directly.
 - `approve` (taskId, approve): approve or reject a pending request. `pending` (private chat only): everything waiting on the owner.
 - `task` (id, op=approve|reject|pause|cancel|resume); `answer` (id, answer) answers a task's question; `op` (id, approve) decides a single sensitive operation.
-- `friend` (op=list|approve|revoke|role|daily, id; extensions may add more): command-line users, their role (friend or visitor) and daily quota.
+- `friend` (op=list|approve|revoke|role|daily|issue, id; extensions may add more): command-line users, their role (friend or visitor), daily quota, and issuing a new key directly to the owner's DM.
 - `executor` (main, fallback, or order: a list of harness ids): applies to new tasks.
 - `wakes`: scheduled wakes and long-running tasks.
 - `settings`: without key, lists every setting with its current value; with key and value, changes it.

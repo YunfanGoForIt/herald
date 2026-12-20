@@ -46,4 +46,11 @@ test('the owner calling the agent by name is heard; others naming him still are'
   assert.ok(outboundProblems(group, `09:00 进展（${name} 蜂群 · 第 4 报）`, '').length > 0);
   assert.deepEqual(outboundProblems(group, `${name}s 的发票已经开好了`, ''), []);
  }
+
+ const [company, words] = Object.entries(profile.companyMarkers || {}).find(([k, v]) => !k.startsWith('_') && Array.isArray(v) && v.length) || [];
+ if (company) {
+  const elsewhere = {...group, configSpace: 'team'};
+  assert.deepEqual(outboundProblems(elsewhere, `作者单位：${words[0]}`, '', []), []);
+  assert.ok(outboundProblems(elsewhere, `作者单位：${words[0]}`, '', [company]).length > 0);
+ }
 });

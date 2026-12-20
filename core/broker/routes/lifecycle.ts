@@ -148,6 +148,15 @@ export function lifecycleRoutes(broker: FastifyInstance) {
    db.prepare(SCHEDULE_TASK_SQL).run(text, new Date(schedule.at).toISOString(), wakePrompt(w.task, schedule), now(), w.task_id);
   } else {
    db.prepare(COMPLETE_TASK_SQL).run(text, now(), w.task_id);
+
+   const RECURRING = /每天|每日|每周|每月|每年|定期|定时|日报|周报|月报/;
+   const STOPPED = /不再提醒|已停止|已取消|已过期|最后一天|最后一条|已结束|停发/;
+   if (woken && w.task.mode === 'work' && w.task.attempts >= 2 && RECURRING.test(`${w.task.title}\n${w.task.prompt}`) && !STOPPED.test(text)) {
+    const msg = `定时任务「${String(w.task.title).slice(0, 60)}」（${w.task_id.slice(0, 8)}）已运行 ${w.task.attempts} 次，本轮结束时没有安排下次唤醒，已自动转为完成。若需继续，请叫我恢复。`;
+    event('alert', msg, w.space_id, w.task_id);
+    const to = ownerInbox(ownerConfig(o0));
+    if (to) enqueue(to, msg, {taskId: w.task_id, kind: 'notice'});
+   }
   }
   const origin = JSON.parse(w.task.origin);
   const silent = isSilent(w.task, text);

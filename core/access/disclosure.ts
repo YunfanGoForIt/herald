@@ -41,15 +41,19 @@ export const libraryScopes = () => ['private', 'shared', ...(db.prepare("SELECT 
 /** Friends' guest scene reads nothing but its own (empty) scope — not even the shared pages. */
 export function readableScopes(space: string) {
  if (space === 'private') return libraryScopes();
+ if (space === GLOBAL_GROUP_READER) return libraryScopes().filter(s => s !== 'private');
  if (space === 'guest') return ['guest'];
  if (space === 'shared') return ['shared'];
  return [space, 'shared'];
 }
+
+export const GLOBAL_GROUP_READER = 'global-group';
 /** The space whose library a task reads as: a webhook's task (fromHook) only the shared scope, whatever its own space. */
 export function readSpace(t: any) {
  let origin: any = {};
  try { origin = JSON.parse(t?.origin || '{}'); } catch {}
- return fromHook(origin) ? 'shared' : t.space_id;
+ if (fromHook(origin)) return 'shared';
+ return origin.globalGroup && !origin.isPrivate ? GLOBAL_GROUP_READER : t.space_id;
 }
 /** Where a task may write, given what it read: company material stays in that company; the owner's own work may go anywhere. */
 export function writableScopes(t: any) {

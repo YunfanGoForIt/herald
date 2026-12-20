@@ -14,6 +14,7 @@ import {queuePrivateBrief} from '../conversation/connectors.ts';
 import {sweepRequests} from '../broker/desk.ts';
 import {dataDirs} from '../extensions.ts';
 import {backupFiles} from './backup-files.ts';
+import {cacheDir,cachePool,cachePools} from './dep-cache.ts';
 import {verifyLibraryBackup} from '../knowledge/kb.ts';
 import {AGENT, localTime, tzOffset} from '../profile.mjs';
 import {compactInstructions,distillPrompt,librarianPrompt} from '../../prompts/tasks.mjs';
@@ -220,10 +221,11 @@ async function maintenancePass(){
   setSetting('lastRuleTidy',day);
   await tidyRules().catch(e=>event('error','长期规则整理失败：'+String(e?.message).slice(0,200)));
  }
- // After the night's snapshot: scratch of sessions idle for two weeks.
+ // After the night's snapshot: scratch of sessions idle for two weeks, of superseded generations after a day.
  if(time>='04:00'&&getSetting('lastSessionSweep')!==day){
   setSetting('lastSessionSweep',day);
   await sweepSessionScratch().catch(e=>event('error','会话临时文件清理失败：'+String(e?.message).slice(0,200)));
+  await trimDepCaches().catch(e=>event('error','共享依赖缓存清理失败：'+String(e?.message).slice(0,200)));
  }
 }
 
@@ -294,8 +296,22 @@ function dailyBrief(day:string){
 const KEEP_ARCHIVES=2;
 // Database copies (.sqlite) are kept for this many snapshots.
 const KEEP_DB_COPIES=7;
-// Rebuildable per-session clutter (venvs, package caches, browsers) is most of the bulk and never needed back.
-const ARCHIVE_EXCLUDES=['.cache','node_modules','site-packages','__pycache__','.uvcache','uvcache','.uvc','ms-playwright'];
+// Rebuildable per-session clutter (venvs, package caches, browsers, Lean .lake) is most of the bulk and never needed back.
+const ARCHIVE_EXCLUDES=['.cache','node_modules','site-packages','__pycache__','.uvcache','uvcache','.uvc','ms-playwright','.lake','pydeps-build','.venv','venv','venv_*'];
+
+const GUEST_EXCLUDED_DIRS=['inbox','uploads','out'];
+const GUEST_ARCHIVE_EXCLUDES=GUEST_EXCLUDED_DIRS.map(d=>'--exclude=spaces/guest/workspace/*/'+d);
+// Bytes of those folders now, taken off the previous archive's size when estimating the next one (an upper bound: the
+// archive is compressed, they may not have been in it).
+async function guestExcludedBytes(){
+ const ws=join(root,'spaces','guest','workspace');
+ if(!existsSync(ws))return 0;
+ const dirs=readdirSync(ws).flatMap(u=>GUEST_EXCLUDED_DIRS.map(d=>join(ws,u,d))).filter(d=>existsSync(d));
+ if(!dirs.length)return 0;
+ const {stdout}=await exec('du',['-sbc',...dirs],{maxBuffer:1024*1024}).catch(()=>({stdout:''}));
+ const total=String(stdout).trim().split('\n').pop()||'';
+ return Number(total.split(/\s/)[0])||0;
+}
 
 const SESSION_KEEP_DIRS=new Set(['trace','harness','codex']);
 const SESSION_FILE_MAX=50*1024*1024;
@@ -310,6 +326,39 @@ function sessionMemory(dir:string,rel:string):string[]{
 }
 
 const SESSION_IDLE_DAYS=14;
+
+const SUPERSEDED_IDLE_DAYS=1;
+const GENERATION=/-[gr](\d+)$/;
+function generationOf(name:string){
+ let rest=name.split('~')[0];
+ const gens:number[]=[];
+ for(let m=rest.match(GENERATION);m;m=rest.match(GENERATION)){
+  gens.unshift(Number(m[1]));
+  rest=rest.slice(0,m.index);
+ }
+ return {family:rest,gens};
+}
+function laterGeneration(a:number[],b:number[]){
+ for(let i=0;i<Math.max(a.length,b.length);i++){
+  if((a[i]??0)!==(b[i]??0))return (a[i]??0)>(b[i]??0);
+ }
+ return false;
+}
+// Names of the session folders a newer generation (or the busy conversation a fork branched off) has replaced.
+function supersededSessions(names:string[]){
+ const newest=new Map<string,number[]>();
+ for(const n of names){
+  if(n.includes('~'))continue;
+  const {family,gens}=generationOf(n);
+  const cur=newest.get(family);
+  if(!cur||laterGeneration(gens,cur))newest.set(family,gens);
+ }
+ return new Set(names.filter(n=>{
+  if(n.includes('~'))return true;
+  const {family,gens}=generationOf(n);
+  return laterGeneration(newest.get(family)||[],gens);
+ }));
+}
 // Low priority for the deletes; ionice is Linux's (util-linux), elsewhere nice alone.
 const LOW_IO=existsSync('/usr/bin/ionice')?['-n','15','ionice','-c3']:['-n','15'];
 const LIVE_STATUSES="('queued','running','scheduled','awaiting_approval','paused')";
@@ -325,26 +374,46 @@ function folderTime(dir:string){
 }
 export async function sweepSessionScratch(){
  const cutoff=Date.now()-SESSION_IDLE_DAYS*864e5;
+ const supersededCutoff=Date.now()-SUPERSEDED_IDLE_DAYS*864e5;
  const before=freeBytes().free;
  let cleaned=0;
  for(const space of readdirSync(join(root,'spaces'),{withFileTypes:true})){
   const sessions=join(root,'spaces',space.name,'sessions');
   if(!space.isDirectory()||!existsSync(sessions))continue;
-  for(const s of readdirSync(sessions,{withFileTypes:true})){
-   if(!s.isDirectory())continue;
+  const folders=readdirSync(sessions,{withFileTypes:true}).filter(s=>s.isDirectory());
+  const superseded=supersededSessions(folders.map(s=>s.name));
+  for(const s of folders){
    const dir=join(sessions,s.name);
    const row:any=db.prepare(SESSION_LAST_SQL).get(space.name,s.name,s.name+'~%');
    if(row?.live)continue;
    const last=row?.last?Date.parse(row.last):folderTime(dir);
-   if(last>cutoff)continue;
+   if(last>(superseded.has(s.name)?supersededCutoff:cutoff))continue;
    const scratch=sessionScratch(dir);
    if(!scratch.length)continue;
    await exec('nice',[...LOW_IO,'rm','-rf','--',...scratch],{maxBuffer:1024*1024});
    cleaned++;
   }
  }
- if(cleaned)event('system',`已清理 ${cleaned} 个闲置 ${SESSION_IDLE_DAYS} 天以上的会话里的临时文件（会话记忆保留），腾出约 ${((freeBytes().free-before)/1e9).toFixed(1)} GB`);
+ if(cleaned)event('system',`已清理 ${cleaned} 个闲置会话（旧代 ${SUPERSEDED_IDLE_DAYS} 天、其余 ${SESSION_IDLE_DAYS} 天）里的临时文件（会话记忆保留），腾出约 ${((freeBytes().free-before)/1e9).toFixed(1)} GB`);
  return cleaned;
+}
+
+// A shared package cache (dep-cache.ts) past this size is emptied at night, when no task of its pool runs; the next
+// tasks fill it again with what is actually used.
+const DEP_CACHE_MAX_BYTES=25e9;
+async function trimDepCaches(){
+ for(const pool of cachePools()){
+  if([...running.values()].some((p:any)=>cachePool(p.space)===pool))continue;
+  const dir=cacheDir(pool);
+  const {stdout}=await exec('du',['-sb',dir],{maxBuffer:1024*1024});
+  const bytes=Number(String(stdout).split(/\s/)[0])||0;
+  if(bytes<=DEP_CACHE_MAX_BYTES)continue;
+  // Go keeps its module cache read-only; make it writable so it can go.
+  await exec('chmod',['-R','u+w',dir],{maxBuffer:1024*1024}).catch(()=>{});
+  const entries=readdirSync(dir).map(n=>join(dir,n));
+  if(entries.length)await exec('nice',[...LOW_IO,'rm','-rf','--',...entries],{maxBuffer:1024*1024});
+  event('system',`共享依赖缓存（${pool}）超过 ${DEP_CACHE_MAX_BYTES/1e9} GB（${(bytes/1e9).toFixed(1)} GB），已清空，之后的任务按需重建`);
+ }
 }
 
 // The archive's entries: `spaces` is opened up so that sessions contribute only their memory; the rest as given.
@@ -393,7 +462,8 @@ export async function snapshot(label=now().replace(/[:.]/g,'-')){
  const verifyLibrary=verifyLibraryBackup();
  await backup(db,file);
  const archives=pruneSnapshots(dir,name);
- const last=archives[0]?statSync(join(dir,archives[0])).size:0;
+ const previous=archives[0]?statSync(join(dir,archives[0])).size:0;
+ const last=Math.max(0,previous-await guestExcludedBytes());
  const {free,total}=freeBytes();
  const need=last*1.3+Math.max(10e9,total*0.05);
  if(free<need){
@@ -405,7 +475,7 @@ export async function snapshot(label=now().replace(/[:.]/g,'-')){
  // pigz -p 2 keeps the .tar.gz format but finishes in a fraction of gzip's single-core half hour; nice/ionice keep the
  // service and tasks responsive meanwhile (otherwise it loads CPU and disk for a long stretch every night).
  try{
-  const excludes=ARCHIVE_EXCLUDES.map(x=>'--exclude=spaces/*/'+x);
+  const excludes=[...ARCHIVE_EXCLUDES.map(x=>'--exclude=spaces/*/'+x),...GUEST_ARCHIVE_EXCLUDES];
   writeFileSync(list,archiveEntries(backupFiles(root,dataDirs())).join('\0'),{mode:0o600});
   await exec('nice',['-n','15','ionice','-c3','tar','--use-compress-program=pigz -p 2','-cf',tmp,...excludes,'-C',root,'--null','-T',list],{maxBuffer:1024*1024});
   verifyLibrary();

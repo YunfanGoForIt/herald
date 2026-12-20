@@ -62,9 +62,8 @@ const LEAKS:[string,RegExp][]=[
  ['内部标记或规则',/【(?:旁听|来源|权限|补交|先回执|QQ 规则|同一聊天里还没结束的任务)】|此参数不允许由执行容器提供/],
 
  ['内部编排或记账',/主控指令|给\s*\S{1,20}\s*的(?:数学)?提示[:：]|\[(?:省步数说明|静默以外[^\]]{0,12})\]|本轮(?:的)?(?:额度|预算|步数)(?:已)?用(?:尽|完)|任务消息额度|路由验证|回复目标写成|线程绑定写死/],
- // A task that posts its own deliberation about whether to answer ("按规则我可以简短确认，或者回 [静默]") is held.
- // Narrow on purpose: replayed over the sent history, it matches nothing else outside the owner's chats.
- ['自述的规则推理',/[\[【]静默[\]】]|按(?:规则|约定)[，,]?\s*我(?:应该|该|可以|要|只|就|得)|(?:没有|不是)在问我|我(?:应该|该)回(?:复|应)?/],
+
+ ['自述的规则推理',/[\[【]静默[\]】]/],
  // Off unless the deployment hides which models and frameworks run its agent (profile privacy.hideSelf).
  ...(PRIV.hideSelf?[['自身模型、框架或运行环境',new RegExp(`${SELF}\\s*(?:现在|目前|当前|这会儿|今天|本身|其实|已经)?\\s*(?:是|就是|用的?|使用|基于|跑在|运行在|底层|背后|换成了?|切到了?)[^。！？\\n]{0,24}(?:Claude|Opus|Sonnet|Haiku|Anthropic|Agent SDK|GPT-?\\d|gpt-\\d|Codex|DeepSeek|Gemini${SELF_NAMES?'|'+SELF_NAMES:''})${SELF_PHRASES?'|'+SELF_PHRASES:''}${SELF_AS_RUNTIME?'|'+SELF_AS_RUNTIME:''}|底层(?:用的|是|模型|框架)(?![^。！？\\n]{0,16}(?:不便|不方便|不能说|不好说|不说|保密|不透露|不公开))|(?:我的|我自己的|我这边的?|${esc(AGENT)} ?的)\\s*(?:harness|系统提示|提示词|执行容器|隔离容器|工作容器|执行环境|宿主机|工具清单|MCP|技术栈)|执行容器|隔离容器|工作容器|(?:我|我这路|我这边|我这里)[^。！？\\n]{0,16}(?:子代理|subagent|执行单元|分身)`,'i')] as [string,RegExp]]:[]),
  ['平台访问细节',new RegExp(`平台凭据|platform credential|${TERMS?TERMS+'|':''}宿主机给的${PLATFORMS?`|${SELF}[^。！？\\n]{0,20}(?:${PLATFORMS})[^。！？\\n]{0,20}(?:凭据|token|令牌|登录态|AccessKey|\\bAK\\b|额度|配额|预算|余额)`:''}`,'i')],
@@ -83,27 +82,30 @@ function echoOfSibling(o:any,body:string,opts:any){
 export function isOwnerDestination(o:any){
  return !!(o?.privateOnly||o?.ownerDM||(o?.isPrivate&&o.senderId&&o.senderId===credential(o.configSpace,o.platform)?.ownerId));
 }
-// One company's name never reaches another company's chat (owner's global-entry groups see every company). The names are
-// the deployment's (profile.companyMarkers); the public dashboard address (profile.publicUrl) is not a mention.
+
 const MARKERS=Object.entries((profile as any).companyMarkers||{})
  .filter(([k,v])=>!k.startsWith('_')&&Array.isArray(v)) as [string,string[]][];
 // A name the asker used in the request itself may be echoed back (a QQ group asking for one company's member list).
 const HOST=String(profile.publicUrl||'').replace(/^https?:\/\//,'').replace(/\/.*$/,'');
 const PUBLIC_URL=HOST?new RegExp(`https?:\\/\\/${esc(HOST)}\\S*`,'gi'):null;
 const MAX_NAMED_COMPANIES=3;
-function otherCompany(origin:any,body:string,asked=''){
+function otherCompany(origin:any,body:string,asked:string,read:string[]){
  if(origin?.globalGroup||!origin?.configSpace)return [];
  const text=PUBLIC_URL?body.replace(PUBLIC_URL,''):body;
  return MARKERS
-  .filter(([space])=>space!==origin.configSpace)
+  .filter(([space])=>space!==origin.configSpace&&read.includes(space))
   .flatMap(([,words])=>words.filter(w=>text.includes(w)&&!asked.includes(w)))
   .slice(0,MAX_NAMED_COMPANIES);
 }
-export function outboundProblems(origin:any,body:string,asked=''){
+/** `read`: the scopes the sending task read (tasks.taint). */
+export function outboundProblems(origin:any,body:string,asked='',read:string[]=[]){
  if(isOwnerDestination(origin))return [];
- const other=otherCompany(origin,body,asked);
+ const other=otherCompany(origin,body,asked,read);
  const leaks=LEAKS.filter(([,rx])=>rx.test(body)).map(([k])=>k);
  return [...leaks,...other.length?[`其他公司的名称（${other.join('、')}）`]:[]];
+}
+export function taintOf(task:any):string[]{
+ try{return JSON.parse(task?.taint||'[]');}catch{return [];}
 }
 export const stripMarker=(body:string)=>body.replace(MARKER,'');
 
@@ -117,7 +119,8 @@ function sendHeldToOwner(o:any,body:string,error:string,problems:string[],taskId
  const dest=sc?.enabled?ownerDestination(s.spaceId,s.kind,sc):fc?ownerDestination(o.configSpace,o.platform,fc):null;
  const chat:any=o.chatId&&db.prepare('SELECT name FROM chats WHERE chat_id=?').get(o.chatId);
  if(!dest)return;
- const notice=`有一条要发到「${chat?.name||o.chatId||'对方'}」的消息被外发检查拦下（${problems.join('、')}），没有发出。原文如下，确认无碍的话你可以自己转发：\n\n${body.slice(0,HELD_QUOTE_MAX)}`;
+ const where=chat?.name?`「${chat.name}」`:o.isPrivate?`和${o.senderName||'对方'}的私聊`:'一个群';
+ const notice=`有一条要发到${where}的消息被外发检查拦下（${problems.join('、')}），没有发出。原文如下，确认无碍的话你可以自己转发：\n\n${body.slice(0,HELD_QUOTE_MAX)}`;
  db.prepare('INSERT INTO outbox(id,task_id,origin,body,created,kind) VALUES(?,?,?,?,?,?)')
   .run(randomUUID(),taskId,JSON.stringify(dest),notice,now(),'message');
 }
@@ -134,7 +137,7 @@ type EnqueueOpts={taskId?:string|null,kind?:string,ref?:string|null,replyTo?:str
 // too. A URL followed directly by a non-ASCII character gets a space; code blocks stay.
 const URL_THEN_TEXT=/(https?:\/\/[A-Za-z0-9\-._~:/?#[\]@!$&'*+,;=%]+)(?=[^\x00-\x7f])/g;
 
-const CONTAINER_PATH=/`?(?<![\w.~-])\/(library|workspace|session|herald)(?![\w-])(?:\/[^\s`'"<>）)】，。；：:!！?？]*)?`?/g;
+const CONTAINER_PATH=/`?(?<![\w.~:/-])\/(library|workspace|session|herald)(?![\w.-])(?:\/[^\s`'"<>）)】，。；：:!！?？]*)?`?/g;
 const PATH_WORDS:Record<string,string>={library:'知识库',workspace:'工作区',session:'工作区',herald:'系统内部'};
 export function plainPaths(text:string){
  return text.replace(CONTAINER_PATH,(_m,root:string)=>`（${PATH_WORDS[root]}）`);
@@ -144,7 +147,7 @@ export function spaceAfterUrls(text:string){
 }
 export function enqueue(origin:any,body:string,opts:EnqueueOpts={}){
  const id=randomUUID();
- const task:any=opts.taskId&&db.prepare("SELECT space_id,prompt,json_extract(origin,'$.test') testing FROM tasks WHERE id=?").get(opts.taskId);
+ const task:any=opts.taskId&&db.prepare("SELECT space_id,prompt,taint,json_extract(origin,'$.test') testing FROM tasks WHERE id=?").get(opts.taskId);
  // A notification can target the supervisor even when its source is a CLI test. Keep it in that request's terminal.
  if(task?.testing||origin?.test){
   if(opts.taskId)event('cli_message',body,task?.space_id||null,opts.taskId);
@@ -166,7 +169,7 @@ export function enqueue(origin:any,body:string,opts:EnqueueOpts={}){
  const silent=(SILENT.test(body)&&!opts.attachments?.length)||echo||raw;
  const asked=String(task?.prompt||'').slice(0,ASKED_MAX);
  const checked=rich?body+'\n'+richText(rich):body;
- const problems=silent?[]:[...outboundProblems(o,checked,asked),...opts.hold||[]];
+ const problems=silent?[]:[...outboundProblems(o,checked,asked,taintOf(task)),...opts.hold||[]];
  const status=silent?'silent':problems.length?'held':'pending';
  const error=raw?'答复只是一段原始数据（接口返回的 JSON），未发到群里':echo?'另一个任务刚在这个群里发过几乎一样的内容，未重复发送':silent?'回复里带了静默标记，未发送':problems.length?'外发检查拦下：'+problems.join('、'):'';
  const attachments=opts.attachments?.length?JSON.stringify(opts.attachments):null;

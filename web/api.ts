@@ -88,6 +88,10 @@ export const api = {
   claudeLogin: () => request<ClaudeLogin>('/execution/claude/login', 'POST'),
   claudeLoginCode: (code: string) => request('/execution/claude/login-code', 'POST', { code }),
 
+  // Antigravity (agy) account
+  agyLogin: () => request<ClaudeLogin>('/execution/antigravity/login', 'POST'),
+  agyLoginCode: (code: string) => request('/execution/antigravity/login-code', 'POST', { code }),
+
   // Settings
   savePreferences: (p: Preferences) => request('/preferences', 'PUT', p),
 

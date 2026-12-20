@@ -4,7 +4,7 @@
 import type {FastifyInstance} from 'fastify';
 import {db, event, saveCredential} from '../store.ts';
 import {saveCollabSettings} from '../conversation/collab.ts';
-import {EFFORTS, ROLES, harnessOf, harnessOrder, harnessView, harnessModel, mainHarness, roleEffort, saveHarnessConnection, setHarnessModel, setHarnessOrder, setRoleEffort, type Role} from '../harness.ts';
+import {EFFORTS, ROLES, denyRolesOf, harnessOf, harnessOrder, harnessView, harnessModel, mainHarness, roleEffort, saveHarnessConnection, setDenyRoles, setHarnessModel, setHarnessOrder, setRoleEffort, type Role} from '../harness.ts';
 
 const fail = (m: string, code = 400) => Object.assign(new Error(m), {statusCode: code});
 const ROLE_LABEL: Record<Role, string> = {work: '工作任务', qa: '问答', light: '知识整理和旁听', cli: '朋友命令行', quiet: '旁听（不活跃的群）'};
@@ -19,6 +19,11 @@ export function harnessesView() {
 export function updateHarnesses(b: any) {
  const changes: string[] = [];
  if (Array.isArray(b.order) && b.order.join() !== harnessOrder().join()) { setHarnessOrder(b.order.map(String)); changes.push('执行器顺序 → ' + harnessOrder().join(' → ')); }
+ for (const [id, roles] of Object.entries(b.denyRoles || {}) as [string, any][]) {
+  if (!Array.isArray(roles)) throw fail('denyRoles 要是工作类型数组');
+  setDenyRoles(id, roles.map(String) as Role[]);
+  changes.push(`${harnessOf(id)?.label || id} 排除：${denyRolesOf(id).join('/') || '无'}`);
+ }
  for (const [role, e] of Object.entries(b.efforts || {}) as [Role, any][]) {
   if (!ROLES.includes(role)) throw fail('没有这个任务类型：' + role);
   if (!EFFORTS.includes(String(e))) throw fail('思考强度只能是 ' + EFFORTS.join(' / '));
