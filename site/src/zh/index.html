@@ -31,7 +31,7 @@
 <meta name="twitter:description" content="开源、自托管。每个任务一个容器，每个对外动作都过 broker，高风险操作在聊天里回一句「批准」就行。">
 <meta name="twitter:image" content="https://herald.astrollect.com/assets/og-zh.png">
 <script type="application/ld+json">
-{"@context":"https://schema.org","@type":"SoftwareSourceCode","name":"Herald","description":"自托管的智能体平台：聊天渠道、命令行和网页看板接到同一个调度器，每个任务在独立容器里由可插拔的执行器完成；服务端的 broker 检查每一个对外动作。","url":"https://herald.astrollect.com/zh/","codeRepository":"https://github.com/jgwy/herald","programmingLanguage":"TypeScript","runtimePlatform":"Node.js","license":"https://github.com/jgwy/herald/blob/main/LICENSE","version":"0.1.4","author":{"@type":"Person","name":"Zhengming Zhang","url":"https://montyzhang.com","email":"mailto:zmzhang@astrollect.com","affiliation":{"@type":"CollegeOrUniversity","name":"Southeast University"}},"inLanguage":"zh-CN"}
+{"@context":"https://schema.org","@type":"SoftwareSourceCode","name":"Herald","description":"自托管的智能体平台：聊天渠道、命令行和网页看板接到同一个调度器，每个任务在独立容器里由可插拔的执行器完成；服务端的 broker 检查每一个对外动作。","url":"https://herald.astrollect.com/zh/","codeRepository":"https://github.com/jgwy/herald","programmingLanguage":"TypeScript","runtimePlatform":"Node.js","license":"https://github.com/jgwy/herald/blob/main/LICENSE","version":"0.1.5","author":{"@type":"Person","name":"Zhengming Zhang","url":"https://montyzhang.com","email":"mailto:zmzhang@astrollect.com","affiliation":{"@type":"CollegeOrUniversity","name":"Southeast University"}},"inLanguage":"zh-CN"}
 </script>
 <script>document.documentElement.classList.add('js')</script>
 <link rel="stylesheet" href="/styles/tokens.css">
@@ -76,7 +76,7 @@
   </div>
   <div class="container hero__inner">
     <div class="hero__copy">
-      <a class="pill" href="/zh/changelog/"><span class="pill__tag">v0.1.4</span>Antigravity 登录、跨空间上下文、回执优化 <span class="pill__arrow" aria-hidden="true">→</span></a>
+      <a class="pill" href="/zh/changelog/"><span class="pill__tag">v0.1.5</span>CLI 条件缓存、ask --timeout 与严格参数校验 <span class="pill__arrow" aria-hidden="true">→</span></a>
       <h1 class="hero__title" id="hero-title">你自己的 AI&#8239;智能体，<br><span class="text-gradient">就住在<wbr>团队群聊里。</span></h1>
       <p class="hero__lead">Herald 是开源、自托管的智能体平台。同事在<strong>飞书、QQ 或<span class="nowrap">微信</span></strong>群里@它就能派活；每个任务跑在独立容器里，<strong>容器里没有任何<span class="nowrap">凭据</span></strong>；它对外做的每一件事都由服务端的 broker 把关，高风险的操作要等你回一句<strong class="nowrap">「批准」</strong>。</p>
       <div class="hero__ctas">
@@ -462,7 +462,7 @@ docker build -t herald-git:1 deploy/git</code></pre>
     </div>
     <div class="faq" data-faq data-reveal>
       <div class="faq__item"><h3 class="faq__q"><button class="faq__btn" type="button" aria-expanded="true" aria-controls="faq-1" id="faq-1-q">能用在生产环境吗？<span class="faq__icon" aria-hidden="true"></span></button></h3>
-        <div class="faq__a" id="faq-1" role="region" aria-labelledby="faq-1-q"><div><p>还早（0.1.4）；1.0 之前，接口、SDK 和数据库结构都可能在小版本之间变化。升级前先看更新日志，重启请用 <code class="inline">deploy/restart-safe.sh</code>，它会等未完成的写入结束，运行中的任务在重启后会被重新接管。</p></div></div></div>
+        <div class="faq__a" id="faq-1" role="region" aria-labelledby="faq-1-q"><div><p>还早（0.1.5）；1.0 之前，接口、SDK 和数据库结构都可能在小版本之间变化。升级前先看更新日志，重启请用 <code class="inline">deploy/restart-safe.sh</code>，它会等未完成的写入结束，运行中的任务在重启后会被重新接管。</p></div></div></div>
       <div class="faq__item"><h3 class="faq__q"><button class="faq__btn" type="button" aria-expanded="false" aria-controls="faq-2" id="faq-2-q">界面是什么语言？<span class="faq__icon" aria-hidden="true"></span></button></h3>
         <div class="faq__a is-closed" id="faq-2" role="region" aria-labelledby="faq-2-q"><div><p>目前看板和服务端自己的提示（报错、通知、审批消息）都是中文，字符串还没有抽出来做翻译。默认提示词是英文的；智能体用你在 <code class="inline">language</code> 里设定的语言回答，或者跟着提问的语言走。审批中英文都认：<code class="inline">批准</code>、<code class="inline">拒绝</code>，或 <code class="inline">approve</code>、<code class="inline">reject</code>。欢迎帮忙做国际化。</p></div></div></div>
       <div class="faq__item"><h3 class="faq__q"><button class="faq__btn" type="button" aria-expanded="false" aria-controls="faq-3" id="faq-3-q">用的是哪个模型？<span class="faq__icon" aria-hidden="true"></span></button></h3>
@@ -505,12 +505,12 @@ docker build -t herald-git:1 deploy/git</code></pre>
   author  = {Zhang, Zhengming},
   title   = {Herald: A Self-Hosted AI Agent Platform},
   year    = {2026},
-  version = {0.1.4},
+  version = {0.1.5},
   url     = {https://github.com/jgwy/herald},
   license = {AGPL-3.0-only}
 }</code></pre>
           <button class="copy-btn" type="button" data-copy aria-label="复制 BibTeX" data-copied="已复制"><svg class="cp" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg><svg class="ok" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button></div>
-        <p class="author__plain">Zhang, Z. (2026). <i>Herald: A self-hosted AI agent platform</i> (Version 0.1.4) [Computer software]. https://github.com/jgwy/herald</p>
+        <p class="author__plain">Zhang, Z. (2026). <i>Herald: A self-hosted AI agent platform</i> (Version 0.1.5) [Computer software]. https://github.com/jgwy/herald</p>
       </article>
     </div>
   </div>

@@ -8,6 +8,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-25
+
+### Added
+
+- **Conditional `/api/cli/client` caching (`ETag` / `304`)**: authenticates every request before evaluating `If-None-Match`, caches the verified client payload under `~/.config/herald/client-cache.json` (`0600`, keyed by SHA-256 of the token), and removes the cache on logout or revocation.
+- **`--timeout` and explicit `-c <id>` in `ask`**: `ask` (and `status <id>`) supports `-t`/`--timeout <sec>` (returns exit code `124` while the task continues on the server) and `-c [id]` to continue a specific previous task ID.
+
+### Changed
+
+- **Strict CLI option parsing**: `parse()` now supports `--`, `--flag=value`, optional value flags, and strict rejection of unknown `-flags` (exit `2`) on `ask`, `status`, `files`, `put`, `get`, and `rm` instead of silently folding typos into prompt text.
+
 ## [0.1.4] - 2026-12-25
 
 ### Added

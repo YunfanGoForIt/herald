@@ -10,10 +10,14 @@ export function installRoutes(app: any) {
  // Update check: the CLI sends the sha256 of its own file. Only when it is the latest does the server hand out a
  // "checked, up to date" stamp, valid 1 hour (new versions reach everyone within the hour); otherwise it answers with the latest sha to download.
  app.get('/api/cli/client', async (req: any, reply: any) => {
+  // Always authenticate first so revoked/disabled keys immediately get 401/403 even with If-None-Match.
   const user = cliUser(req);
   const role = tierOf(user);
-  return reply.header('Cache-Control', 'private, no-store').header('Vary', 'Authorization')
-   .send({id: user.id, role, name: user.name, scripts: cliScripts(role)});
+  const payload = {id: user.id, role, name: user.name, scripts: cliScripts(role)};
+  const etag = '"' + createHash('sha256').update(JSON.stringify(payload)).digest('hex').slice(0, 16) + '"';
+  reply.header('Cache-Control', 'private, no-store').header('Vary', 'Authorization').header('ETag', etag);
+  if (String(req.headers['if-none-match'] || '').trim() === etag) return reply.code(304).send();
+  return reply.send(payload);
  });
  const STAMP_TTL_MS = 36e5;
  app.get('/cli/version', perMinute(120), async (req: any) => {
