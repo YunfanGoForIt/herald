@@ -48,6 +48,7 @@ export {workspaceOf, sessionHome, ensureDirIn, readFileIn, writeFileIn} from './
 
 // ---- harness helpers (model relays)
 export {keyRefused, clearHarnessDown, harnessOf, mainHarness} from './harness.ts';
+export {setLimited} from './harness-state.ts';
 
 // ---- prompts (for harness drivers on the host; runners in containers import /opt/worker/prompts/index.mjs)
 export {systemFor, sessionSystem, lineDiff, updateNote} from '../prompts/index.mjs';

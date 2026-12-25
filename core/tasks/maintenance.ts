@@ -8,13 +8,14 @@ import {event} from '../store.ts';
 import {exec,hasActiveWorkers,kick,quiescent,running,spaceInit,taskCreate} from './scheduler.ts';
 import {collabSettings,db,getSetting,now,root,rotateSession,sessionContainsTest,setSetting} from '../store.ts';
 import {available,canRunTasks,harnessOf,mainHarness} from '../harness.ts';
-import {chmodSync,existsSync,readdirSync,renameSync,statSync,statfsSync,unlinkSync,writeFileSync} from 'node:fs';
+import {chmodSync,existsSync,readdirSync,renameSync,rmSync,statSync,statfsSync,unlinkSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {queuePrivateBrief} from '../conversation/connectors.ts';
 import {sweepRequests} from '../broker/desk.ts';
 import {dataDirs} from '../extensions.ts';
 import {backupFiles} from './backup-files.ts';
 import {cacheDir,cachePool,cachePools} from './dep-cache.ts';
+import {pruneTempDownloads} from '../api/artifacts.ts';
 import {verifyLibraryBackup} from '../knowledge/kb.ts';
 import {AGENT, localTime, tzOffset} from '../profile.mjs';
 import {compactInstructions,distillPrompt,librarianPrompt} from '../../prompts/tasks.mjs';
@@ -226,6 +227,8 @@ async function maintenancePass(){
  if(time>='04:00'&&getSetting('lastSessionSweep')!==day){
   setSetting('lastSessionSweep',day);
   await sweepSessionScratch().catch(e=>event('error','会话临时文件清理失败：'+String(e?.message).slice(0,200)));
+  await sweepGuestInbox().catch(e=>event('error','访客 inbox 临时文件清理失败：'+String(e?.message).slice(0,200)));
+  try{pruneTempDownloads();}catch(e:any){event('error','过期临时下载链接清理失败：'+String(e?.message).slice(0,200));}
   await trimDepCaches().catch(e=>event('error','共享依赖缓存清理失败：'+String(e?.message).slice(0,200)));
  }
 }
@@ -393,6 +396,37 @@ export async function sweepSessionScratch(){
  }
  if(cleaned)event('system',`已清理 ${cleaned} 个闲置会话（旧代 ${SUPERSEDED_IDLE_DAYS} 天、其余 ${SESSION_IDLE_DAYS} 天）里的临时文件（会话记忆保留），腾出约 ${((freeBytes().free-before)/1e9).toFixed(1)} GB`);
  return cleaned;
+}
+
+function newestMtime(p:string):number{
+ try{
+  const st=statSync(p);
+  let t=st.mtimeMs;
+  if(st.isDirectory()){
+   for(const n of readdirSync(p)){t=Math.max(t,newestMtime(join(p,n)));}
+  }
+  return t;
+ }catch{return Date.now();}
+}
+/** Remove friend workspace inbox/ entries older than maxAgeDays (never touches uploads/ or out/). */
+export async function sweepGuestInbox(maxAgeDays=14){
+ const base=join(root,'spaces','guest','workspace');
+ if(!existsSync(base))return 0;
+ const cutoff=Date.now()-maxAgeDays*864e5;
+ const before=freeBytes().free;
+ let removed=0;
+ for(const user of readdirSync(base,{withFileTypes:true})){
+  if(!user.isDirectory())continue;
+  const inbox=join(base,user.name,'inbox');
+  if(!existsSync(inbox))continue;
+  for(const entry of readdirSync(inbox,{withFileTypes:true})){
+   const full=join(inbox,entry.name);
+   if(newestMtime(full)>=cutoff)continue;
+   try{rmSync(full,{recursive:true,force:true});removed++;}catch{}
+  }
+ }
+ if(removed)event('system',`已清理 ${removed} 个超过 ${maxAgeDays} 天的访客 inbox 临时文件，腾出约 ${Math.max(0,(freeBytes().free-before)/1e9).toFixed(2)} GB`);
+ return removed;
 }
 
 // A shared package cache (dep-cache.ts) past this size is emptied at night, when no task of its pool runs; the next

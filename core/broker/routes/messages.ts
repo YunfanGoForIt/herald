@@ -7,7 +7,9 @@ import {channelIds,channelOf} from '../../channel.ts';
 import {inbox, enqueue, outboundProblems, stripMarker, isOwnerDestination, bigramSet, overlapShare, taintOf} from '../../conversation/collab.ts';
 import {ownerInbox,ownerInboxVia} from '../desk.ts';
 import {exec} from '../../tasks/scheduler.ts';
-import {attachmentsFor} from '../../container/files.ts';
+import {attachmentsFor,resolveAttachments} from '../../container/files.ts';
+import {createTempDownload} from '../../api/artifacts.ts';
+import {validateRecurrence} from '../../tasks/recurrence.ts';
 import {taskFolders} from '../../extensions.ts';
 import {placeReply,placeWoken,woke} from '../../conversation/conversation.ts';
 import {AGENT,OWNER,TZ_LABEL,localTime} from '../../profile.mjs';
@@ -47,6 +49,19 @@ function scheduleWake(req:any,reply:any){
  }
  const pending={at:at.toISOString(),reason:String(b.reason||'继续已授权工作').slice(0,WAKE_REASON_MAX)};
  db.prepare('UPDATE tasks SET pending_schedule=? WHERE id=?').run(JSON.stringify(pending),w.task_id);
+ // Optional structured recurrence and report routing stored on task origin so server continues/routes reliably.
+ if(b.recurrence===null){
+  db.prepare("UPDATE tasks SET origin=json_remove(origin,'$.recurrence') WHERE id=?").run(w.task_id);
+ }else if(b.recurrence!==undefined){
+  let rec:any;
+  try{rec=validateRecurrence(b.recurrence);}catch(e:any){return reply.code(400).send({error:e.message});}
+  db.prepare("UPDATE tasks SET origin=json_set(origin,'$.recurrence',json(?)) WHERE id=?").run(JSON.stringify(rec),w.task_id);
+ }
+ if(b.reportTo==='owner'){
+  db.prepare("UPDATE tasks SET origin=json_set(origin,'$.reportTo','owner') WHERE id=?").run(w.task_id);
+ }else if(b.reportTo===null){
+  db.prepare("UPDATE tasks SET origin=json_remove(origin,'$.reportTo') WHERE id=?").run(w.task_id);
+ }
  return {ok:true,at:at.toISOString()};
 }
 
@@ -91,12 +106,37 @@ function sendMessage(req:any,reply:any){
  const sendDenied=can(w.task,'message.send');
  if(sendDenied)return reply.code(403).send({error:sendDenied});
  const text=String(b.text||'').trim().slice(0,MESSAGE_MAX);
- let files:any[]=[];
- try{files=attachmentsFor(w.task,b.files);}catch(e:any){return reply.code(400).send({error:e.message});}
- if(!text&&!files.length)return reply.code(400).send({error:'消息为空'});
+ // Resolve target before validating attachments so oversized files (e.g. >5MB QQ, >30MB general) turn into expiring links.
+ const origin=JSON.parse(w.task.origin);
+ if(origin.cli){
+  let cliFiles:any[]=[];
+  try{cliFiles=attachmentsFor(w.task,b.files);}catch(e:any){return reply.code(400).send({error:e.message});}
+  if(!text&&!cliFiles.length)return reply.code(400).send({error:'消息为空'});
+  return sendToTerminal(w,b,reply,text,cliFiles);
+ }
+ let target:any=origin;
+ if(b.to==='owner'){
+  // via: another company's bot (the owner has one account per tenant; that company's links open only there).
+  const t=b.via?ownerInboxVia(String(b.via)):ownerInbox(ownerConfig(origin));
+  if(!t)return reply.code(b.via?400:409).send({error:b.via?`没有能私信本人的「${String(b.via).slice(0,40)}」机器人：via 用公司空间 id 或名称`:'没有可用的本人私聊入口'});
+  target=t;
+ }else if(b.chatId&&b.chatId!==origin.chatId){
+  const other=otherChatTarget(w,b,reply);
+  if(other.error)return other.error;
+  target=other.target;
+ }else if(!origin.chatId)return reply.code(400).send({error:'看板任务没有聊天来源；请指定 chatId 或 to=owner'});
+ else if(b.replyTo)target={...origin,messageId:String(b.replyTo)};
+ const inlineLimit=target.platform==='qq'?5*1024*1024:30*1024*1024;
+ let files:any[]=[],oversized:{path:string,name:string,size:number}[]=[];
+ try{
+  const res=resolveAttachments(w.task,b.files,inlineLimit);
+  files=res.inline;
+  oversized=res.oversized;
+ }catch(e:any){return reply.code(400).send({error:e.message});}
+ if(!text&&!files.length&&!oversized.length)return reply.code(400).send({error:'消息为空'});
  // Never probe the send tool with a real chat: a model once "tested" it by posting "x" into a company group and the owner's DM.
  const visible=text.replace(/<at[^>]*>[^<]*<\/at>/g,'').replace(/[\s\p{P}\p{S}]/gu,'');
- if(!files.length&&(PROBE_TEXT.test(visible)||visible.length<2)){
+ if(!files.length&&!oversized.length&&(PROBE_TEXT.test(visible)||visible.length<2)){
   return reply.code(400).send({error:'消息内容像是测试或过短，已拦截。不要往真实聊天发测试消息；不确定用法就读 herald-tool help 或指南'});
  }
 
@@ -111,24 +151,14 @@ function sendMessage(req:any,reply:any){
   if(b.question===true)return reply.code(400).send({error:'问题要马上发，不能定时'});
   if(ms>Date.now())notBefore=new Date(ms).toISOString();
  }
- const origin=JSON.parse(w.task.origin);
- let target:any=origin;
- if(origin.cli)return sendToTerminal(w,b,reply,text,files);
- if(b.to==='owner'){
-  // via: another company's bot (the owner has one account per tenant; that company's links open only there).
-  const t=b.via?ownerInboxVia(String(b.via)):ownerInbox(ownerConfig(origin));
-  if(!t)return reply.code(b.via?400:409).send({error:b.via?`没有能私信本人的「${String(b.via).slice(0,40)}」机器人：via 用公司空间 id 或名称`:'没有可用的本人私聊入口'});
-  target=t;
- }else if(b.chatId&&b.chatId!==origin.chatId){
-  const other=otherChatTarget(w,b,reply);
-  if(other.error)return other.error;
-  target=other.target;
- }else if(!origin.chatId)return reply.code(400).send({error:'看板任务没有聊天来源；请指定 chatId 或 to=owner'});
- else if(b.replyTo)target={...origin,messageId:String(b.replyTo)};
  const discloseDenied=can(w.task,'message.disclose',{target});
  if(discloseDenied)return reply.code(403).send({error:discloseDenied});
  const question=b.question===true&&b.to==='owner';
  let body=text;
+ if(oversized.length){
+  const links=oversized.map(f=>`- ${f.name}（${(f.size/1048576).toFixed(1)} MB）：${createTempDownload(f.path,f.name,f.size,48).url}`);
+  body=(body?body+'\n\n':'')+`📎 以下附件超过聊天上限，已生成 48 小时下载链接：\n${links.join('\n')}`;
+ }
  if(!question&&target.chatId===origin.chatId&&b.reply!==false){
   const thread=b.thread===undefined?undefined:b.thread!==false;
   const placed=woke(w.task)&&!b.replyTo?placeWoken(target,text,thread):placeReply(target,text,thread);

@@ -36,20 +36,22 @@ export async function startConnectors(){const kinds=channelIds();for(const c of 
 // A send with no definite answer (timeout, 5xx, rate limit) is retried after these delays, within RETRY_WINDOW_MS of
 // its first try, on channels where a repeat cannot post twice; a refusal fails at once; anything else stays 'unknown'.
 const RETRY_MS=[30e3,120e3,600e3],RETRY_WINDOW_MS=50*60e3;
-function undelivered(o:any,error:string,t:any,refused=false){
+export function undelivered(o:any,error:string,t:any,refused=false,retryable=false){
  let origin:any={};try{origin=JSON.parse(o.origin);}catch{}
  const n=(o.attempts||0)+1,since=Date.parse(o.not_before||o.created);
- if(!refused&&channelOf(origin.platform)?.idempotentDelivery&&n<=RETRY_MS.length&&Date.now()-since<RETRY_WINDOW_MS){
+ if(!refused&&(retryable||channelOf(origin.platform)?.idempotentDelivery)&&n<=RETRY_MS.length&&Date.now()-since<RETRY_WINDOW_MS){
   db.prepare("UPDATE outbox SET status='pending',attempts=?,retry_at=?,error=? WHERE id=?").run(n,new Date(Date.now()+RETRY_MS[n-1]).toISOString(),error,o.id);
   return;
  }
- const status=refused?'failed':'unknown';
- db.prepare('UPDATE outbox SET status=?,attempts=?,error=? WHERE id=?').run(status,n,(refused?'平台拒绝：':'投递未确认（为避免重复发送不再重试）：')+error,o.id);
- event('delivery',`消息${refused?'被平台拒绝':'投递未确认'}：${error.slice(0,200)}`,t?.space_id||null,o.task_id);
+ // A retryable pre-send failure (e.g. prepare failed) is proven not delivered, so mark 'failed' rather than 'unknown'.
+ const isFailed=refused||retryable;
+ const status=isFailed?'failed':'unknown';
+ db.prepare('UPDATE outbox SET status=?,attempts=?,error=? WHERE id=?').run(status,n,(isFailed?'平台拒绝：':'投递未确认（为避免重复发送不再重试）：')+error,o.id);
+ event('delivery',`消息${isFailed?'发送失败':'投递未确认'}：${error.slice(0,200)}`,t?.space_id||null,o.task_id);
  // Whoever asked got nothing: the owner hears of it (not for his own notices, which would only fail the same way).
  if(['result','message','question'].includes(o.kind)&&!origin.privateOnly&&!origin.ownerDM){
   const where=origin.isPrivate?'私聊':'群里';
-  queuePrivateBrief(`⚠️ 一条发往${where}的回复没有${refused?'发出去（平台拒绝）':'确认送达'}：${error.slice(0,160)}\n任务：${o.task_id?String(o.task_id).slice(0,8):'无'}\n开头：${String(o.body).replace(/\s+/g,' ').slice(0,120)}`);
+  queuePrivateBrief(`⚠️ 一条发往${where}的回复没有${refused?'发出去（平台拒绝）':retryable?'发出去（发送失败）':'确认送达'}：${error.slice(0,160)}\n任务：${o.task_id?String(o.task_id).slice(0,8):'无'}\n开头：${String(o.body).replace(/\s+/g,' ').slice(0,120)}`);
  }
 }
 let delivering=false,deliverAgain=false,recovered=false;
@@ -95,7 +97,7 @@ export async function deliverOutbox(){
     const ch=channelOf(origin.platform);if(!ch)throw new Error('通道未加载：'+origin.platform);
     const platformId=await ch.deliver(c,origin,o,files,roots);
     db.prepare("UPDATE outbox SET status='sent',platform_message_id=?,sent=? WHERE id=?").run(platformId,now(),o.id);
-   }catch(e:any){undelivered(o,String(e?.response?.data?.msg||e?.message||e).slice(0,300),t,!!e?.refused);}
+   }catch(e:any){undelivered(o,String(e?.response?.data?.msg||e?.message||e).slice(0,300),t,!!e?.refused,!!e?.retryable);}
   }
  }finally{delivering=false;if(deliverAgain){deliverAgain=false;setImmediate(()=>void deliverOutbox().catch(()=>{}));}}
 }

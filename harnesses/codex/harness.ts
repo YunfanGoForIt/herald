@@ -8,7 +8,8 @@
 import {existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {clearHarnessDown, credential, db, defineHarness, event, keyRefused, monthKey, now, receiptReminder} from '../../core/sdk.ts';
+import {clearHarnessDown, credential, db, defineHarness, event, keyRefused, monthKey, now, receiptReminder, setLimited} from '../../core/sdk.ts';
+const NO_CHANNEL_PAUSE_MS = 6 * 3600e3;
 
 /** Upstream request limit (30 min). */
 const UPSTREAM_TIMEOUT_MS = 1800000;
@@ -68,6 +69,7 @@ const harness = defineHarness({
  launch: {where: 'container', runner: 'run.mjs'},
  ready: () => credential('private', 'codex')?.apiKey ? {ok: true} : {ok: false, reason: '没有配置 Codex 模型连接'},
  hasSession: home => existsSync(join(home, 'codex', 'sessions')),
+ limitReset: err => /No available channel/i.test(String(err || '')) ? new Date(Date.now() + NO_CHANNEL_PAUSE_MS).toISOString() : null,
  relayed: true,
  relayRoutes: ['/v1/responses'],
  // Codex relay (OpenAI Responses API, streamed through): adds the real key and records usage at the model's list price.
@@ -99,6 +101,9 @@ const harness = defineHarness({
    if (!upstream.ok || !upstream.body) {
     const text = await upstream.text();
     db.prepare("UPDATE usage SET reserved=0,status='rejected' WHERE id=?").run(id);
+    if (upstream.status >= 500 && /No available channel/i.test(text)) {
+     setLimited('codex', new Date(Date.now() + NO_CHANNEL_PAUSE_MS).toISOString());
+    }
     keyRefused('codex', upstream.status, text, w.space_id, w.task_id);
     event('error', `Codex 模型服务返回 ${upstream.status}：${text.slice(0, 200)}`, w.space_id, w.task_id);
     return reply.code(upstream.status).header('content-type', upstream.headers.get('content-type') || 'application/json').send(text);

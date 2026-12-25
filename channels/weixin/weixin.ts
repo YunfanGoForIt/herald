@@ -157,8 +157,19 @@ function chunks(s:string,n:number){const out:string[]=[];let rest=s.trim();while
 export async function weixinDeliver(c:any,origin:any,body:string,files:{name:string,data:Buffer}[]):Promise<string|null>{
  const space=origin.configSpace,to=String(origin.chatId||origin.openId||'');if(!to)throw new Error('微信收件人缺失');
  const context=contextFor(space,to);
- const send=async(item:any)=>{const d=await post(c.baseUrl||API,'ilink/bot/sendmessage',{msg:{from_user_id:'',to_user_id:to,client_id:`herald:${Date.now()}-${randomBytes(4).toString('hex')}`,message_type:2,message_state:2,item_list:[item],context_token:context||undefined}},c.token);
-  if(Number(d.ret)===STALE_TOKEN||Number(d.errcode)===STALE_TOKEN)throw new Error('微信登录已失效，需要在看板重新扫码');if(failed(d))throw new Error('微信发送失败：'+errText(d));return d.message_id?String(d.message_id):null;};
+ const send=async(item:any)=>{
+  for(let attempt=0;;attempt++){
+   const ctx=contextFor(space,to);
+   const d=await post(c.baseUrl||API,'ilink/bot/sendmessage',{msg:{from_user_id:'',to_user_id:to,client_id:`herald:${Date.now()}-${randomBytes(4).toString('hex')}`,message_type:2,message_state:2,item_list:[item],context_token:ctx||undefined}},c.token);
+   if(Number(d.ret)===STALE_TOKEN||Number(d.errcode)===STALE_TOKEN)throw new Error('微信登录已失效，需要在看板重新扫码');
+   if(!failed(d))return d.message_id?String(d.message_id):null;
+   const prepFail=Number(d.ret)===-2||/prepare failed/i.test(String(d.errmsg||''));
+   if(prepFail&&attempt<2){await new Promise(r=>setTimeout(r,attempt===0?1000:3000));continue;}
+   const err=new Error('微信发送失败：'+errText(d));
+   if(prepFail)Object.assign(err,{retryable:true});
+   throw err;
+  }
+ };
  let first:string|null=null;const sent:string[]=[];
  for(const part of chunks(plain(body),TEXT_LIMIT)){first=first||await send({type:ITEM.TEXT,text_item:{text:part}});sent.push(part);}
  for(const f of files){const item=await upload(c,to,f.name,f.data);first=first||await send(item);}
