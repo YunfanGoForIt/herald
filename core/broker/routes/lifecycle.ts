@@ -10,6 +10,7 @@ import {saveCheckpoint} from '../../tasks/continuity.ts';
 import {handleFailure} from '../../harness.ts';
 import {recordEpisode, memoryDirFor, settleMemory} from '../../knowledge/memory.ts';
 import {longWakeSync, nudgeChamber, LONG_MS} from '../../tasks/longwake.ts';
+import {inferLegacyNextWake, nextOccurrence} from '../../tasks/recurrence.ts';
 import {deliverOutbox} from '../../conversation/connectors.ts';
 import {sessionBase, enqueue, alreadySent, chatContext, unbackedClaims} from '../../conversation/collab.ts';
 import {announceQuestion, announceRequest, ownerInbox, startGranted} from '../desk.ts';
@@ -147,16 +148,32 @@ export function lifecycleRoutes(broker: FastifyInstance) {
   if (scheduled) {
    db.prepare(SCHEDULE_TASK_SQL).run(text, new Date(schedule.at).toISOString(), wakePrompt(w.task, schedule), now(), w.task_id);
   } else {
-   db.prepare(COMPLETE_TASK_SQL).run(text, now(), w.task_id);
-
+   // Server-side recurring continuation: keep structured recurrence alive automatically, and rescue legacy recurring
+   // tasks when a model ends a round without calling schedule_wake (unless it explicitly says stopped).
    const RECURRING = /每天|每日|每周|每月|每年|定期|定时|日报|周报|月报/;
    const STOPPED = /不再提醒|已停止|已取消|已过期|最后一天|最后一条|已结束|停发/;
    const wakePart = String(w.task.prompt || '').includes('【唤醒】') ? String(w.task.prompt).split('【唤醒】').slice(1).join('\n') : '';
-   if (woken && w.task.mode === 'work' && w.task.attempts >= 2 && RECURRING.test(`${w.task.title}\n${wakePart}`) && !STOPPED.test(text)) {
-    const msg = `定时任务「${String(w.task.title).slice(0, 60)}」（${w.task_id.slice(0, 8)}）已运行 ${w.task.attempts} 次，本轮结束时没有安排下次唤醒，已自动转为完成。若需继续，请叫我恢复。`;
-    event('alert', msg, w.space_id, w.task_id);
-    const to = ownerInbox(ownerConfig(o0));
-    if (to) enqueue(to, msg, {taskId: w.task_id, kind: 'notice'});
+   const canAuto = w.task.mode === 'work' && !STOPPED.test(text) && !(cliTask && tierOfUser(String(o0.cliUser || '')) === 'visitor');
+   const fromRec = canAuto && o0.recurrence ? nextOccurrence(o0.recurrence) : null;
+   const fromLegacy = !fromRec && canAuto && woken && w.task.attempts >= 2 && RECURRING.test(`${w.task.title}\n${wakePart}`) ? inferLegacyNextWake(w.task) : null;
+   const autoNext = fromRec || fromLegacy;
+   if (autoNext) {
+    if (new Date(autoNext).getTime() - Date.now() >= LONG_MS) setImmediate(() => nudgeChamber('长期唤醒已更新'));
+    db.prepare(SCHEDULE_TASK_SQL).run(text, autoNext, wakePrompt(w.task, {reason: '按周期自动续排'}), now(), w.task_id);
+    const how = fromRec ? '按结构化周期自动续排' : '模型漏排唤醒，服务端已按历史时间自动续排';
+    event('progress', `${how}至 ${autoNext}`, w.space_id, w.task_id);
+    if (fromLegacy) {
+     const to = ownerInbox(ownerConfig(o0));
+     if (to) enqueue(to, `定时任务「${String(w.task.title).slice(0, 60)}」（${w.task_id.slice(0, 8)}）本轮未显式排下一次，已自动续排至 ${autoNext}。`, {taskId: w.task_id, kind: 'notice'});
+    }
+   } else {
+    db.prepare(COMPLETE_TASK_SQL).run(text, now(), w.task_id);
+    if (woken && w.task.mode === 'work' && w.task.attempts >= 2 && RECURRING.test(`${w.task.title}\n${wakePart}`) && !STOPPED.test(text)) {
+     const msg = `定时任务「${String(w.task.title).slice(0, 60)}」（${w.task_id.slice(0, 8)}）已运行 ${w.task.attempts} 次，本轮结束时没有安排下次唤醒，已自动转为完成。若需继续，请叫我恢复。`;
+     event('alert', msg, w.space_id, w.task_id);
+     const to = ownerInbox(ownerConfig(o0));
+     if (to) enqueue(to, msg, {taskId: w.task_id, kind: 'notice'});
+    }
    }
   }
   const origin = JSON.parse(w.task.origin);
@@ -196,11 +213,22 @@ export function lifecycleRoutes(broker: FastifyInstance) {
   }
   // A webhook's task has no chat: its final answer stays in the task record.
   const hasChat = origin.platform !== 'dashboard' && !origin.cli && !fromHook(origin);
+  const ROUND_REPORT = /^\s*(?:本轮(?:完成|结果|进展|小结|汇总)|(?:巡检|跟进|第\s*\d+\s*轮)[^\n]{0,24}(?:完成|摘要|小结|结果))/;
+  const routeReportToOwner = woken && !origin.isPrivate && !!origin.chatId && (origin.reportTo === 'owner' || ROUND_REPORT.test(placed.body));
   if (hasChat && !silent && !handover && !repeat) {
-   // "已发到群里" with nothing sent anywhere is held for the owner (unbackedClaims), like a leak.
-   const hold = unbackedClaims(w.task, placed.body);
-   enqueue(placed.origin, placed.body, {taskId: w.task_id, hold});
-   setImmediate(() => void deliverOutbox().catch(() => {}));  // final answers pass the same outbound check
+   if (routeReportToOwner) {
+    const to = ownerInbox(ownerConfig(origin));
+    if (to) {
+     enqueue(to, `【定时汇报 · ${String(w.task.title || '').slice(0, 40)}】\n${placed.body}`, {taskId: w.task_id, kind: 'notice'});
+     setImmediate(() => void deliverOutbox().catch(() => {}));
+     event('progress', '定时任务本轮汇报已转私信主人，未发到群里', w.space_id, w.task_id);
+    }
+   } else {
+    // "已发到群里" with nothing sent anywhere is held for the owner (unbackedClaims), like a leak.
+    const hold = unbackedClaims(w.task, placed.body);
+    enqueue(placed.origin, placed.body, {taskId: w.task_id, hold});
+    setImmediate(() => void deliverOutbox().catch(() => {}));  // final answers pass the same outbound check
+   }
   }
   if (!scheduled) orphanNotices(w.task);
   const fresh: any = db.prepare('SELECT * FROM tasks WHERE id=?').get(w.task_id), base = sessionBase(w.space_id, origin);

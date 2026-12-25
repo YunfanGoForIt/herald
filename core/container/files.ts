@@ -74,10 +74,33 @@ export function attachmentsFor(t:any,list:any){
  if(list===undefined||list===null)return [];if(!Array.isArray(list)||list.length>9)throw new Error('files 最多 9 个');
  const mounts=taskMounts(t);
  const allowed=mounts.map(([c])=>c.slice(0,-1)).join('、');
- return list.map((p:any)=>{if(typeof p!=='string')throw new Error('文件路径无效');const m=mounts.find(([c])=>p.startsWith(c));if(!m)throw new Error(`只能附带 ${allowed} 下的文件：${p}`);
+ return list.map((p:any)=>{if(typeof p!=='string')throw new Error('文件路径无效');const m=mounts.find(([c])=>p.startsWith(c));if(!m)throw new Error(`只能附带 ${allowed} 下的文件：${p}（请先复制到 /workspace/ 再发送）`);
   const host=join(m[1],p.slice(m[0].length));let real:string;try{real=realpathSync(host);}catch{throw new Error(`文件不存在：${p}`);}
   if(!real.startsWith(realpathSync(m[1])+'/'))throw new Error(`文件路径越界：${p}`);const st=statSync(real);if(!st.isFile()||st.size>30*1024*1024||st.size===0)throw new Error(`文件为空、不是普通文件或超过 30MB：${p}`);
   return {path:real,name:p.split('/').pop()};});
+}
+/** Split requested attachments into inline files (<= inlineMaxBytes) and oversized files eligible for expiring links. */
+export function resolveAttachments(t:any,list:any,inlineMaxBytes=30*1024*1024,tempMaxBytes=500*1024*1024){
+ if(list===undefined||list===null)return {inline:[] as {path:string,name:string}[],oversized:[] as {path:string,name:string,size:number}[]};
+ if(!Array.isArray(list)||list.length>9)throw new Error('files 最多 9 个');
+ const mounts=taskMounts(t);
+ const allowed=mounts.map(([c])=>c.slice(0,-1)).join('、');
+ const inline:{path:string,name:string}[]=[],oversized:{path:string,name:string,size:number}[]=[];
+ for(const p of list){
+  if(typeof p!=='string')throw new Error('文件路径无效');
+  const m=mounts.find(([c])=>p.startsWith(c));
+  if(!m)throw new Error(`只能附带 ${allowed} 下的文件：${p}（请先复制到 /workspace/ 再发送）`);
+  const host=join(m[1],p.slice(m[0].length));
+  let real:string;try{real=realpathSync(host);}catch{throw new Error(`文件不存在：${p}`);}
+  if(!real.startsWith(realpathSync(m[1])+'/'))throw new Error(`文件路径越界：${p}`);
+  const st=statSync(real);
+  if(!st.isFile()||st.size===0)throw new Error(`文件为空或不是普通文件：${p}`);
+  if(st.size>tempMaxBytes)throw new Error(`文件超过临时下载链接上限（${Math.round(tempMaxBytes/1048576)}MB）：${p}`);
+  const name=String(p.split('/').pop()||'file');
+  if(st.size>inlineMaxBytes)oversized.push({path:real,name,size:st.size});
+  else inline.push({path:real,name});
+ }
+ return {inline,oversized};
 }
 export function sessionKeyOf(t:any){const origin=JSON.parse(t.origin||'{}');return t.session_key||(origin.chatId?hash(JSON.stringify([t.space_id,origin.platform,origin.appId,origin.chatId,origin.isPrivate,origin.globalGroup,t.mode])).slice(0,24):t.id);}
 export const sessionHome=(t:any)=>join(root,'spaces',t.space_id,'sessions',sessionKeyOf(t));

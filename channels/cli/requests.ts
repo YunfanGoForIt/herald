@@ -99,6 +99,7 @@ export function requestRoutes(app: any) {
   const inline = Array.isArray(b.files) && b.files.length ? saveInlineFiles(u, space, tag, b.files) : null;
   const files = inline?.files || [];
   // Files sent beforehand with the resumable upload (herald ask -f uses it for anything large).
+  let workspaceWarn = '';
   try {
    if (Array.isArray(b.uploaded)) {
     for (const x of b.uploaded.slice(0, MAX_UPLOADED_FILES)) {
@@ -112,8 +113,12 @@ export function requestRoutes(app: any) {
     // synchronously before its first await, so keep the rest of admission synchronous.
     u = cliUser(req);
     checkRequestLimits(u);
-    if (used > capOf(u)) {
-     throw fail(`Your workspace uses ${(used / GB).toFixed(1)} GB, over the ${capOf(u) / GB} GB limit; new requests are paused until the owner cleans it up`, 507);
+    const cap = capOf(u);
+    if (used > cap) {
+     throw fail(`Your workspace uses ${(used / GB).toFixed(1)} GB, over the ${cap / GB} GB limit; new requests are paused until the owner cleans it up`, 507);
+    }
+    if (used > cap * 0.8) {
+     workspaceWarn = `提醒：你的工作区已使用 ${(used / GB).toFixed(1)} GB（上限 ${cap / GB} GB），请尽快用 herald files / herald rm 清理旧文件，超限后会暂停新请求。`;
     }
    }
   } catch (err) {
@@ -151,6 +156,7 @@ export function requestRoutes(app: any) {
   };
   const title = ('命令行：' + prompt.replace(/\s+/g, ' ')).slice(0, 80);
   const id = await taskCreate(space, title, full, 'work', origin, !executor, sessionKey);
+  if (workspaceWarn) event('cli_message', workspaceWarn, space, id);
   if (executor) {
    db.prepare("UPDATE tasks SET executor=?,status='queued',approved=? WHERE id=?").run(executor, now(), id);
    const {spaceInit} = await import('../../core/tasks/scheduler.ts');

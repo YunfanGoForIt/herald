@@ -46,6 +46,7 @@ export function placeWoken(origin:any,text:string,thread?:boolean){
 }
 // Other unfinished tasks from the same chat: running branches, and work that is asleep until a scheduled wake.
 db.exec('CREATE TABLE IF NOT EXISTS task_notices(id INTEGER PRIMARY KEY AUTOINCREMENT,task_id TEXT NOT NULL,from_task TEXT,text TEXT NOT NULL,created TEXT NOT NULL,delivered TEXT)');
+try{db.exec('ALTER TABLE task_notices ADD COLUMN payload TEXT');}catch{/* Already added. */}
 // Dispatch and sibling lookups filter tasks by status; session continuity looks them up by session key.
 db.exec('CREATE INDEX IF NOT EXISTS tasks_status ON tasks(status,space_id); CREATE INDEX IF NOT EXISTS tasks_session ON tasks(session_key,updated); CREATE INDEX IF NOT EXISTS task_notices_task ON task_notices(task_id,delivered)');
 const SIBLINGS_SQL="SELECT id,prompt,status,next_wake,created FROM tasks WHERE id!=? AND space_id=? AND mode!='distill' AND json_extract(origin,'$.chatId')=? AND status IN ('running','scheduled') ORDER BY created";
@@ -76,6 +77,17 @@ const INSERT_REDELIVERY='INSERT INTO tasks(id,space_id,title,prompt,status,mode,
 export function orphanNotices(task:any){
  for(const r of db.prepare('SELECT * FROM task_notices WHERE task_id=? AND delivered IS NULL').all(task.id) as any[]){
   db.prepare("UPDATE task_notices SET delivered='orphaned' WHERE id=?").run(r.id);
+  if(!r.from_task&&r.payload){
+   let p:any=null;
+   try{p=JSON.parse(r.payload);}catch{}
+   if(p?.prompt&&p?.space){
+    const n=now();
+    db.prepare(INSERT_REDELIVERY)
+     .run(randomUUID(),p.space,String(p.title||'接续消息').slice(0,120),String(p.prompt),'queued',p.mode||'work',JSON.stringify(p.origin||{}),
+      n,n,p.approved||n,task.session_key,'');
+   }
+   continue;
+  }
   const src:any=db.prepare('SELECT * FROM tasks WHERE id=?').get(r.from_task);
   if(!src||isRedelivery(src))continue;
   let so:any={};

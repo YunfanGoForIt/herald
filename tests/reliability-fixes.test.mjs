@@ -1,0 +1,128 @@
+import assert from 'node:assert/strict';
+import {mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync, existsSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {randomBytes} from 'node:crypto';
+import test from 'node:test';
+import fastify from 'fastify';
+
+const tmp = mkdtempSync(join(tmpdir(), 'herald-rel-fixes-'));
+process.env.HERALD_DATA = join(tmp, 'data');
+process.env.HERALD_KEY = join(tmp, 'key');
+process.env.HERALD_PROFILE = JSON.stringify({publicUrl: 'https://example.invalid', timezone: {id: 'Asia/Shanghai', label: 'UTC+8'}});
+writeFileSync(process.env.HERALD_KEY, randomBytes(32));
+
+const {db, now} = await import('../core/store.ts');
+db.exec('PRAGMA foreign_keys=OFF');
+const {nextOccurrence, validateRecurrence, inferLegacyNextWake} = await import('../core/tasks/recurrence.ts');
+const {artifactRoutes, createTempDownload, pruneTempDownloads} = await import('../core/api/artifacts.ts');
+const {resolveAttachments} = await import('../core/container/files.ts');
+const {placeWoken} = await import('../core/conversation/conversation.ts');
+const {attachmentNote} = await import('../core/conversation/attachments.ts');
+const {undelivered} = await import('../core/conversation/connectors.ts');
+const {sweepGuestInbox} = await import('../core/tasks/maintenance.ts');
+
+test.after(() => { db.close(); rmSync(tmp, {recursive: true, force: true}); });
+
+test('recurrence validation, nextOccurrence, until boundary, and legacy inference', () => {
+ const daily = validateRecurrence({kind: 'daily', times: ['09:00', '18:00'], until: '2026-12-27'});
+ const from = Date.parse('2026-12-26T02:00:00Z'); // 10:00 UTC+8
+ assert.equal(nextOccurrence(daily, from), '2026-12-26T10:00:00.000Z'); // 18:00 UTC+8
+ assert.equal(nextOccurrence(daily, Date.parse('2026-12-27T11:00:00Z')), null); // past until
+
+ const weekly = validateRecurrence({kind: 'weekly', days: [1], times: ['09:30']});
+ const wNext = nextOccurrence(weekly, Date.parse('2026-12-26T00:00:00Z')); // Sat -> Mon 2026-12-28
+ assert.equal(wNext, '2026-12-28T01:30:00.000Z');
+
+ const monthly = validateRecurrence({kind: 'monthly', days: [14], times: ['18:00']});
+ assert.equal(nextOccurrence(monthly, Date.parse('2026-12-26T00:00:00Z')), '2027-01-14T10:00:00.000Z');
+
+ assert.throws(() => validateRecurrence({kind: 'daily', times: ['25:00']}));
+ assert.equal(inferLegacyNextWake({title: '每天下午17:00和20:00提醒跑操', prompt: ''}, from), '2026-12-26T09:00:00.000Z');
+ assert.equal(inferLegacyNextWake({title: '截止2026-12-20每天09:00提醒', prompt: ''}, from), null);
+});
+
+test('resolveAttachments splits oversized files and temp download link serves/expires properly', async () => {
+ const ws = join(tmp, 'data/spaces/private/workspace');
+ mkdirSync(ws, {recursive: true});
+ const small = join(ws, 'small.txt');
+ const big = join(ws, 'big.bin');
+ writeFileSync(small, 'hello');
+ writeFileSync(big, Buffer.alloc(1024));
+ const task = {id: 't1', space_id: 'private', origin: JSON.stringify({})};
+
+ assert.throws(() => resolveAttachments(task, ['/tmp/x.txt']), /请先复制到 \/workspace\//);
+ const res = resolveAttachments(task, ['/workspace/small.txt', '/workspace/big.bin'], 100);
+ assert.equal(res.inline.length, 1);
+ assert.equal(res.oversized.length, 1);
+ assert.equal(res.oversized[0].name, 'big.bin');
+
+ const dl = createTempDownload(res.oversized[0].path, 'big.bin', res.oversized[0].size, 1);
+ assert.match(dl.url, /^https:\/\/example\.invalid\/dl\//);
+ const app = fastify();
+ artifactRoutes(app);
+ const ok = await app.inject({url: new URL(dl.url).pathname});
+ assert.equal(ok.statusCode, 200);
+ assert.equal(ok.rawPayload.length, 1024);
+
+ db.prepare('UPDATE temp_downloads SET expires=? WHERE token=?').run('2020-01-01T00:00:00.000Z', dl.token);
+ const exp = await app.inject({url: new URL(dl.url).pathname});
+ assert.equal(exp.statusCode, 404);
+ assert.equal(pruneTempDownloads(), 1);
+ await app.close();
+});
+
+test('placeWoken posts fresh group message by default and keeps topic when [话题] is specified', () => {
+ const origin = {platform: 'feishu', chatId: 'oc_1', messageId: 'om_1', threadId: 'omt_1', isPrivate: false};
+ return import('../core/channel.ts').then(({addChannel}) => {
+  addChannel({id: 'feishu', label: 'F', appName: 'F', description: '', scenes: {primary: true}, threads: true, start: () => {}, deliver: async () => null});
+  const kept = placeWoken(origin, '[话题] 本条留在话题里');
+  assert.equal(kept.origin.threadId, 'omt_1');
+  assert.equal(kept.body, '本条留在话题里');
+  const main = placeWoken(origin, '发到主群');
+  assert.equal(main.origin.threadId, null);
+  assert.equal(main.origin.inThread, false);
+ });
+});
+
+test('attachmentNote warns against guessing when referenced attachment is missing', () => {
+ const note = attachmentNote({id: 'no-att-task', space_id: 'private', origin: JSON.stringify({implicit: false}), prompt: '帮我看看 [文件 report.docx]'});
+ assert.match(note, /【附件缺失】/);
+ assert.match(note, /严禁/);
+});
+
+test('undelivered retries non-idempotent channel when error is retryable (prepare failed)', () => {
+ const id = 'out-retry-1';
+ db.prepare("INSERT INTO outbox(id,task_id,origin,body,status,attempts,created) VALUES(?,NULL,?,?,'sending',0,?)")
+  .run(id, JSON.stringify({platform: 'weixin', configSpace: 'team', chatId: 'u1'}), 'hi', now());
+ undelivered({id, task_id: null, origin: JSON.stringify({platform: 'weixin'}), body: 'hi', attempts: 0, created: now()}, 'prepare failed', null, false, true);
+ const row = db.prepare('SELECT status, attempts FROM outbox WHERE id=?').get(id);
+ assert.equal(row.status, 'pending');
+ assert.equal(row.attempts, 1);
+
+ undelivered({id, task_id: null, origin: JSON.stringify({platform: 'weixin'}), body: 'hi', attempts: 5, created: now()}, 'prepare failed', null, false, true);
+ assert.equal(db.prepare('SELECT status FROM outbox WHERE id=?').get(id).status, 'failed');
+});
+
+test('sweepGuestInbox deletes only >14d inbox entries and keeps uploads intact', async () => {
+ const u = join(tmp, 'data/spaces/guest/workspace/u1');
+ const oldDir = join(u, 'inbox/old-tag');
+ const newDir = join(u, 'inbox/new-tag');
+ const uploads = join(u, 'uploads/keep.bin');
+ mkdirSync(oldDir, {recursive: true});
+ mkdirSync(newDir, {recursive: true});
+ mkdirSync(join(u, 'uploads'), {recursive: true});
+ const oldFile = join(oldDir, 'a.txt');
+ writeFileSync(oldFile, 'old');
+ writeFileSync(join(newDir, 'b.txt'), 'new');
+ writeFileSync(uploads, 'keep');
+ const oldDate = new Date(Date.now() - 20 * 864e5);
+ utimesSync(oldFile, oldDate, oldDate);
+ utimesSync(oldDir, oldDate, oldDate);
+
+ const removed = await sweepGuestInbox(14);
+ assert.equal(removed, 1);
+ assert.equal(existsSync(oldDir), false);
+ assert.equal(existsSync(newDir), true);
+ assert.equal(existsSync(uploads), true);
+});

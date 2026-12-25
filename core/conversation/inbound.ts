@@ -189,6 +189,7 @@ export async function receive(channel: Channel, configSpace: string, config: any
  const continued: any = repliedTo?.task_id && db.prepare('SELECT session_key,space_id FROM tasks WHERE id=?').get(repliedTo.task_id);
 
  if (!implicit) void channel.react?.(c, m.messageId);
+ const CONTINUATION_RE = /^(直接|继续|开始|用这|改一下|按这|再|补|顺便|还有|好的|行|可以|对|是的|嗯)/;
  const linkOnly = (id: string) => db.prepare('UPDATE chat_messages SET task_id=? WHERE id=?').run(id, row.id);
  const item: BurstItem = {command, origin, link: linkOnly, continued: continued?.space_id === space ? continued.session_key : null};
  burstCollect(`${c.appId}:${m.chatId}:${m.threadId || ''}:${m.senderId}`, item, async (items) => {
@@ -197,6 +198,31 @@ export async function receive(channel: Channel, configSpace: string, config: any
   const prompt = items.map(i => i.command.replace(TASK_PREFIX, '')).join('\n\n');
   const last = items[items.length - 1], at = last.origin;
   const sessionKey = items.map(i => i.continued).find(Boolean) || null;
+  // Merge follow-up attachments or short continuations into an already running work task in the exact same chat+thread,
+  // avoiding competing branches producing conflicting deliverables.
+  if (work && !requested && at.chatId) {
+   const active: any = db.prepare(`SELECT id, session_key FROM tasks WHERE space_id=? AND mode='work' AND status='running'
+    AND json_extract(origin,'$.appId')=? AND json_extract(origin,'$.chatId')=?
+    AND coalesce(json_extract(origin,'$.threadId'),'')=? AND coalesce(json_extract(origin,'$.implicit'),0)=0
+    ORDER BY created DESC LIMIT 1`).get(space, c.appId, at.chatId, at.threadId || '');
+   const hasAtt = /\[(?:文件|图片)(?:\s|\]|：|:)|img_v|file_v/.test(prompt);
+   const shortCont = prompt.length <= 80 && CONTINUATION_RE.test(prompt.replace(/<at[^>]*>[^<]*<\/at>/g, '').replace(/^@\S+\s+/, '').trim());
+   const repliedActive = !!active && repliedTo?.task_id === active.id;
+   if (active && (hasAtt || shortCont || repliedActive)) {
+    const who = isOwner ? `${OWNER}本人` : (at.senderName || at.senderId || '成员');
+    const notice = `【同一会话的新补充】${who}：${prompt.slice(0, 3000)}\n已合并进当前正在进行的任务（不另开并发分支）；若为补充材料或催办/确认，直接纳入本轮处理，避免重复回执或交多版成品。`;
+    const mergeOrigin = delegated ? {...at, delegated: true} : at;
+    const payload = JSON.stringify({
+     space, title: prompt.replace(/\s+/g, ' ').slice(0, 80), prompt, mode: 'work',
+     origin: mergeOrigin, approved: now(),
+    });
+    db.prepare('INSERT INTO task_notices(task_id,from_task,text,created,payload) VALUES(?,NULL,?,?,?)')
+     .run(active.id, notice, now(), payload);
+    for (const i of items) i.link(active.id);
+    event('progress', `同会话补充消息/附件已合并到在途任务 ${active.id.slice(0, 8)}`, space, active.id);
+    return;
+   }
+  }
   const id = await taskCreate(
    space, prompt.replace(/\s+/g, ' ').slice(0, 80), prompt, work ? 'work' : 'qa', delegated ? {...at, delegated: true} : at,
    !work || isOwner || delegated, sessionKey,

@@ -1,6 +1,6 @@
 // Model and effort per task role, and what happens after a failed run (handleFailure): a takeover by the next harness
 // with a hand-over note, or a later retry. Part of the harness facade (harness.ts).
-import {db, credential, getSetting, setSetting, now, event, collabSettings} from './store.ts';
+import {db, credential, getSetting, setSetting, now, event, collabSettings, rotateSession} from './store.ts';
 import {TZ_LABEL, localTime, profile} from './profile.mjs';
 import {takeoverLines} from './extensions.ts';
 import {type Role, harnessLabel, harnessOf} from './harness-registry.ts';
@@ -141,6 +141,15 @@ export function handleFailure(t: any, err: string, lastSaid: string): string | n
  // harness takes it over once; if every other one is over its limit, the first to come back reruns it after its reset.
  const outage = h?.relayed && db.prepare("SELECT 1 FROM usage WHERE task_id=? AND status IN ('rejected','outcome_unknown') AND created>=?")
   .get(t.id, new Date(Date.now() - OUTAGE_WINDOW_MS).toISOString());
+ // Malformed historical context (e.g. missing thinking block or truncated JSON): rotate session and retry once cleanly.
+ const brokenCtx = /content\[\]\.thinking|Failed to parse the request body as JSON/i.test(String(err || ''));
+ if (brokenCtx && !/^【上下文已重置】/.test(String(t.error || ''))) {
+  const base = String(t.session_key || '').split('~')[0].replace(/-r\d+$/, '').replace(/-g\d+$/, '');
+  if (base) rotateSession(base);
+  requeue(cur, '【上下文已重置】模型返回历史上下文格式错误，已轮换新会话并重试', false);
+  event('progress', `${label(cur)} 历史上下文格式异常，已轮换会话并重试`, t.space_id, t.id);
+  return 'retry-fresh-session';
+ }
  if (outage && !/^【执行器故障转/.test(String(t.error || ''))) {
   const next = takeover(cur, failRole);
   if (next) {

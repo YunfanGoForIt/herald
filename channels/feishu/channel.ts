@@ -203,11 +203,16 @@ async function sendFeishu(c: any, origin: any, o: any, files: {path: string, nam
   const sent = await send({...uploads[u], uuid: `${o.id}-f${u}`});
   platformId = platformId || sent.message_id || null;
  }
+const fillEmptyMentions = (appId: string, text: string) => text.replace(/<at\s+user_id="([^"]+)"\s*>\s*<\/at>/g, (m, uid) => {
+ const row: any = db.prepare('SELECT name FROM agents WHERE app_id=? AND open_id=?').get(appId, uid);
+ return row?.name ? `<at user_id="${uid}">${row.name}</at>` : m;
+});
  for (let i = 0; i < chunks.length; i++) {
-  const payload = {content: JSON.stringify({zh_cn: {content: [[{tag: 'md', text: chunks[i]}]]}}), msg_type: 'post', uuid: i ? `${o.id}-${i}` : o.id};
+  const filled = fillEmptyMentions(c.appId, chunks[i]);
+  const payload = {content: JSON.stringify({zh_cn: {content: [[{tag: 'md', text: filled}]]}}), msg_type: 'post', uuid: i ? `${o.id}-${i}` : o.id};
   const sent = await send(payload);
   platformId = platformId || sent.message_id || null;
-  recordSent(c, origin, sent, chunks[i]);
+  recordSent(c, origin, sent, filled);
  }
  return platformId;
 }
