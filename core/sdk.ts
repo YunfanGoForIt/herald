@@ -58,7 +58,7 @@ export {cliUserOf, guestForwards} from '../channels/cli/guest.ts';
 export {HERALD_VERSION, satisfies} from './version.ts';
 
 // ---- added for components (channels, harnesses and extensions import only the SDK)
-export {defineCapabilities, ownerAsked, taskOrigin} from './access/index.ts';
+export {defineCapabilities, ownerAsked, ownerAlias, taskOrigin} from './access/index.ts';
 export {sceneWith} from './api/connections.ts';
 export {defineChannel, refused} from './channel.ts';
 export type {Channel, ChannelContext, Received} from './channel.ts';

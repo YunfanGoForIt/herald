@@ -84,7 +84,7 @@ export function orphanNotices(task:any){
   const n=now();
   db.prepare(INSERT_REDELIVERY)
    .run(randomUUID(),src.space_id,('接续：'+src.title).slice(0,120),redeliveryPrompt(src),'queued',src.mode,src.origin,
-    n,n,src.approved,task.session_key,'claude-code');
+    n,n,src.approved,task.session_key,'');
  }
 }
 // The 补交 prompt: the source task's message, with what that other branch answered.
@@ -158,7 +158,7 @@ export function buildPrompt(t:any,extra=''){
   parallel,
   others,
   messageNotes.permission(t.mode,origin),
-  origin.implicit?'':woke(t)?messageNotes.wake():messageNotes.receipt(),
+  origin.implicit?'':woke(t)?messageNotes.wake():messageNotes.receipt(origin),
   ctx.thread?messageNotes.thread(ctx.thread):'',
   messageNotes.recent(origin,prev,ctx.recent),
   linksNote(ctx,t),
@@ -277,22 +277,23 @@ export function noteSessionRun(sessionKey:string,choice:any){
 // or Herald tool response carries a reminder to send a one-line receipt now: what it is doing and roughly when.
 // Chats only: the CLI and the dashboard show progress themselves. Overheard messages and knowledge passes never.
 const reminded=new Map<string,number>();
-const FIRST_REMINDER_MINS=0.5,SECOND_REMINDER_MINS=8,MAX_REMINDED=500;
+const FIRST_REMINDER_MINS=0.5,GROUP_FIRST_REMINDER_MINS=0.5,SECOND_REMINDER_MINS=8,MAX_REMINDED=500;
 // A run after an earlier finished round (a scheduled wake, a timed retry): nobody waits on it, so no
 // receipt and no reminder; it prepares quietly and delivers at the agreed time (send_message at).
 const WOKE_SQL="SELECT 1 FROM checkpoints WHERE task_id=? AND kind='result' LIMIT 1";
 export const woke=(t:any)=>!!t?.id&&!!db.prepare(WOKE_SQL).get(t.id);
 export function receiptReminder(task:any):string|null{
- if(!task||task.mode==='distill'||task.status!=='running')return null;
+ if(!task||task.mode==='distill'||task.mode==='qa'||task.status!=='running')return null;
  let o:any={};
  try{o=JSON.parse(task.origin||'{}');}catch{}
- if(!o.chatId||o.implicit||o.cli||woke(task))return null;
+ if(!o.chatId||o.implicit||o.cli||woke(task)||isRedelivery(task))return null;
  if(db.prepare("SELECT 1 FROM outbox WHERE task_id=? AND kind='message'").get(task.id))return null;
  const start:any=db.prepare("SELECT MAX(created) at FROM checkpoints WHERE task_id=? AND kind='start'").get(task.id);
  const mins=(Date.now()-Date.parse(start?.at||task.updated))/60000;
- const level=mins>=SECOND_REMINDER_MINS?2:mins>=FIRST_REMINDER_MINS?1:0,done=reminded.get(task.id)||0;
+ const first=o.isPrivate?FIRST_REMINDER_MINS:GROUP_FIRST_REMINDER_MINS;
+ const level=mins>=SECOND_REMINDER_MINS?2:mins>=first?1:0,done=reminded.get(task.id)||0;
  if(level<=done)return null;
  reminded.set(task.id,level);
  if(reminded.size>MAX_REMINDED)reminded.delete(reminded.keys().next().value as string);
- return messageNotes.receiptReminder(mins);
+ return messageNotes.receiptReminder(mins,!!o.isPrivate);
 }

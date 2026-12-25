@@ -1,7 +1,7 @@
 // Broker routes — Talking to people: the inbox, messages (with the disclosure check), images, follow-up wakes.
 // Registered by messagesRoutes: POST /inbox, /schedule (a follow-up wake), /send (send_message: to the chat, another
 // group, the owner, or a CLI requester's terminal), /image (read an image from the task's container for the model).
-import {db, credential, event} from '../../store.ts';
+import {db, credential, event, now} from '../../store.ts';
 import type {RichMessage} from '../../channel.ts';
 import {channelIds,channelOf} from '../../channel.ts';
 import {inbox, enqueue, outboundProblems, stripMarker, isOwnerDestination, bigramSet, overlapShare, taintOf} from '../../conversation/collab.ts';
@@ -64,8 +64,18 @@ function sendToTerminal(w:any,b:any,reply:any,text:string,files:any[]){
 function otherChatTarget(w:any,b:any,reply:any):{target?:any,error?:any}{
  const why=can(w.task,'message.otherChat');
  if(why)return {error:reply.code(403).send({error:why})};
- const chat:any=db.prepare("SELECT * FROM chats WHERE chat_id=? AND kind!='p2p' AND member=1").get(b.chatId);
- if(!chat)return {error:reply.code(404).send({error:'机器人不在该群；先用 inbox 或 lark im +chat-search 确认群 id'})};
+ let chat:any=db.prepare("SELECT * FROM chats WHERE chat_id=? AND kind!='p2p' AND member=1").get(b.chatId);
+ if(!chat){
+  // Freshly joined groups may already receive events before the periodic chat-list sync flips member=1.
+  const row:any=db.prepare("SELECT * FROM chats WHERE chat_id=? AND kind!='p2p'").get(b.chatId);
+  const seen:any=db.prepare("SELECT app_id FROM chat_messages WHERE chat_id=? ORDER BY created DESC LIMIT 1").get(b.chatId);
+  if(row&&seen)chat=row;
+  else if(seen){
+   const spaceRow:any=db.prepare("SELECT id FROM spaces WHERE kind='company'").all().find((s:any)=>channelIds().some(k=>String(credential(s.id,k)?.appId)===String(seen.app_id)));
+   if(spaceRow)chat={space_id:spaceRow.id,app_id:seen.app_id,chat_id:b.chatId,member:1};
+  }
+ }
+ if(!chat)return {error:reply.code(404).send({error:'本地群列表还没找到这个群（若刚拉进群，先用 inbox 或 lark im +chat-search 确认群 id，或等列表刷新）'})};
  // The group belongs to whichever channel's bot recorded it.
  const platform=channelIds().find(k=>String(credential(chat.space_id,k)?.appId)===String(chat.app_id));
  if(!platform)return {error:reply.code(404).send({error:'该群所属的机器人连接已不存在'})};
@@ -146,6 +156,14 @@ function sendMessage(req:any,reply:any){
   attachments:files,
   notBefore,
  });
+ // Cross-chat handoff: when a private/other session posts a message to a group, notify running tasks in that group
+ // with ONLY the already-sent public body (never the private prompt) so they don't keep asking for it.
+ if(!question&&!notBefore&&target.chatId&&!target.isPrivate&&target.chatId!==origin.chatId){
+  const notice=`【来自其他会话的同步】已向本群发出一条消息：\n${body.slice(0,1500)}\n若本群任务正在等待这份内容，按已发出处理，不再重复索要。`;
+  for(const sib of db.prepare("SELECT id FROM tasks WHERE id!=? AND json_extract(origin,'$.chatId')=? AND status IN ('running','scheduled') AND mode!='distill'").all(w.task_id,target.chatId) as any[]){
+   db.prepare('INSERT INTO task_notices(task_id,from_task,text,created) VALUES(?,?,?,?)').run(sib.id,w.task_id,notice,now());
+  }
+ }
  if(notBefore)return {id,note:`已排定${TZ_LABEL} ${localTime(notBefore)} 发送；到点前不要再发同样内容。任务被取消则不发。`};
  return {id,note:question?'问题已发给本人；本轮可以先结束或继续不依赖答案的部分，本人回复后会自动接续本会话。':undefined};
 }
@@ -258,7 +276,7 @@ const GROUP_SENDS_PER_ROUND=10;
 const GROUP_REPEAT_WINDOW_MS=30*60e3;
 const GROUP_REPEAT_SHARE=0.7;
 const isGroupTarget=(t:any)=>!!t?.chatId&&!t.isPrivate&&!isOwnerDestination(t);
-const SENT_TO_CHAT_SQL="SELECT task_id,body,created FROM outbox WHERE json_extract(origin,'$.chatId')=? AND kind IN ('message','result') AND status IN ('sent','pending','unknown') AND created>=? ORDER BY created DESC LIMIT 40";
+const SENT_TO_CHAT_SQL="SELECT task_id,body,created FROM outbox WHERE json_extract(origin,'$.chatId')=? AND kind IN ('message','result') AND status IN ('sent','pending','sending','unknown') AND created>=? ORDER BY created DESC LIMIT 40";
 /** Why this message should not go to that group now (too many this round, or nearly the same as one sent there lately), or null. */
 export function groupCrowding(taskId:string,target:any,body:string,repeatOk=false):string|null{
  const round:any=db.prepare("SELECT COUNT(*) n FROM outbox WHERE task_id=? AND kind='message' AND json_extract(origin,'$.chatId')=? AND created>=coalesce((SELECT MAX(created) FROM events WHERE task_id=? AND kind='running'),'')").get(taskId,target.chatId,taskId);

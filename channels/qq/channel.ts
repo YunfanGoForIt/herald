@@ -38,6 +38,6 @@ export default defineChannel({
  }),
  typing: qqTyping,
  notes,
- preload: (t, origin, home) => preloadQQ(origin, home),
+ preload: (t, origin, home) => preloadQQ(origin, home, t),
  routes: qqRoutes,
 });

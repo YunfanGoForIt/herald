@@ -4,7 +4,7 @@
 // Entry points: larkTool (tool 'lark', one lark-cli command for a task) and larkRisk, used by channel.ts; larkSpaceOf.
 import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {db, root, credential, getSetting, sessionHome, attachmentsFor, readFileIn, taskRoots, AGENT, OWNER, profile, ownerReleased, taint, must} from '../../core/sdk.ts';
+import {db, root, credential, getSetting, sessionHome, attachmentsFor, readFileIn, taskRoots, AGENT, OWNER, profile, ownerReleased, ownerAlias, taint, must} from '../../core/sdk.ts';
 import {isP2P} from './feishu.ts';
 import {larkDownload} from './lark.ts';
 import {runLark} from './lark.ts';
@@ -214,7 +214,7 @@ export async function larkTool(w: any, body: any) {
  if (args[0] === 'im' && !help && !schema && !origin.isPrivate && origin.platform !== 'dashboard') {
   const flag = (name: string) => { const i = final.indexOf(name); return i >= 0 ? final[i + 1] : undefined; };
   const appId = credential(lspace, 'feishu')?.appId || '';
-  if (!origin.isOwner) {
+  if (!(origin.isOwner || ownerAlias(origin))) {
    if (first === 'im +messages-search') {
     const i = final.indexOf('--chat-type');
     if (i >= 0) final.splice(i, 2);

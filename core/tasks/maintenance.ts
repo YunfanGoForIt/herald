@@ -300,18 +300,14 @@ const KEEP_DB_COPIES=7;
 // Rebuildable per-session clutter (venvs, package caches, browsers, Lean .lake) is most of the bulk and never needed back.
 const ARCHIVE_EXCLUDES=['.cache','node_modules','site-packages','__pycache__','.uvcache','uvcache','.uvc','ms-playwright','.lake','pydeps-build','.venv','venv','venv_*'];
 
-const GUEST_EXCLUDED_DIRS=['inbox','uploads','out'];
-const GUEST_ARCHIVE_EXCLUDES=GUEST_EXCLUDED_DIRS.map(d=>'--exclude=spaces/guest/workspace/*/'+d);
-// Bytes of those folders now, taken off the previous archive's size when estimating the next one (an upper bound: the
-// archive is compressed, they may not have been in it).
+const GUEST_ARCHIVE_EXCLUDES=['--exclude=spaces/guest/workspace'];
+// Bytes of excluded guest workspace now, subtracted from the previous archive's size when estimating the next one.
 async function guestExcludedBytes(){
  const ws=join(root,'spaces','guest','workspace');
  if(!existsSync(ws))return 0;
- const dirs=readdirSync(ws).flatMap(u=>GUEST_EXCLUDED_DIRS.map(d=>join(ws,u,d))).filter(d=>existsSync(d));
- if(!dirs.length)return 0;
- const {stdout}=await exec('du',['-sbc',...dirs],{maxBuffer:1024*1024}).catch(()=>({stdout:''}));
- const total=String(stdout).trim().split('\n').pop()||'';
- return Number(total.split(/\s/)[0])||0;
+ const {stdout}=await exec('du',['-sb',ws],{maxBuffer:1024*1024}).catch(()=>({stdout:''}));
+ const n=Number(String(stdout).trim().split(/\s+/)[0]);
+ return Number.isFinite(n)?n:0;
 }
 
 const SESSION_KEEP_DIRS=new Set(['trace','harness','codex']);

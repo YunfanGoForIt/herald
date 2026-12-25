@@ -70,6 +70,12 @@ export function setLimited(id: string, until: string) {
  s.limited[id] = until;
  save(s);
 }
+export function clearLimited(id: string) {
+ const s = state();
+ if (!s.limited[id]) return;
+ delete s.limited[id];
+ save(s);
+}
 export const ready = (id: string) => {
  const h = harnessOf(id);
  return !!h && h.ready().ok && !harnessDown(id);

@@ -17,6 +17,7 @@ import {kbSearch} from './kb.ts';
 import {AGENT, OWNER, TZ_LABEL, localTime, profile, tzOffset} from '../profile.mjs';
 import {extensionTraces} from '../extensions.ts';
 import {fromHook} from '../access/who.ts';
+import {peerSpaces} from '../access/disclosure.ts';
 
 db.exec(`CREATE TABLE IF NOT EXISTS episodes(task_id TEXT PRIMARY KEY,scope TEXT NOT NULL,chat_id TEXT,place TEXT,asker TEXT,asker_id TEXT,
  cli_user TEXT,mode TEXT,status TEXT,title TEXT,request TEXT,outcome TEXT,traces TEXT,created TEXT,updated TEXT);
@@ -49,7 +50,7 @@ export function recallScopes(t: any): string[] {
  // A webhook's task (access/hook.ts): an outside agent reads whatever it gets, so only shared memories.
  if (fromHook(o)) return ['shared'];
  if (t.space_id === 'guest') return ['guest'];
- if (t.space_id !== 'private') return [t.space_id];
+ if (t.space_id !== 'private') return peerSpaces(t.space_id);
  const all = (db.prepare('SELECT DISTINCT scope FROM episodes').all() as any[]).map(r => r.scope);
  return o.isPrivate || !o.chatId ? all : all.filter(s => s !== 'private');
 }

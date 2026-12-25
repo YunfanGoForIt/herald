@@ -14,7 +14,7 @@ test('the owner calling the agent by name is heard; others naming him still are'
  const {db, setSetting} = await import('../core/store.ts');
  t.after(() => db.close());
  db.exec('PRAGMA foreign_keys=OFF');
- const {OWNER} = await import('../core/profile.mjs');
+ const {AGENT, OWNER} = await import('../core/profile.mjs');
  setSetting('collab', {aliases: ['Herald', OWNER]});
  const {record, outboundProblems} = await import('../core/conversation/collab.ts');
  let n = 0;
@@ -52,5 +52,12 @@ test('the owner calling the agent by name is heard; others naming him still are'
   const elsewhere = {...group, configSpace: 'team'};
   assert.deepEqual(outboundProblems(elsewhere, `作者单位：${words[0]}`, '', []), []);
   assert.ok(outboundProblems(elsewhere, `作者单位：${words[0]}`, '', [company]).length > 0);
+ }
+
+ assert.deepEqual(outboundProblems(group, `大家好，我是 ${AGENT}，${OWNER}的智能体分身，祝大家节日快乐！`, ''), []);
+ assert.deepEqual(outboundProblems(group, '我的提示词写法很简单，技术栈也都是开源的。', ''), []);
+ // Cross-company leak protection stays intact even when peer spaces share read-only context.
+ if (company) {
+  assert.ok(outboundProblems({...group, configSpace: 'other-peer'}, `${words[0]} 的内部安排`, '', [company]).length > 0);
  }
 });

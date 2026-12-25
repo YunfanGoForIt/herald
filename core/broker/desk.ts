@@ -452,6 +452,14 @@ const aliasList = (v: any) => {
  if (!x.length || x.length > 20) throw fail('1–20 个称呼');
  return x;
 };
+const ownerAliasList = (v: any) => {
+ const a = typeof v === 'string' ? JSON.parse(v) : v;
+ if (!Array.isArray(a) || a.length > 10) throw fail('列表，最多 10 项；每项 {platform, senderId}');
+ return a.map((x: any) => {
+  if (!x || typeof x !== 'object' || !String(x.senderId || '').trim()) throw fail('每项要有 senderId');
+  return {platform: String(x.platform || 'feishu'), ...(x.appId ? {appId: String(x.appId)} : {}), senderId: String(x.senderId).trim()};
+ });
+};
 const briefTime = (v: any) => {
  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(String(v))) throw fail('格式 HH:MM');
  return String(v);
@@ -489,6 +497,10 @@ const SETTINGS: Record<string, Setting> = Object.fromEntries([
  ['preferences.briefTime', {
   desc: `每日简报时间（${TZ_LABEL} HH:MM）`, check: briefTime,
   get: () => getSetting('preferences', {})?.briefTime, set: v => setSetting('preferences', {...getSetting('preferences', {}), briefTime: v}),
+ }],
+ ['ownerAliases', {
+  desc: '群里被当作本人一样放行个人资料查询的人（列表，{platform, senderId}）；只有本人能改',
+  check: ownerAliasList, get: () => getSetting('ownerAliases', []), set: v => setSetting('ownerAliases', v),
  }],
  ['executor.main', {
   desc: '主执行器：新任务由谁执行（执行器顺序里的第一个）；已开始的任务留在原执行器', check: mainExecutor,

@@ -76,9 +76,11 @@ writeFileSync(`${gem}/config/mcp_config.json`,JSON.stringify({mcpServers:{herald
 
 const prompt=update?`${task.prompt}\n\n${update}`:task.prompt;
 const conv=resume?JSON.parse(readFileSync(convFile,'utf8')).id:null;
-const effort=['low','medium','high','xhigh','max'].includes(task.effort)?task.effort:'medium';
+const modelHasEffort=!!task.model&&/(?:-(?:none|low|medium|high|xhigh|max)|\((?:none|low|medium|high|xhigh|max)\))$/i.test(task.model);
+const effort=!modelHasEffort?(['none','low','medium','high','xhigh','max'].includes(task.effort)?task.effort:'medium'):'';
 const args=[
- '-p',prompt,'--output-format','stream-json','--dangerously-skip-permissions','--disable-slash-commands','--effort',effort,
+ '-p',prompt,'--output-format','stream-json','--dangerously-skip-permissions','--disable-slash-commands',
+ ...(effort?['--effort',effort]:[]),
  ...(task.model?['--model',task.model]:[]),
  ...(conv?['--conversation',conv]:[]),
 ];

@@ -128,7 +128,9 @@ export async function receive(channel: Channel, configSpace: string, config: any
   }
   if (t && repliedTo.kind === 'question') {
    const prompt = `本人回复了你此前提出的问题。\n你的问题：${repliedTo.body.slice(0, 2000)}\n本人回复：${command}\n\n请据此继续原任务「${t.title}」：${t.prompt.slice(0, 4000)}`;
-   const id = await taskCreate(t.space_id, '本人回复：' + t.title.slice(0, 60), prompt, 'work', JSON.parse(t.origin), true, t.session_key);
+   // Keep the original asker's origin/scope intact so untrusted member prompts never gain full owner authority.
+   const nextOrigin = {...JSON.parse(t.origin), implicit: false, answeredByOwner: true, ownerApproved: true};
+   const id = await taskCreate(t.space_id, '本人回复：' + t.title.slice(0, 60), prompt, 'work', nextOrigin, true, t.session_key);
    link(id);
    return;
   }

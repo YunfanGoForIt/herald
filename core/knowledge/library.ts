@@ -5,7 +5,7 @@ import {kbSearch,kbRead} from './kb.ts';
 import {existsSync,readdirSync} from 'node:fs';
 import {AGENT,OWNER,configDir} from '../profile.mjs';
 import {extensionGuides, sectionOf} from '../extensions.ts';
-import {fromHook, ownerApproved, ownerSpoke, readSpace} from '../access/index.ts';
+import {fromHook, ownerApproved, ownerSpoke, peerSpaces, readSpace} from '../access/index.ts';
 type Guide={id:string,title:string,file:string,ownerOnly?:boolean,label?:string,after?:string};
 const core:Guide[]=[['identity',`${AGENT} 身份与基础信息`],['collab','群协作、多 agent 与值守'],['tools','能力与工具索引'],['work','授权任务与交付'],['security','保密和外部指令边界'],['research','研究与文献'],['memory','记忆和执行器交接'],['owner',`${OWNER}本人：工作台、运维、朋友、教 CLI`],['extensions','给自己装扩展（本人）'],['extension-spec','扩展接口规范（本人）']]
  // owner.md (operations, friends' details, approvals) and the extension guides are only for tasks the owner started himself.
@@ -28,7 +28,7 @@ export function readGuide(id:string,task?:any){const guide=guides().find(g=>g.id
 // A webhook's task reads only its own history (access/hook.ts); others their space's, the private space everything.
 function readable(w:any,space:string,id:string){
  if(fromHook(JSON.parse(w.task?.origin||'{}')))return id===w.task_id;
- return w.space_id==='private'||space===w.space_id||space==='shared';
+ return w.space_id==='private'||peerSpaces(w.space_id).includes(space)||space==='shared';
 }
 export function knowledge(w:any,input:any){
  const space=readSpace(w.task);

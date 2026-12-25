@@ -8,6 +8,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-25
+
+### Added
+
+- **Antigravity host driver** (`harnesses/antigravity/driver.mjs`): runs Google OAuth-authenticated `agy` sessions on the host with isolated per-run `HOME` (copying `.gemini/antigravity-unified-session` and config alongside the token), `--no-server --sandbox`, per-session conversation persistence with stale-ID auto-recovery, `authFailed`/`limitReset` failover hooks, `SIGTERM` interruption handling, container cleanup in `finally`, and `modelHasEffort` guard across both `driver.mjs` and `run.mjs`.
+- **Configurable read-only cross-space context sharing** (`profile.sharedContext` + `peerSpaces`): lets selected spaces share read-only knowledge, tasks, documents, and recall while keeping writes scoped per space and cross-company leak checks intact via `taint` and `companyMarkers`.
+- **Owner-only `ownerAliases` setting**: lets the owner explicitly designate trusted chat senders whose requests pass personal-data gates; excluded from member value-only edits.
+- **Cross-chat handoff notices**: sending a message from a private or other session into a group posts a public-only `task_notices` entry to active tasks in that group, and freshly-seen groups can receive messages before periodic chat-list sync flips `member=1`.
+
+### Changed
+
+- **30-second ETA receipt reminders**: lowered first reminder from 1 minute to 30 seconds across private and group chats, requiring an explicit time estimate (`roughly N minutes`). Group self-report receipts caught by `alreadySent` are routed to the owner's DM instead of posted to the group, overheard rounds explicitly instruct `NO_REPLY` after `send_message`, and failover retries retain ETA reminders.
+- **Auth outage cooldown & silent failover**: extended `AUTH_PAUSE_MS` to 24 hours, added `clearLimited()`, and only alerts the owner when no backup harness is ready.
+- **Archive exclusion**: nightly archives now exclude the entire `spaces/guest/workspace` directory.
+- **QQ attachment preloading**: preloads non-voice files (including `type='file'`), preserves original filenames, adds 24-hour backfill (up to 20 files / 60 MB), checks `content-length` before buffering, and tightens trigger keywords.
+
+### Fixed
+
+- **In-flight send deduplication**: added `'sending'` status across `sent-checks.ts`, `messages.ts`, and `outbound.ts`; broadened `TOLD_REPLY` to catch bare `回`, `我在群里…`, `已在话题补上`, and `已完成并发送到群里` without false-positiving on real answers like `已回滚` or `已通知产品组：`.
+- **False-positive outbound holds**: stopped flagging ordinary self-introductions (`分身`), generic prompt writing notes, and open-source tech stack mentions.
+- **Question-card continuation scope**: owner replies to question cards keep the original asker's origin with `ownerApproved: true` instead of escalating untrusted prompts to `isOwner: true`.
+- **Recurring wake alert scope**: only inspects task title and `【唤醒】` segment so one-off tasks mentioning daily limits do not false-alarm.
+- **Feishu fallback 4xx handling**: wrapped `createDirect` fallback errors into `refused(...)` like the primary path.
+
 ## [0.1.3] - 2026-12-21
 
 ### Added
@@ -85,7 +109,8 @@ First public release.
 
 - The dashboard and server messages are in Chinese; strings are not yet extracted for translation.
 
-[Unreleased]: https://github.com/jgwy/herald/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/jgwy/herald/compare/v0.1.4...HEAD
+[0.1.4]: https://github.com/jgwy/herald/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/jgwy/herald/compare/v0.1.1...v0.1.3
 [0.1.1]: https://github.com/jgwy/herald/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/jgwy/herald/releases/tag/v0.1.0
