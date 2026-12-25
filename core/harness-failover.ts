@@ -41,7 +41,7 @@ export function setHarnessModel(id: string, role: Role, model: string) {
 
 // ---- failures: usage limit, model-service outage, safeguard refusal, account failure → another harness or a later retry
 export const label = (id: string) => harnessLabel(id);
-const AUTH_PAUSE_MS = 30 * 60e3;
+const AUTH_PAUSE_MS = 24 * 60 * 60e3;
 /** A relayed harness's rejected / unknown model calls this recent mean its model service is failing. */
 const OUTAGE_WINDOW_MS = 60 * 60e3;
 const TAKEOVER = '【接手】';
@@ -106,11 +106,12 @@ export function handleFailure(t: any, err: string, lastSaid: string): string | n
  if (auth) {
   const first = !limitedUntil(cur), until = new Date(Date.now() + AUTH_PAUSE_MS).toISOString();
   setLimited(cur, until);
+  const next = takeover(cur, failRole);
   if (first) {
    event('error', `${label(cur)} 账号不可用（${auth}），暂停使用 ${Math.round(AUTH_PAUSE_MS / 60e3)} 分钟`, t.space_id, t.id);
-   noticeOwner(t.id, `${label(cur)} 账号不可用：${auth}。已暂停使用 ${label(cur)}，任务改由其他执行器接手；处理好账号后它会自动恢复（每 ${Math.round(AUTH_PAUSE_MS / 60e3)} 分钟重试一次）。`);
+   // Only notify the owner when no other harness can take over — silent failover avoids 30-min DM spam.
+   if (!next) noticeOwner(t.id, `${label(cur)} 账号不可用：${auth}，且目前没有其他可用执行器接手。`);
   }
-  const next = takeover(cur, failRole);
   if (next) {
    requeue(next, `${label(cur)} 账号不可用（${auth}），改由 ${label(next)} 接着做`, true);
    event('progress', `${label(cur)} 账号不可用，改由 ${label(next)} 接着做`, t.space_id, t.id);

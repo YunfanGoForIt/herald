@@ -151,7 +151,8 @@ export function lifecycleRoutes(broker: FastifyInstance) {
 
    const RECURRING = /每天|每日|每周|每月|每年|定期|定时|日报|周报|月报/;
    const STOPPED = /不再提醒|已停止|已取消|已过期|最后一天|最后一条|已结束|停发/;
-   if (woken && w.task.mode === 'work' && w.task.attempts >= 2 && RECURRING.test(`${w.task.title}\n${w.task.prompt}`) && !STOPPED.test(text)) {
+   const wakePart = String(w.task.prompt || '').includes('【唤醒】') ? String(w.task.prompt).split('【唤醒】').slice(1).join('\n') : '';
+   if (woken && w.task.mode === 'work' && w.task.attempts >= 2 && RECURRING.test(`${w.task.title}\n${wakePart}`) && !STOPPED.test(text)) {
     const msg = `定时任务「${String(w.task.title).slice(0, 60)}」（${w.task_id.slice(0, 8)}）已运行 ${w.task.attempts} 次，本轮结束时没有安排下次唤醒，已自动转为完成。若需继续，请叫我恢复。`;
     event('alert', msg, w.space_id, w.task_id);
     const to = ownerInbox(ownerConfig(o0));
@@ -182,7 +183,17 @@ export function lifecycleRoutes(broker: FastifyInstance) {
   }
   const placed = woken ? placeWoken(origin, text) : placeReply(origin, text);
   const repeat = !silent && !handover ? alreadySent(w.task_id, placed.origin, placed.body) : null;
-  if (repeat) event('progress', `最终答复${repeat}，未再发送`, w.space_id, w.task_id);
+  if (repeat) {
+   event('progress', `最终答复${repeat}，未再发到原会话`, w.space_id, w.task_id);
+   // Route group self-report receipts to the owner's DM instead of dropping or spamming the group.
+   if (repeat === '只是在说已经发过的内容' && !origin.isPrivate && origin.chatId) {
+    const to = ownerInbox(ownerConfig(origin));
+    if (to) {
+     enqueue(to, `【回执 · ${String(w.task.title || '').slice(0, 40)}】\n${placed.body}`, {taskId: w.task_id, kind: 'notice'});
+     setImmediate(() => void deliverOutbox().catch(() => {}));
+    }
+   }
+  }
   // A webhook's task has no chat: its final answer stays in the task record.
   const hasChat = origin.platform !== 'dashboard' && !origin.cli && !fromHook(origin);
   if (hasChat && !silent && !handover && !repeat) {

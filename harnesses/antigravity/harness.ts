@@ -15,6 +15,7 @@ import {clearHarnessDown, credential, db, defineHarness, event, keyRefused, mont
 
 const exec = promisify(execFile);
 const BIN = join(root, 'tools', 'antigravity', 'bin', 'agy');
+const DRIVER = join(import.meta.dirname, 'driver.mjs');
 const LOGIN_HOME = join(root, 'control', 'agy-login');
 const STATUS_FILE = join(root, 'control', 'agy-login-status.json');
 const DEFAULT_ENDPOINT = 'https://generativelanguage.googleapis.com';
@@ -73,13 +74,28 @@ const harness = defineHarness({
   {key: 'cachePrice', label: '缓存命中单价（每百万 token，按计价币种）', type: 'number'},
   {key: 'currency', label: '计价币种（ISO 代码，默认 USD）', placeholder: 'USD'},
  ]},
- models: {perRole: true, defaults: {work: 'helium-medium', qa: 'helium-light', light: 'helium-light', quiet: 'helium-light', cli: 'helium-medium'}},
- launch: {where: 'container', runner: 'run.mjs'},
+ models: {
+  perRole: true,
+  defaults: {work: 'gemini-helium-medium', qa: 'gemini-helium-low', light: 'gemini-helium-low', quiet: 'gemini-helium-low', cli: 'gemini-helium-medium'},
+  suggestions: ['gemini-helium-medium', 'gemini-helium-low', 'gemini-helium-high', 'gemini-4-neon-medium', 'gemini-4-carbon-medium', 'gemini-4-hydrogen-medium'],
+ },
+ launch: {where: 'host', driver: DRIVER},
+ driverMarker: 'antigravity/driver.mjs',
  ready() {
   if (!existsSync(BIN)) return {ok: false, reason: '服务器上还没有安装 agy'};
   if (credential('private', 'antigravity')?.apiKey) return {ok: true};
-  if (agyStatus().agyAuthenticated) return {ok: false, reason: 'Google 登录态已保存；待接入订阅运行时后再启用（当前仅 API Key 模式可直接运行）'};
+  if (agyStatus().agyAuthenticated) return {ok: true};
   return {ok: false, reason: '没有配置 Gemini API Key，也还没有登录 Google 账号'};
+ },
+ authFailed(err: string) {
+  return /Authentication required|not logged into Antigravity|silent auth failed|not signed in|invalid_grant|accounts\.google\.com\/o\/oauth2\/auth/i.test(String(err || ''))
+   ? 'Google OAuth 登录失效或未加载' : null;
+ },
+ limitReset(err: string) {
+  if (/quota|rate.?limit|resource.?exhausted|429/i.test(String(err || ''))) {
+   return new Date(Date.now() + 30 * 60e3).toISOString();
+  }
+  return null;
  },
  status: () => agyStatus(),
  connectors: {antigravity: {label: 'Antigravity', scenes: ['private'], status: () => {

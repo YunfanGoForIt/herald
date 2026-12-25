@@ -1,6 +1,7 @@
 // Agent tool: read scenes, documents, tasks and archived messages. A company task sees only its own company and shared.
 import {db, root} from '../store.ts';
 import {sectionOf} from '../extensions.ts';
+import {peerSpaces} from '../access/index.ts';
 import {existsSync, readdirSync, readFileSync} from 'node:fs';
 import {join} from 'node:path';
 
@@ -9,15 +10,16 @@ export function companyContext(w: any, body: any) {
  const company = String(body?.spaceId || w.space_id);
  const limit = Math.max(1, Math.min(50, Number(body?.limit) || 20));
 
+ const allowed = new Set([...peerSpaces(w.space_id), 'shared']);
  if (section === 'spaces') {
-  return w.space_id === 'private'
-   ? db.prepare('SELECT id,name,kind,platform FROM spaces ORDER BY position, created').all()
-   : db.prepare("SELECT id,name,kind,platform FROM spaces WHERE id IN (?, 'shared') ORDER BY position").all(w.space_id);
+  if (w.space_id === 'private') return db.prepare('SELECT id,name,kind,platform FROM spaces ORDER BY position, created').all();
+  const list = [...allowed];
+  return db.prepare(`SELECT id,name,kind,platform FROM spaces WHERE id IN (${list.map(() => '?').join(',')}) ORDER BY position`).all(...list);
  }
  // Sections an extension serves (e.g. CLI activity); each checks who may read it.
  const extra = sectionOf('context', section);
  if (extra) return extra.run(w, body);
- if (w.space_id !== 'private' && company !== w.space_id && company !== 'shared') {
+ if (w.space_id !== 'private' && !allowed.has(company)) {
   throw Object.assign(new Error('不能读取其他公司的资料'), {statusCode: 403});
  }
  if (!db.prepare('SELECT id FROM spaces WHERE id=?').get(company)) throw Object.assign(new Error('空间不存在'), {statusCode: 404});

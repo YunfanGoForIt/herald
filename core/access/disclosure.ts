@@ -2,7 +2,16 @@
 // that chat's audience may see all of them (disclosable), unless the owner released his own work. The knowledge
 // library follows the same rule: what a task may read and write.
 import {db} from '../store.ts';
+import {profile} from '../profile.mjs';
 import {fromHook, ownerSeat} from './who.ts';
+
+/** Spaces configured to share read-only context with `space` (profile.sharedContext: groups of space ids). */
+export function peerSpaces(space: string): string[] {
+ const groups = ((profile as any).sharedContext || []) as string[][];
+ const peers = new Set<string>([space]);
+ for (const g of groups) if (Array.isArray(g) && g.includes(space)) for (const s of g) peers.add(s);
+ return [...peers];
+}
 
 /** Taint labels record which data a task has read; delivery compares them with the audience of the target chat. */
 export function taint(taskId: string, labels: (string | null | undefined)[]) {
@@ -14,9 +23,9 @@ export function taint(taskId: string, labels: (string | null | undefined)[]) {
  if (set.size !== size) db.prepare('UPDATE tasks SET taint=? WHERE id=?').run(JSON.stringify([...set].sort()), taskId);
 }
 
-/** Ordinary company groups may see that company plus shared knowledge. Personal data (private) never goes to a group. */
+/** Ordinary company groups may see their company, configured peer spaces' context, and shared knowledge. Personal data (private) never goes to a group. */
 export function audience(origin: any) {
- return ownerSeat(origin) ? null : new Set([origin?.configSpace, 'shared']);
+ return ownerSeat(origin) ? null : new Set([...(origin?.configSpace ? peerSpaces(origin.configSpace) : [origin?.configSpace]), 'shared']);
 }
 
 /** Work the owner started and approved is his to publish: he decides where his own material goes. */
@@ -44,7 +53,7 @@ export function readableScopes(space: string) {
  if (space === GLOBAL_GROUP_READER) return libraryScopes().filter(s => s !== 'private');
  if (space === 'guest') return ['guest'];
  if (space === 'shared') return ['shared'];
- return [space, 'shared'];
+ return [...peerSpaces(space), 'shared'];
 }
 
 export const GLOBAL_GROUP_READER = 'global-group';

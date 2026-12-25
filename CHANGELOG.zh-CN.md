@@ -8,6 +8,30 @@
 
 ## [未发布]
 
+## [0.1.4] - 2026-12-25
+
+### 新增
+
+- **Antigravity 宿主机驱动**（`harnesses/antigravity/driver.mjs`）：使用 Google OAuth 运行 `agy`，每轮隔离临时 `HOME`（随 token 一并拷贝 `.gemini/antigravity-unified-session` 与配置），启用 `--no-server --sandbox`，按会话持久化对话并在旧会话失效时自动重开，补齐 `authFailed`/`limitReset` 故障转移、`SIGTERM` 中断标记、容器清理，以及 `driver.mjs` / `run.mjs` 的 `modelHasEffort` 防护。
+- **可配置的跨空间只读上下文共享**（`profile.sharedContext` + `peerSpaces`）：允许指定空间共享只读知识、任务、文档和 `recall` 记忆；写入仍隔离在各自空间，跨公司外发检查（`taint` + `companyMarkers`）保持生效。
+- **仅本人可改的 `ownerAliases` 设置**：允许主人显式指定在群聊中按本人放行个人资料查询的发送者，排除在成员可调数值之外。
+- **跨会话同步与新群直发**：私聊或其他会话向群发送消息后，自动向该群活跃任务写入仅含公开正文的 `task_notices`；已收到消息的新群在列表同步前也可直接发送。
+
+### 变更
+
+- **30 秒前置回执与预估耗时**：私聊和群聊首个回执提醒均降至 30 秒，要求明确写出预估分钟数；被 `alreadySent` 拦截的群自述回执改为私信主人；旁听轮明确提示已发 `send_message` 后结束只写 `NO_REPLY`；failover 重试保留 ETA 提醒。
+- **认证失效冷却与静默切换**：`AUTH_PAUSE_MS` 调至 24 小时并新增 `clearLimited()`；仅在没有备用执行器可接手时私信主人。
+- **归档瘦身**：夜间归档改为整个排除 `spaces/guest/workspace`。
+- **QQ 附件预下载优化**：预下载所有非语音文件（含 `type='file'`），保留原文件名，支持 24 小时回溯（最多 20 个 / 60 MB），下载前校验 `content-length` 并收紧触发关键词。
+
+### 修复
+
+- **在途消息去重与自述拦截**：`sent-checks.ts`、`messages.ts`、`outbound.ts` 统一补齐 `'sending'` 状态；`TOLD_REPLY` 补拦单字 `回`、`我在群里…`、`已在话题补上` 和 `已完成并发送到群里`，同时避免误杀 `已回滚`、`已通知产品组：` 等真实答复。
+- **减少外发误拦**：不再误拦自我介绍中的 `分身` 以及普通的提示词写法或开源技术栈讨论。
+- **问题卡片续跑权限边界**：主人回复问题卡片时保留原发起人范围并加 `ownerApproved: true`，不再将不可信请求提权为 `isOwner: true`。
+- **定时任务漏排告警范围**：仅检查标题与 `【唤醒】` 段落，避免一次性任务因提及每日限额触发误报。
+- **飞书直发回退 4xx 处理**：`createDirect` 回退路径统一包装为 `refused(...)`。
+
 ## [0.1.3] - 2026-12-21
 
 ### 新增
@@ -85,7 +109,8 @@
 
 - 看板和服务端消息目前是中文，界面文字还没有抽出来做翻译。
 
-[未发布]: https://github.com/jgwy/herald/compare/v0.1.3...HEAD
+[未发布]: https://github.com/jgwy/herald/compare/v0.1.4...HEAD
+[0.1.4]: https://github.com/jgwy/herald/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/jgwy/herald/compare/v0.1.1...v0.1.3
 [0.1.1]: https://github.com/jgwy/herald/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/jgwy/herald/releases/tag/v0.1.0

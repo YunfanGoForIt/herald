@@ -32,15 +32,31 @@ test('timed messages wait for their time and a woken task gets no receipt', asyn
  assert.equal(statusOf(due).status, 'blocked');
  assert.match(statusOf(dropped).error, /取消/);
 
- // First round: receipts as usual. After a finished round (a scheduled wake): none.
- db.prepare("INSERT INTO checkpoints(task_id,executor,kind,text,created) VALUES('live','codex','start','',?)").run(new Date(Date.now() - 60e3).toISOString());
+ // First round and failover retries (attempts=2) remind after 1 min; qa and woken tasks never nag.
+ db.prepare("INSERT INTO checkpoints(task_id,executor,kind,text,created) VALUES('live','codex','start','',?)").run(new Date(Date.now() - 4 * 60e3).toISOString());
  db.prepare("DELETE FROM outbox WHERE task_id='live'").run();
  const row = () => db.prepare("SELECT * FROM tasks WHERE id='live'").get();
  assert.equal(woke(row()), false);
  assert.ok(receiptReminder(row()));
+ assert.equal(receiptReminder({...row(), mode: 'qa'}), null);
  db.prepare("INSERT INTO checkpoints(task_id,executor,kind,text,created) VALUES('live','codex','result','done',?)").run(new Date().toISOString());
  assert.equal(woke(row()), true);
  assert.equal(receiptReminder(row()), null);
+
+ // alreadySent must catch in-flight ('sending') messages and self-reports without false-positiving on real answers.
+ const {alreadySent} = await import('../core/conversation/sent-checks.ts');
+ task('selfrep');
+ const mid = enqueue(origin, '提醒一下：集合点改到南门了，不是北门。', {taskId: 'selfrep', kind: 'message'});
+ db.prepare("UPDATE outbox SET status='sending' WHERE id=?").run(mid);
+ assert.ok(alreadySent('selfrep', origin, '已在群里回复大家：今天下午有课。'));
+ assert.ok(alreadySent('selfrep', origin, '已在群里回张三：PPT 正在逐页生成，几分钟内发文件。'));
+ assert.ok(alreadySent('selfrep', origin, '已提醒群里集合点改为校区南门、非北门。'));
+ assert.ok(alreadySent('selfrep', origin, '刚在群里说明了情况：请再等两分钟。'));
+ assert.ok(alreadySent('selfrep', origin, '我在群里回复了大家的消息 om_x100b7d9e2a2db0acc21473e331cca0a。'));
+ assert.ok(alreadySent('selfrep', origin, '已在问题对应的话题中补上判别要点，并告知对方。'));
+ assert.ok(alreadySent('selfrep', origin, '已完成并发送到群里：使用指南.pptx'));
+ assert.equal(alreadySent('selfrep', origin, '已回滚到 v2.1：线上恢复正常。'), null);
+ assert.equal(alreadySent('selfrep', origin, '已通知产品组：接口 18:00 上线。'), null);
 
  // A woken task posts a fresh group message, not a reply in the topic it was asked in, unless it asks for the topic.
  const asked = {...origin, messageId: 'om_1', threadId: 'omt_1'};

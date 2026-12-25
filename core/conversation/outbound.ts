@@ -65,7 +65,7 @@ const LEAKS:[string,RegExp][]=[
 
  ['自述的规则推理',/[\[【]静默[\]】]/],
  // Off unless the deployment hides which models and frameworks run its agent (profile privacy.hideSelf).
- ...(PRIV.hideSelf?[['自身模型、框架或运行环境',new RegExp(`${SELF}\\s*(?:现在|目前|当前|这会儿|今天|本身|其实|已经)?\\s*(?:是|就是|用的?|使用|基于|跑在|运行在|底层|背后|换成了?|切到了?)[^。！？\\n]{0,24}(?:Claude|Opus|Sonnet|Haiku|Anthropic|Agent SDK|GPT-?\\d|gpt-\\d|Codex|DeepSeek|Gemini${SELF_NAMES?'|'+SELF_NAMES:''})${SELF_PHRASES?'|'+SELF_PHRASES:''}${SELF_AS_RUNTIME?'|'+SELF_AS_RUNTIME:''}|底层(?:用的|是|模型|框架)(?![^。！？\\n]{0,16}(?:不便|不方便|不能说|不好说|不说|保密|不透露|不公开))|(?:我的|我自己的|我这边的?|${esc(AGENT)} ?的)\\s*(?:harness|系统提示|提示词|执行容器|隔离容器|工作容器|执行环境|宿主机|工具清单|MCP|技术栈)|执行容器|隔离容器|工作容器|(?:我|我这路|我这边|我这里)[^。！？\\n]{0,16}(?:子代理|subagent|执行单元|分身)`,'i')] as [string,RegExp]]:[]),
+ ...(PRIV.hideSelf?[['自身模型、框架或运行环境',new RegExp(`${SELF}\\s*(?:现在|目前|当前|这会儿|今天|本身|其实|已经)?\\s*(?:是|就是|用的?|使用|基于|跑在|运行在|底层|背后|换成了?|切到了?)[^。！？\\n]{0,24}(?:Claude|Opus|Sonnet|Haiku|Anthropic|Agent SDK|GPT-?\\d|gpt-\\d|Codex|DeepSeek|Gemini${SELF_NAMES?'|'+SELF_NAMES:''})${SELF_PHRASES?'|'+SELF_PHRASES:''}${SELF_AS_RUNTIME?'|'+SELF_AS_RUNTIME:''}|底层(?:用的|是|模型|框架)(?![^。！？\\n]{0,16}(?:不便|不方便|不能说|不好说|不说|保密|不透露|不公开))|(?:我的|我自己的|我这边的?|${esc(AGENT)} ?的)\\s*(?:harness|系统提示词?|执行容器|隔离容器|工作容器|执行环境|宿主机|工具清单|MCP)|执行容器|隔离容器|工作容器|(?:我|我这路|我这边|我这里)[^。！？\\n]{0,16}(?:子代理|subagent|执行单元)`,'i')] as [string,RegExp]]:[]),
  ['平台访问细节',new RegExp(`平台凭据|platform credential|${TERMS?TERMS+'|':''}宿主机给的${PLATFORMS?`|${SELF}[^。！？\\n]{0,20}(?:${PLATFORMS})[^。！？\\n]{0,20}(?:凭据|token|令牌|登录态|AccessKey|\\bAK\\b|额度|配额|预算|余额)`:''}`,'i')],
 ];
 
@@ -76,7 +76,7 @@ function echoOfSibling(o:any,body:string,opts:any){
  const mine=bigrams(body);
  if(mine.size<MIN_COMPARED_BIGRAMS)return false;
  const since=new Date(Date.now()-ECHO_WINDOW_MS).toISOString();
- const rows=db.prepare("SELECT body FROM outbox WHERE json_extract(origin,'$.chatId')=? AND coalesce(json_extract(origin,'$.threadId'),'')=? AND (task_id IS NULL OR task_id!=?) AND status IN ('sent','pending','unknown') AND created>=? LIMIT 40").all(o.chatId,o.threadId||'',opts.taskId??'',since) as any[];
+ const rows=db.prepare("SELECT body FROM outbox WHERE json_extract(origin,'$.chatId')=? AND coalesce(json_extract(origin,'$.threadId'),'')=? AND (task_id IS NULL OR task_id!=?) AND status IN ('sent','pending','sending','unknown') AND created>=? LIMIT 40").all(o.chatId,o.threadId||'',opts.taskId??'',since) as any[];
  return rows.some(r=>sharedShare(mine,bigrams(r.body))>=ECHO_SHARE);
 }
 export function isOwnerDestination(o:any){

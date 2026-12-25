@@ -14,7 +14,8 @@ export const bigrams=(s:string)=>{
 // link or a file.
 const TOLD=/^[^\n]{0,60}?(?:已经?|都)[^。！\n]{0,40}?(?:发到|发在|发给|发进|私发|私信|贴到|贴在|作为附件|放在附件|见附件|见上)/;
 
-const TOLD_REPLY=/^[^\n]{0,60}?已经?(?:在[^。！\n]{0,20}?(?:群|话题|私聊|线程|频道)[^。！\n]{0,8}?(?:回复|答复|回了|告知)|(?:直接|正式)?(?:回复|答复|告知)了?[^。！，,的\n]{1,15}?[：:])/;
+const TOLD_REPLY=/^[^\n]{0,60}?(?:我(?:已经?|刚刚?)?|已经?|刚刚?)(?:在[^。！\n]{0,20}?(?:群|话题|私聊|线程|频道)[^。！\n]{0,8}?(?:回复|答复|回了|回(?![收忆归传滚退填到溯顾应答复])|说明|解释|澄清|发了?|发出|补上|补充|告知|提醒|通知|更正|更新|补发|同步|汇报)|(?:提醒|通知|转告|更正|更新|补发|同步|汇报|回复|答复|告知|说明)了?(?:群里|本群|大家|各位)|(?:完成|做好|搞定|处理完|改好)并(?:发送到|发到|送至|贴到|发在|传到|发|贴|传)(?:到|在|进)?了?(?:群|话题|本群))/;
+const TOLD_DIRECT_REPLY=/^[^\n]{0,30}?(?:已经?|刚刚?)(?:直接|正式)?(?:回复|答复|告知|提醒|通知|回了?)了?([^。！，,的\n]{1,15}?)[：:，,]/;
 const REPORT_MAX=600;
 const SUBSTANTIAL_BODY=150;
 export const MIN_COMPARED_BIGRAMS=10;
@@ -26,7 +27,7 @@ export function sharedShare(a:Set<string>,b:Set<string>){
  return n/a.size;
 }
 const SENT_MESSAGES_SQL="SELECT body,attachments,origin FROM outbox WHERE task_id=? AND kind='message' "
- +"AND status IN ('sent','pending','unknown')";
+ +"AND status IN ('sent','pending','sending','unknown')";
 export function alreadySent(taskId:string,origin:any,text:string):string|null{
  const where=(o:any)=>o?.chatId||o?.openId||o?.senderId||'';
  const here=where(origin);
@@ -41,7 +42,12 @@ export function alreadySent(taskId:string,origin:any,text:string):string|null{
  }
  if(text.length>REPORT_MAX)return null;
  if(TOLD_REPLY.test(text))return '只是在说已经发过的内容';
+ const dm=text.match(TOLD_DIRECT_REPLY);
  const delivered=sent.some(r=>r.attachments||/https?:\/\//.test(r.body)||r.body.length>=SUBSTANTIAL_BODY);
+ if(dm){
+  const target=dm[1].trim(),asker=String(origin?.senderName||'').trim();
+  if(delivered||(asker&&target.includes(asker)))return '只是在说已经发过的内容';
+ }
  return delivered&&TOLD.test(text)?'只是在说已经发过的内容':null;
 }
 

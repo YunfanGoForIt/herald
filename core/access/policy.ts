@@ -7,7 +7,7 @@ import {AGENT, OWNER} from '../profile.mjs';
 import {ownerSpoke, ownerApproved, ownerSeat, memberConfig} from './who.ts';
 import {ownerReleased, disclosable} from './disclosure.ts';
 import {friendOpOf, memberValueAllowed, memberValueLabels} from '../extensions.ts';
-import {sessionContainsTest} from '../store.ts';
+import {getSetting, sessionContainsTest} from '../store.ts';
 
 type Ctx = Record<string, any>;
 /** A capability: who may use it (for people reading the table) and the reason it is refused for a task, or null. */
@@ -17,11 +17,18 @@ export const taskOrigin = (t: any): any => { try { return JSON.parse(t.origin ||
 const origin = taskOrigin;
 /** Work the owner (or his standing grant) approved: writes are allowed. */
 export const authorizedWork = (t: any) => t.mode === 'work' && !!t.approved;
-/** The owner himself asked (his message, his dashboard). */
-export const ownerAsked = (t: any) => { const o = origin(t); return !!(o.isOwner || o.platform === 'dashboard'); };
+/** People the owner treats as himself in chat (setting ownerAliases: [{platform, appId?, senderId}]): their requests
+ *  count as his own for personal-data gates. */
+export function ownerAlias(o: any): boolean {
+ if (!o || o.implicit) return false;
+ const list = getSetting('ownerAliases', []);
+ return Array.isArray(list) && list.some((x: any) => x && x.senderId && x.senderId === (o.senderId || o.openId) && (!x.platform || x.platform === o.platform) && (!x.appId || x.appId === o.appId));
+}
+/** The owner himself asked (his message, his dashboard, or someone he treats as himself). */
+export const ownerAsked = (t: any) => { const o = origin(t); return !!(o.isOwner || o.platform === 'dashboard' || ownerAlias(o)); };
 
 /** owner_config parts a primary workspace member may use: values only (settings, a CLI member's daily limit, and what extensions mark). */
-export const valueOnly = (b: any) => b?.action === 'settings' || memberValueAllowed(b)
+export const valueOnly = (b: any) => (b?.action === 'settings' && String(b?.key || '') !== 'ownerAliases') || memberValueAllowed(b)
  || (b?.action === 'friend' && (String(b.op) === 'daily' || !!friendOpOf(String(b.op))?.memberValue));
 /** Format member-editable settings for prompts and access errors. */
 export function memberValueText() {

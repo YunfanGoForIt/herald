@@ -181,7 +181,11 @@ async function sendFeishu(c: any, origin: any, o: any, files: {path: string, nam
    throw e;
   });
   if (r.code !== 0 && canFallback(r)) {
-   return unwrap(await createDirect(payload));
+   return unwrap(await createDirect(payload).catch((e2: any) => {
+    const st2 = e2?.response?.status, d2 = e2?.response?.data;
+    if (st2 && st2 < 500 && st2 !== 429 && !RATE_LIMITED.has(d2?.code)) throw refused(`飞书拒绝（HTTP ${st2}${d2?.code ? ' ' + d2.code : ''}）：${String(d2?.msg || e2?.message || '').slice(0, 200)}`);
+    throw e2;
+   }));
   }
   return unwrap(r);
  };
