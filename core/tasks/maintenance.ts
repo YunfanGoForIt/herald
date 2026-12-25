@@ -296,22 +296,14 @@ function dailyBrief(day:string){
 }
 
 // File archives are large: a few of them can fill the disk, leave the tar half-written, skip the pruning after it and
-// fail every task. Prune first, check room, write atomically.
-const KEEP_ARCHIVES=2;
+// fail every task. Keep at most KEEP_ARCHIVES completed archives, never deleting the last good one before a new one lands.
+const KEEP_ARCHIVES=1;
 // Database copies (.sqlite) are kept for this many snapshots.
 const KEEP_DB_COPIES=7;
-// Rebuildable per-session clutter (venvs, package caches, browsers, Lean .lake) is most of the bulk and never needed back.
-const ARCHIVE_EXCLUDES=['.cache','node_modules','site-packages','__pycache__','.uvcache','uvcache','.uvc','ms-playwright','.lake','pydeps-build','.venv','venv','venv_*'];
+// Rebuildable per-session clutter (venvs, package caches, browsers, Lean .lake/.elan) is most of the bulk and never needed back.
+const ARCHIVE_EXCLUDES=['.cache','node_modules','site-packages','__pycache__','.uvcache','uvcache','.uvc','ms-playwright','.lake','.elan','pydeps-build','.venv','venv','venv_*'];
 
 const GUEST_ARCHIVE_EXCLUDES=['--exclude=spaces/guest/workspace'];
-// Bytes of excluded guest workspace now, subtracted from the previous archive's size when estimating the next one.
-async function guestExcludedBytes(){
- const ws=join(root,'spaces','guest','workspace');
- if(!existsSync(ws))return 0;
- const {stdout}=await exec('du',['-sb',ws],{maxBuffer:1024*1024}).catch(()=>({stdout:''}));
- const n=Number(String(stdout).trim().split(/\s+/)[0]);
- return Number.isFinite(n)?n:0;
-}
 
 const SESSION_KEEP_DIRS=new Set(['trace','harness','codex']);
 const SESSION_FILE_MAX=50*1024*1024;
@@ -477,9 +469,9 @@ function pruneSnapshots(dir:string,name:string){
  }
  for(const f of readdirSync(dir).filter(f=>f.endsWith('.tar.gz.partial')))unlinkSync(join(dir,f));
  // Today's own name never counts as a kept archive: a run cut short by a restart may have left it half-written
- // (pruning would then keep it and delete the good archives).
+ // (pruning would then keep it and delete the good archives). Keep at least the latest good one during write/check.
  const archives=readdirSync(dir).filter(f=>f.endsWith('.tar.gz')&&f!==name+'.tar.gz').sort().reverse();
- for(const f of archives.slice(KEEP_ARCHIVES-1))unlinkSync(join(dir,f));
+ for(const f of archives.slice(Math.max(1,KEEP_ARCHIVES-1)))unlinkSync(join(dir,f));
  return archives;
 }
 
@@ -493,8 +485,7 @@ export async function snapshot(label=now().replace(/[:.]/g,'-')){
  const verifyLibrary=verifyLibraryBackup();
  await backup(db,file);
  const archives=pruneSnapshots(dir,name);
- const previous=archives[0]?statSync(join(dir,archives[0])).size:0;
- const last=Math.max(0,previous-await guestExcludedBytes());
+ const last=archives[0]?statSync(join(dir,archives[0])).size:0;
  const {free,total}=freeBytes();
  const need=last*1.3+Math.max(10e9,total*0.05);
  if(free<need){
@@ -512,6 +503,7 @@ export async function snapshot(label=now().replace(/[:.]/g,'-')){
   verifyLibrary();
   chmodSync(tmp,0o600);
   renameSync(tmp,out);
+  for(const f of readdirSync(dir).filter(f=>f.endsWith('.tar.gz')).sort().reverse().slice(KEEP_ARCHIVES))unlinkSync(join(dir,f));
  }
  catch(e){if(existsSync(tmp))unlinkSync(tmp);throw e;}
  finally{if(existsSync(list))unlinkSync(list);}
