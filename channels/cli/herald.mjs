@@ -11,12 +11,13 @@ import {spawn} from 'node:child_process';
 import {Readable} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
 
-const VERSION = '0.1.4', RELEASED = '2026-12-25';
+const VERSION = '0.1.5', RELEASED = '2026-12-25';
 // The release date's time zone: the server writes its own offset here when it serves this file (cliText).
 const RELEASE_ZONE = 'UTC+8';
 const VERSION_LABEL = `${VERSION} (released ${RELEASED}, ${RELEASE_ZONE})`;
 const CONFIG_DIR = join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'herald');
 const CONFIG = join(CONFIG_DIR, 'config.json');
+const CLIENT_CACHE = join(CONFIG_DIR, 'client-cache.json');
 const load = () => { try { return JSON.parse(readFileSync(CONFIG, 'utf8')); } catch { return {}; } };
 const save = c => { mkdirSync(CONFIG_DIR, {recursive: true, mode: 0o700}); writeFileSync(CONFIG, JSON.stringify(c, null, 2), {mode: 0o600}); };
 const cfg = load();
@@ -39,6 +40,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const die = (msg, code = 1) => { console.error(msg); process.exit(code); };
 function forgetAccount() {
  for (const field of ['key', 'keyServer', 'id', 'name', 'role', 'lastTask', 'cursors']) delete cfg[field];
+ try { unlinkSync(CLIENT_CACHE); } catch {}
 }
 // Older configs wrote the API URL alongside their key. Overrides must never inherit that credential.
 if (cfg.key && baseUrl(cfg.keyServer || cfg.server || releaseServer) !== selected) forgetAccount();
@@ -124,9 +126,9 @@ function suggest(word) {
 // HTTP
 // ---------------------------------------------------------------------------------------------
 
-async function api(path, {method = 'GET', body, raw = false, auth = true, tries: retries, throws = false} = {}) {
+async function api(path, {method = 'GET', body, raw = false, auth = true, tries: retries, throws = false, headers: extraHeaders, allow304 = false, returnMeta = false} = {}) {
  const bail = throws ? (m, code, fromHerald = false) => { throw Object.assign(new Error(m), {code, fromHerald}); } : die;
- const headers = {'accept-language': 'en'};
+ const headers = {'accept-language': 'en', ...extraHeaders};
  if (auth) { if (!cfg.key) die('Not signed in: run herald login'); headers.authorization = `Bearer ${cfg.key}`; }
  if (body !== undefined) headers['content-type'] = 'application/json';
  let r;
@@ -137,24 +139,44 @@ async function api(path, {method = 'GET', body, raw = false, auth = true, tries:
   catch (e) { if (i >= tries) bail(`Cannot reach Herald (${server()}): ${e.cause?.code || e.message}`); }
   await sleep(2000 * i);
  }
+ if (allow304 && r.status === 304) return returnMeta ? {status: 304, data: null, etag: r.headers?.get?.('etag') || null} : null;
  if (raw && r.ok) return r;
  const text = await r.text();
  // A non-JSON body is a page from the gateway in front of Herald (Cloudflare), not Herald's answer: say so instead of
  // printing HTML, and warn that a submit may still have gone through.
  let data, json = true; try { data = JSON.parse(text); } catch { json = false; data = {error: /^\s*</.test(text) ? `HTTP ${r.status} from the gateway in front of Herald (no answer from Herald itself)${method === 'POST' ? '. The request may still have gone through: check herald status before sending it again' : ''}` : text.slice(0, 300)}; }
  if (!r.ok) bail(`Herald: ${data.error || r.status}`, throws ? r.status : r.status === 401 ? 3 : 1, json);
- return data;
+ return returnMeta ? {status: r.status, data, etag: r.headers?.get?.('etag') || null} : data;
 }
 
-function parse(argv, flags = {}) {
+function parse(argv, flags = {}, opts = {}) {
  const out = {_: []};
+ let endOpts = false;
  for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
-  const name = Object.keys(flags).find(k => flags[k].names.includes(a));
-  if (!name) { out._.push(a); continue; }
-  if (flags[name].bool) out[name] = true;
-  else if (flags[name].multi) (out[name] ||= []).push(argv[++i]);
-  else out[name] = argv[++i];
+  if (endOpts) { out._.push(a); continue; }
+  if (a === '--') { endOpts = true; continue; }
+  const eq = a.startsWith('--') ? a.indexOf('=') : -1;
+  const key = eq > 0 ? a.slice(0, eq) : a;
+  const name = Object.keys(flags).find(k => flags[k].names.includes(key));
+  if (!name) {
+   if (opts.strict && a.startsWith('-') && a !== '-') {
+    die(`Unknown option: ${key}${opts.hint ? `. Run herald help ${opts.hint} for valid options.` : ''}`, 2);
+   }
+   out._.push(a); continue;
+  }
+  const f = flags[name];
+  if (f.bool) out[name] = true;
+  else if (f.optional) {
+   if (eq > 0) out[name] = a.slice(eq + 1);
+   else if (i + 1 < argv.length && !argv[i + 1].startsWith('-') && (!f.match || f.match(argv[i + 1]))) out[name] = argv[++i];
+   else out[name] = true;
+  } else {
+   const val = eq > 0 ? a.slice(eq + 1) : argv[++i];
+   if (val === undefined) die(`Missing value for ${key}`, 2);
+   if (f.multi) (out[name] ||= []).push(val);
+   else out[name] = val;
+  }
  }
  return out;
 }
@@ -202,7 +224,7 @@ const short = id => String(id).slice(0, 8);
 const when = iso => { const d = new Date(iso), p = n => String(n).padStart(2, '0'); return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; };
 const STATUS = {queued: 'queued', scheduled: 'scheduled', running: 'running', complete: 'done', blocked: 'failed', cancelled: 'cancelled', awaiting_approval: 'awaiting approval', paused: 'paused'};
 
-async function follow(id, {quiet = false} = {}) {
+async function follow(id, {quiet = false, timeoutMs = 0} = {}) {
  const started = Date.now();
  let last = '', dots = 0;
  const tty = process.stderr.isTTY;
@@ -217,6 +239,11 @@ async function follow(id, {quiet = false} = {}) {
    if (t.status === 'complete') console.log(t.result || '(Herald returned no content)');
    else console.log(`[${STATUS[t.status]}] ${t.error || ''}`.trim() + (t.status === 'blocked' ? `\nTo try again with the same context: herald ask -c "<what to do>"` : ''));
    return t.status === 'complete' ? 0 : 1;
+  }
+  if (timeoutMs > 0 && Date.now() - started >= timeoutMs) {
+   if (tty && !quiet) process.stderr.write('\r\x1b[K');
+   console.error(`Timed out waiting after ${Math.round(timeoutMs / 1000)}s; request ${short(id)} is still running on the server. Check later: herald status ${short(id)}`);
+   return 124;
   }
   if (tty && !quiet) {
    const s = `${STATUS[t.status] || t.status}${t.nextWake ? ` (waiting for a job; checks again by ${when(t.nextWake)})` : ''} ${Math.round((Date.now() - started) / 1000)}s ${'.'.repeat(dots++ % 4)}`;
@@ -339,7 +366,8 @@ commands.ask = {tier: 'visitor', group: 'ask', summary: 'Send a request and wait
  '  -f, --file <path>       attach a file or folder (repeatable); uploaded before the request is sent',
  ...only(t, 'visitor', '                          up to 50 MB per file and 1 GB in total'),
  ...at(t, 'friend', '                          small files only; for big data give a download link or a path on your server'),
- '  -c, --continue          continue the conversation of your previous request',
+ '  -c, --continue [id]     continue your previous request (or the given task id)',
+ '  -t, --timeout <sec>     stop waiting after <sec> seconds and print the task id (exit 124; task keeps running)',
  '  --no-wait               return at once; read the answer later with herald status <id>',
  // --note: kept with the request; an extension that reads it says when to give one.
  ...(cliExtras.askHelp.length ? cliExtras.askHelp.flatMap(f => f(t)) : at(t, 'friend', '  --note "<说明>"          a note kept with the request')),
@@ -347,24 +375,48 @@ commands.ask = {tier: 'visitor', group: 'ask', summary: 'Send a request and wait
   '  --executor <name>       run it on that executor (its id, e.g. claude-code) instead of the main one',
   '  --test                  a test: runs normally, but nothing from it goes into the knowledge library'),
  '', 'Examples:', '  herald ask "总结这篇论文的方法" -f paper.pdf', '  herald ask -c "再详细一点"', '  git diff | herald ask "帮我 review 这段改动" -'], run: async rest => {
- const o = parse(rest, {file: {names: ['-f', '--file'], multi: true}, cont: {names: ['-c', '--continue'], bool: true}, nowait: {names: ['--no-wait'], bool: true}, space: {names: ['--space']}, executor: {names: ['--executor']}, note: {names: ['--note', '-m']}, test: {names: ['--test'], bool: true}});
+ const isTaskId = v => (/^[0-9a-f]{6,36}$/i.test(v) && /[0-9]/.test(v)) || /^[0-9a-f]{8}$|^[0-9a-f]{8}-[0-9a-f-]{4,27}$/i.test(v);
+ const o = parse(rest, {
+  file: {names: ['-f', '--file'], multi: true},
+  cont: {names: ['-c', '--continue'], optional: true, match: isTaskId},
+  timeout: {names: ['-t', '--timeout']},
+  nowait: {names: ['--no-wait'], bool: true},
+  space: {names: ['--space']},
+  executor: {names: ['--executor']},
+  note: {names: ['--note', '-m']},
+  test: {names: ['--test'], bool: true},
+ }, {strict: true, hint: 'ask'});
  // stdin is read only when no question was given (or '-' asks for it): agents often leave stdin open.
  let prompt = o._.filter(x => x !== '-').join(' ').trim();
  if (!prompt || o._.includes('-')) { const stdin = await readStdin(); if (stdin.trim()) prompt = prompt ? `${prompt}\n\n${stdin}` : stdin; }
  if (!prompt) die('Usage: herald ask "<question>" [-f file]...');
- if (o.cont && !cfg.lastTask) die('No previous request to continue');
+ let timeoutMs = 0;
+ if (o.timeout !== undefined) {
+  const secs = Number(o.timeout);
+  if (!Number.isFinite(secs) || secs <= 0) die('Invalid --timeout: give a positive number of seconds', 2);
+  timeoutMs = secs * 1000;
+ }
+ const contId = typeof o.cont === 'string' ? o.cont : o.cont ? cfg.lastTask : undefined;
+ if (o.cont && !contId) die('No previous request to continue (or pass -c <task id>)');
  const tag = new Date().toISOString().replace(/\D/g, '').slice(2, 12) + '-' + Math.random().toString(16).slice(2, 6);
  const uploaded = [];
  for (const [local, remote] of expand(o.file || [], `inbox/${tag}`)) { const u = await upload(local, remote); uploaded.push(u.path); console.error(`Uploaded ${u.path} (${human(u.size)}, sha256 ${u.sha256.slice(0, 12)}…)`); }
- const r = await api('/api/cli/ask', {method: 'POST', body: {prompt, uploaded, continue: o.cont ? cfg.lastTask : undefined, space: o.space, executor: o.executor, note: o.note, test: o.test || undefined}});
+ const r = await api('/api/cli/ask', {method: 'POST', body: {prompt, uploaded, continue: contId, space: o.space, executor: o.executor, note: o.note, test: o.test || undefined}});
  cfg.lastTask = r.id; save(cfg);
  if (o.nowait) { console.log(`Submitted: ${short(r.id)} (check with herald status ${short(r.id)})`); return; }
- process.exit(await follow(r.id));
+ process.exit(await follow(r.id, {timeoutMs}));
 }};
 commands.status = {tier: 'visitor', group: 'ask', summary: 'Your recent requests, or the answer to one', detail: () => [
  'Usage: herald status [id]', '', '  herald status        your recent requests with their state',
  '  herald status <id>   wait for and print the answer to one request'], run: async rest => {
- if (rest[0]) process.exit(await follow(rest[0], {quiet: true}));
+ const o = parse(rest, {timeout: {names: ['-t', '--timeout']}}, {strict: true, hint: 'status'});
+ let timeoutMs = 0;
+ if (o.timeout !== undefined) {
+  const secs = Number(o.timeout);
+  if (!Number.isFinite(secs) || secs <= 0) die('Invalid --timeout: give a positive number of seconds', 2);
+  timeoutMs = secs * 1000;
+ }
+ if (o._[0]) process.exit(await follow(o._[0], {quiet: true, timeoutMs}));
  const list = await api('/api/cli/tasks');
  if (!list.length) { console.log('No requests yet'); return; }
  for (const t of list) console.log(`${short(t.id)}  ${when(t.created)}  ${(STATUS[t.status] || t.status).padEnd(9)}  ${t.title.replace(/^命令行：/, '').slice(0, 60)}`);
@@ -383,14 +435,15 @@ const FILES_HELP = t => [
  '  herald rm [-r] <path>...                     delete files or folders [destructive]', '',
  ...(cliExtras.filesHelp.length ? cliExtras.filesHelp : ['Big data (weights, datasets): keep it on your own server or behind a direct download link.'])];
 commands.files = {group: 'files', summary: 'List your workspace (uploads, results from Herald)', detail: FILES_HELP, run: async rest => {
- const list = await api(`/api/cli/files?path=${encodeURIComponent(rest[0] || '')}`);
+ const o = parse(rest, {}, {strict: true, hint: 'files'});
+ const list = await api(`/api/cli/files?path=${encodeURIComponent(o._[0] || '')}`);
  if (!Array.isArray(list)) die('That is a file; download it with herald get');
  if (!list.length) console.log('(empty)');
  for (const f of list) console.log(`${when(f.modified)}  ${f.size == null ? '       -' : String(f.size).padStart(8)}  ${f.name}`);
  return;
 }};
 commands.put = {group: 'files', summary: 'Upload files to your workspace', see: 'files', run: async rest => {
- const o = parse(rest, {dir: {names: ['-d', '--dir']}, ...Object.fromEntries(cliExtras.putTargets.map(p => [p.key, {names: p.names}]))});
+ const o = parse(rest, {dir: {names: ['-d', '--dir']}, ...Object.fromEntries(cliExtras.putTargets.map(p => [p.key, {names: p.names}]))}, {strict: true, hint: 'files'});
  if (!o._.length) die(`Usage: herald put <file-or-folder>... [-d dir]${cliExtras.putTargets.map(p => ' ' + p.usage).join('')}`);
  // An extension's upload target: the destination is an absolute path there.
  const target = cliExtras.putTargets.find(p => o[p.key]);
@@ -402,13 +455,13 @@ commands.put = {group: 'files', summary: 'Upload files to your workspace', see: 
  return;
 }};
 commands.rm = {group: 'files', summary: 'Delete workspace files [destructive]', see: 'files', run: async rest => {
- const o = parse(rest, {rec: {names: ['-r', '-rf', '--recursive'], bool: true}});
+ const o = parse(rest, {rec: {names: ['-r', '-rf', '--recursive'], bool: true}}, {strict: true, hint: 'files'});
  if (!o._.length) die('Usage: herald rm [-r] <path>...');
  for (const p of o._) { const r = await api(`/api/cli/files?path=${encodeURIComponent(p)}${o.rec ? '&recursive=1' : ''}`, {method: 'DELETE'}); console.log(`Removed ${r.removed}`); }
  return;
 }};
 commands.get = {group: 'files', summary: 'Download a workspace file (resumable)', see: 'files', run: async rest => {
- const o = parse(rest, {out: {names: ['-o', '--output']}});
+ const o = parse(rest, {out: {names: ['-o', '--output']}}, {strict: true, hint: 'files'});
  if (!o._[0]) die('Usage: herald get <path> [-o local-file]');
  const out = o.out || basename(o._[0]), part = out + '.part';
  const have = existsSync(part) ? statSync(part).size : 0;
@@ -504,8 +557,36 @@ async function loadClient() {
  if (!cfg.key || ['login', 'logout', 'version'].includes(chosen)) return;
  const trusted = selected === releaseServer;
  let me;
+ let cached = null;
+ const keyHash = trusted ? createHash('sha256').update(cfg.key).digest('hex') : '';
+ if (trusted) {
+  try {
+   const c = JSON.parse(readFileSync(CLIENT_CACHE, 'utf8'));
+   if (c?.keyHash === keyHash && c?.server === selected && c?.etag && c?.me) cached = c;
+  } catch {}
+ }
  try {
-  me = await api(trusted ? '/api/cli/client' : '/api/cli/me', {throws: true});
+  if (trusted) {
+   const res = await api('/api/cli/client', {
+    throws: true,
+    allow304: !!cached,
+    returnMeta: true,
+    headers: cached ? {'if-none-match': cached.etag} : undefined,
+   });
+   if (res.status === 304 && cached) {
+    me = cached.me;
+   } else {
+    me = res.data;
+    if (res.etag) {
+     try {
+      mkdirSync(CONFIG_DIR, {recursive: true, mode: 0o700});
+      writeFileSync(CLIENT_CACHE, JSON.stringify({keyHash, server: selected, etag: res.etag, me}), {mode: 0o600});
+     } catch {}
+    }
+   }
+  } else {
+   me = await api('/api/cli/me', {throws: true});
+  }
  } catch (error) {
   // Forget the key only when Herald itself says it is gone (a gateway page or a pending account keeps it).
   if (error.fromHerald && (error.code === 401 || error.code === 403 && /disabled/i.test(error.message))) {
