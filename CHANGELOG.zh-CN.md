@@ -8,6 +8,20 @@
 
 ## [未发布]
 
+## [0.1.6] - 2026-12-26
+
+### 新增
+
+- **共享容器缓存**：扩展持久化依赖与工具缓存目录（`XDG_CACHE_HOME`、`UV_PYTHON_INSTALL_DIR`、`UV_TOOL_DIR`、`PNPM_STORE_DIR`、`YARN_CACHE_FOLDER`、`BUN_INSTALL_CACHE_DIR`、`CARGO_HOME`、`RUSTUP_HOME`、`R_LIBS_USER`），共享只读 `/opt/tools/ms-playwright`，并将 Codex `.tmp` 软链到临时目录在结束时清理。
+- **受控 `self_code` 自部署**：新增 `owner_config action=self_code`（`status|check|deploy|rollback|restart`），支持分阶段语法/类型/测试校验、版本备份、重启失败自动回滚，并对核心敏感路径保留逐次审批。
+- **`ownerDirectGithub` 策略**：允许本人发起的工作任务直接执行常规 GitHub PR/提交操作并私信留痕，`invite` 与 `public` 仍需审批。
+
+### 修复
+
+- **快照空间统计与归档瘦身**：修复重复扣减已排除 guest 工作区字节的问题，改为保留 1 份完整日归档并在替换成功后清理旧包，同时排除 `.elan` 与 `codex/.tmp`。
+- **群聊汇报被吞与跨发送人误合并**：剥离驱动与外发检查中的前导静默标记确保唤醒群交付正常送达；活跃任务合并要求同发送人或显式引用回复；`chatSiblings()` 排除已转交任务。
+- **减少误拦截与误污染**：同会话历史、`peerSpaces` 及只读文档/帮助查询不再触发污染；跨公司检查尊重 `peerSpaces`，反引号内的静默标记不再误拦。
+
 ## [0.1.5] - 2026-12-25
 
 ### 新增
