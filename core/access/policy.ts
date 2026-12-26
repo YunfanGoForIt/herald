@@ -28,7 +28,7 @@ export function ownerAlias(o: any): boolean {
 export const ownerAsked = (t: any) => { const o = origin(t); return !!(o.isOwner || o.platform === 'dashboard' || ownerAlias(o)); };
 
 /** owner_config parts a primary workspace member may use: values only (settings, a CLI member's daily limit, and what extensions mark). */
-export const valueOnly = (b: any) => (b?.action === 'settings' && String(b?.key || '') !== 'ownerAliases') || memberValueAllowed(b)
+export const valueOnly = (b: any) => (b?.action === 'settings' && !['ownerAliases', 'ownerDirectGithub'].includes(String(b?.key || ''))) || memberValueAllowed(b)
  || (b?.action === 'friend' && (String(b.op) === 'daily' || !!friendOpOf(String(b.op))?.memberValue));
 /** Format member-editable settings for prompts and access errors. */
 export function memberValueText() {

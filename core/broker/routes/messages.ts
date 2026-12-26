@@ -271,6 +271,7 @@ async function transferMessage(req:any,reply:any){
  if(sealed)return reply.code(403).send({error:'那个会话读过不能对这里公开的内容，不能转过去；直接回答'});
  const {taskCreate}=await import('../../tasks/scheduler.ts');
  const id=await taskCreate(w.task.space_id,w.task.title,w.task.prompt,w.task.mode,{...origin,transferred:true},!!w.task.approved,target.session_key);
+ db.prepare("UPDATE tasks SET origin=json_set(origin,'$.handedTo',?) WHERE id=?").run(id,w.task.id);
  db.prepare('UPDATE chat_messages SET task_id=? WHERE task_id=?').run(id,w.task.id);
  event('progress',`已转给会话「${String(target.title).slice(0,40)}」接着处理（${id.slice(0,8)}）`,w.task.space_id,w.task.id);
  return {ok:true,task:id.slice(0,8),note:'已转交；本轮只回「[静默]」'};

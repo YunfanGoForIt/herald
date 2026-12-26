@@ -9,7 +9,13 @@ import fastify from 'fastify';
 const tmp = mkdtempSync(join(tmpdir(), 'herald-rel-fixes-'));
 process.env.HERALD_DATA = join(tmp, 'data');
 process.env.HERALD_KEY = join(tmp, 'key');
-process.env.HERALD_PROFILE = JSON.stringify({publicUrl: 'https://example.invalid', timezone: {id: 'Asia/Shanghai', label: 'UTC+8'}});
+process.env.HERALD_PROFILE = JSON.stringify({
+ publicUrl: 'https://example.invalid',
+ timezone: {id: 'Asia/Shanghai', label: 'UTC+8'},
+ sharedContext: [['space-a', 'space-b']],
+ privacy: {hideSelf: true},
+ companyMarkers: {'space-b': ['BetaCorp'], 'space-c': ['GammaCorp']},
+});
 writeFileSync(process.env.HERALD_KEY, randomBytes(32));
 
 const {db, now} = await import('../core/store.ts');
@@ -20,7 +26,9 @@ const {resolveAttachments} = await import('../core/container/files.ts');
 const {placeWoken} = await import('../core/conversation/conversation.ts');
 const {attachmentNote} = await import('../core/conversation/attachments.ts');
 const {undelivered} = await import('../core/conversation/connectors.ts');
-const {stripLeadingSilentLines} = await import('../core/conversation/outbound.ts');
+const {stripLeadingSilentLines, outboundProblems} = await import('../core/conversation/outbound.ts');
+const {chatSiblings} = await import('../core/conversation/conversation.ts');
+const {validateSelfCodePath, isSensitiveCorePath} = await import('../core/broker/self-code.ts');
 const {depCacheArgs} = await import('../core/tasks/dep-cache.ts');
 const {sweepGuestInbox} = await import('../core/tasks/maintenance.ts');
 
@@ -150,4 +158,37 @@ test('depCacheArgs exports extended shared cache env vars and uses shared read-o
  mkdirSync(sharedPw, {recursive: true});
  const args2 = depCacheArgs('guest');
  assert.ok(args2.includes('PLAYWRIGHT_BROWSERS_PATH=/opt/tools/ms-playwright'));
+});
+
+test('outboundProblems allows peerSpaces, bare container words, and backticked silent markers', () => {
+ assert.deepEqual(outboundProblems({configSpace: 'space-a', chatId: 'c1'}, 'BetaCorp 合作正常', '', ['space-b']), []);
+ assert.deepEqual(outboundProblems({configSpace: 'space-a', chatId: 'c1'}, 'GammaCorp 合作正常', '', ['space-c']), ['其他公司的名称（GammaCorp）']);
+ assert.deepEqual(outboundProblems({configSpace: 'space-a', chatId: 'c1'}, '排查了隔离容器里的进程', '', []), []);
+ assert.ok(outboundProblems({configSpace: 'space-a', chatId: 'c1'}, '我的隔离容器没挂载', '', []).includes('自身模型、框架或运行环境'));
+ assert.deepEqual(outboundProblems({configSpace: 'space-a', chatId: 'c1'}, '文档里提到 `[静默]` 标记', '', []), []);
+ assert.ok(outboundProblems({configSpace: 'space-a', chatId: 'c1'}, '这里应该 [静默]', '', []).includes('自述的规则推理'));
+});
+
+test('chatSiblings excludes handedTo tasks and tasks with the same messageId', () => {
+ const mk = (id, msgId, extra = {}) => db.prepare(
+  "INSERT INTO tasks(id,space_id,title,prompt,status,mode,origin,created,updated,approved) VALUES(?,?,?,?,?,?,?,?,?,?)",
+ ).run(id, 'space-a', 't', 'p', 'running', 'work', JSON.stringify({chatId: 'oc_sib', messageId: msgId, ...extra}), now(), now(), now());
+ mk('sib-src', 'm-1', {handedTo: 'sib-dst'});
+ mk('sib-same-msg', 'm-2');
+ mk('sib-other', 'm-3');
+ const got = chatSiblings({id: 'sib-dst', space_id: 'space-a', mode: 'work'}, {chatId: 'oc_sib', messageId: 'm-2'});
+ assert.deepEqual(got.map(x => x.id), ['sib-other']);
+});
+
+test('self-code path validation and sensitive path classification', () => {
+ assert.equal(validateSelfCodePath('core/foo.ts'), 'core/foo.ts');
+ assert.equal(validateSelfCodePath('package.json'), 'package.json');
+ assert.throws(() => validateSelfCodePath('../etc/passwd'));
+ assert.throws(() => validateSelfCodePath('.env'));
+ assert.throws(() => validateSelfCodePath('secrets/github-token'));
+ assert.throws(() => validateSelfCodePath('node_modules/pkg/index.js'));
+ assert.equal(isSensitiveCorePath('core/access/policy.ts'), true);
+ assert.equal(isSensitiveCorePath('deploy/restart-safe.sh'), true);
+ assert.equal(isSensitiveCorePath('core/broker/self-code.ts'), true);
+ assert.equal(isSensitiveCorePath('core/conversation/outbound.ts'), false);
 });

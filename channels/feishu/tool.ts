@@ -223,7 +223,11 @@ export async function larkTool(w: any, body: any) {
    if (touchesPrivate) must(w.task, 'lark.ownerPrivateChats');
   }
  }
- taint(w.task_id, [lspace]);
+ const BORROWED_DOC_DOMAINS = new Set(['docs', 'drive', 'sheets', 'wiki', 'bitable', 'base', 'slides']);
+if (!help && !schema && args[0] !== 'skills') {
+ const borrowed = lspace !== w.space_id && lspace === ({...LARK_BORROW, ...(getSetting('larkBorrow', {}) || {})}[w.space_id]);
+ if (!(borrowed && BORROWED_DOC_DOMAINS.has(args[0]))) taint(w.task_id, [lspace]);
+}
  if (download) {
   const {r, files} = await larkDownload(lspace, [...final, '--as', 'user'], sessionHome(w.task));
   const text = JSON.stringify(r).replace(/\/tmp\/herald-lark-dl-[\w]+\/(?:[^"]*\/)?/g, '/session/downloads/');

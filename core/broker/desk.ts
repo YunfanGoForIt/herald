@@ -22,6 +22,7 @@ import {AGENT, CLI_KEY_PREFIX, TZ_LABEL, OWNER, profile} from '../profile.mjs';
 import {CORE_FRIEND_OPS, extensionSettings, friendFields, friendOpList, friendOpOf} from '../extensions.ts';
 import {extensionAction} from './install.ts';
 import {secretAction} from './secrets.ts';
+import {selfCodeAction} from './self-code.ts';
 
 const fail = (m: string, c = 400) => Object.assign(new Error(m), {statusCode: c});
 const origin = (t: any) => { try { return JSON.parse(t?.origin || '{}'); } catch { return {}; } };
@@ -409,6 +410,7 @@ export async function ownerDesk(w: any, b: any) {
  if (b.action === 'wakes') return {...longWakeStatus(), how: WAKES_HOW};
  if (b.action === 'secret') return secretAction(w, b);
  if (b.action === 'extension') return await extensionAction(w, b);
+ if (b.action === 'self_code') return await selfCodeAction(w, b);
  if (b.action === 'executor') return b.use !== undefined || b.unroute !== undefined ? await assignAction(w, b) : executorAction(w, b);
  throw fail('未知操作');
 }
@@ -498,6 +500,10 @@ const SETTINGS: Record<string, Setting> = Object.fromEntries([
  ['ownerAliases', {
   desc: '群里被当作本人一样放行个人资料查询的人（列表，{platform, senderId}）；只有本人能改',
   check: ownerAliasList, get: () => getSetting('ownerAliases', []), set: v => setSetting('ownerAliases', v),
+ }],
+ ['ownerDirectGithub', {
+  desc: '本人发起的工作任务中，GitHub 合并 PR / 改 CI / 提交默认分支是否直接执行（默认开启；邀请协作者和公开仓库仍需逐项批准）；只有本人能改',
+  check: bool, get: () => getSetting('ownerDirectGithub', true) !== false, set: v => setSetting('ownerDirectGithub', v),
  }],
  ['executor.main', {
   desc: '主执行器：新任务由谁执行（执行器顺序里的第一个）；已开始的任务留在原执行器', check: mainExecutor,
