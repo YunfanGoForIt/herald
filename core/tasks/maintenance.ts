@@ -378,6 +378,9 @@ export async function sweepSessionScratch(){
    const dir=join(sessions,s.name);
    const row:any=db.prepare(SESSION_LAST_SQL).get(space.name,s.name,s.name+'~%');
    if(row?.live)continue;
+   // Codex unpacked temp files are never needed across runs, regardless of session age.
+   const codexTmp=join(dir,'codex','.tmp');
+   if(existsSync(codexTmp)){try{rmSync(codexTmp,{recursive:true,force:true});}catch{}}
    const last=row?.last?Date.parse(row.last):folderTime(dir);
    if(last>(superseded.has(s.name)?supersededCutoff:cutoff))continue;
    const scratch=sessionScratch(dir);
@@ -497,7 +500,7 @@ export async function snapshot(label=now().replace(/[:.]/g,'-')){
  // pigz -p 2 keeps the .tar.gz format but finishes in a fraction of gzip's single-core half hour; nice/ionice keep the
  // service and tasks responsive meanwhile (otherwise it loads CPU and disk for a long stretch every night).
  try{
-  const excludes=[...ARCHIVE_EXCLUDES.map(x=>'--exclude=spaces/*/'+x),...GUEST_ARCHIVE_EXCLUDES];
+  const excludes=[...ARCHIVE_EXCLUDES.map(x=>'--exclude=spaces/*/'+x),'--exclude=spaces/*/sessions/*/codex/.tmp',...GUEST_ARCHIVE_EXCLUDES];
   writeFileSync(list,archiveEntries(backupFiles(root,dataDirs())).join('\0'),{mode:0o600});
   await exec('nice',['-n','15','ionice','-c3','tar','--use-compress-program=pigz -p 2','-cf',tmp,...excludes,'-C',root,'--null','-T',list],{maxBuffer:1024*1024});
   verifyLibrary();

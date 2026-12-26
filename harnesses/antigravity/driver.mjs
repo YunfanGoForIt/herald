@@ -116,8 +116,16 @@ const env = {
 };
 
 let stderr = '', finalText = '', streamedText = '', conversation = conv, events = 0;
+let curStepId = null, curStepText = '', curStepDone = false, lastDoneResponse = '', doneResponses = 0;
 let interrupted = false;
 let lastUsage = {};
+const LEADING_SILENT = /^(?:[ \t]*(?:\[静默\]|【静默】|NO_REPLY)[ \t]*\r?\n)+/;
+function stripLeadingSilent(s) {
+ const m = s.match(LEADING_SILENT);
+ if (!m) return s;
+ const rest = s.slice(m[0].length).trim();
+ return rest ? rest : s;
+}
 let activeChild = null;
 process.on('SIGTERM', () => { interrupted = true; activeChild?.kill('SIGTERM'); });
 
@@ -125,8 +133,25 @@ const onEvent = e => {
  const id = e.conversation_id || e.init?.conversation_id || e.step_update?.conversation_id || e.result?.conversation_id;
  if (id) conversation = id;
  if (e.event === 'step_update' && e.step_update?.step_type === 'agent_response') {
-  if (typeof e.step_update.text_delta === 'string') streamedText += e.step_update.text_delta;
-  if (e.step_update.state === 'DONE' && e.step_update.usage) lastUsage = e.step_update.usage;
+  const s = e.step_update;
+  const sid = s.step_id ?? s.id ?? null;
+  if ((sid !== null && sid !== curStepId) || curStepDone) {
+   curStepId = sid;
+   curStepText = '';
+   curStepDone = false;
+  }
+  if (typeof s.text_delta === 'string') {
+   curStepText += s.text_delta;
+   streamedText += s.text_delta;
+  }
+  if (s.state === 'DONE') {
+   curStepDone = true;
+   if (curStepText.trim()) {
+    lastDoneResponse = curStepText.trim();
+    doneResponses++;
+   }
+   if (s.usage) lastUsage = s.usage;
+  }
   return;
  }
  if (e.event === 'step_update' && e.step_update?.step_type && e.step_update.step_type !== 'agent_response' && e.step_update.state === 'DONE') {
@@ -144,6 +169,7 @@ const onEvent = e => {
 
 function runAgy(resumeId) {
  stderr = ''; finalText = ''; streamedText = ''; events = 0; lastUsage = {};
+ curStepId = null; curStepText = ''; curStepDone = false; lastDoneResponse = ''; doneResponses = 0;
  let pending = '';
  const args = [
   '-p', prompt,
@@ -192,7 +218,8 @@ try {
   }
  }
  if (!interrupted) {
-  const text = (finalText || streamedText).trim();
+  const picked = doneResponses > 1 && lastDoneResponse ? lastDoneResponse : (finalText || streamedText);
+  const text = stripLeadingSilent(picked.trim()).trim();
   if (code !== 0 || !text) {
    const tail = stderr.split(task.token).join('[redacted]').slice(-1500) || '没有答复';
    throw new Error(`Antigravity 未完成本轮（退出码 ${code}，事件 ${events}）：${tail}`);

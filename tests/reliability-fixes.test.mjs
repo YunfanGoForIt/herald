@@ -20,6 +20,8 @@ const {resolveAttachments} = await import('../core/container/files.ts');
 const {placeWoken} = await import('../core/conversation/conversation.ts');
 const {attachmentNote} = await import('../core/conversation/attachments.ts');
 const {undelivered} = await import('../core/conversation/connectors.ts');
+const {stripLeadingSilentLines} = await import('../core/conversation/outbound.ts');
+const {depCacheArgs} = await import('../core/tasks/dep-cache.ts');
 const {sweepGuestInbox} = await import('../core/tasks/maintenance.ts');
 
 test.after(() => { db.close(); rmSync(tmp, {recursive: true, force: true}); });
@@ -125,4 +127,27 @@ test('sweepGuestInbox deletes only >14d inbox entries and keeps uploads intact',
  assert.equal(existsSync(oldDir), false);
  assert.equal(existsSync(newDir), true);
  assert.equal(existsSync(uploads), true);
+});
+
+test('stripLeadingSilentLines removes leading silent tags before real content while keeping true silences', () => {
+ assert.equal(stripLeadingSilentLines('[静默]\n[静默]\n全部项目已排查完毕，报告如下。'), '全部项目已排查完毕，报告如下。');
+ assert.equal(stripLeadingSilentLines('[静默]'), '[静默]');
+ assert.equal(stripLeadingSilentLines('这条只是抄送，不需要我回复。\n[静默]'), '这条只是抄送，不需要我回复。\n[静默]');
+ assert.equal(stripLeadingSilentLines('[静默]\n这条只是抄送，不用我回复。'), '[静默]\n这条只是抄送，不用我回复。');
+ assert.equal(stripLeadingSilentLines('[静默]\n（避免重复发两份。）'), '[静默]\n（避免重复发两份。）');
+});
+
+test('depCacheArgs exports extended shared cache env vars and uses shared read-only playwright when present', () => {
+ const args = depCacheArgs('private');
+ assert.ok(args.includes('XDG_CACHE_HOME=/cache/xdg'));
+ assert.ok(args.includes('UV_PYTHON_INSTALL_DIR=/cache/uv-python'));
+ assert.ok(args.includes('PNPM_STORE_DIR=/cache/pnpm'));
+ assert.ok(args.includes('CARGO_HOME=/cache/cargo'));
+ assert.ok(args.includes('R_LIBS_USER=/cache/r-libs'));
+ assert.ok(args.includes('PLAYWRIGHT_BROWSERS_PATH=/cache/ms-playwright'));
+
+ const sharedPw = join(process.env.HERALD_DATA, 'tools', 'ms-playwright');
+ mkdirSync(sharedPw, {recursive: true});
+ const args2 = depCacheArgs('guest');
+ assert.ok(args2.includes('PLAYWRIGHT_BROWSERS_PATH=/opt/tools/ms-playwright'));
 });

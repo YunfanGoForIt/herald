@@ -9,7 +9,7 @@ import {systemFor,sessionSystem} from '/opt/worker/prompts/index.mjs';
 import {AGENT,OWNER,TZ} from '/opt/worker/core/profile.mjs';
 import {notes} from './notes.mjs';
 import {spawn} from 'node:child_process';
-import {readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, rmSync} from 'node:fs';
+import {readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, rmSync, symlinkSync} from 'node:fs';
 
 let raw = '';
 // The task comes as a file (detached container, core/tasks/scheduler.ts) or, from older control services, on stdin.
@@ -134,6 +134,11 @@ function onEvent(e) {
  else if (e.type === 'turn.failed' || e.type === 'error') void checkpoint('error', JSON.stringify(e).slice(0, CALL_CHECKPOINT_CHARS));
 }
 
+// Redirect codex's unpacked temp folder onto container tmpfs so it never accumulates in /session/codex or backups.
+rmSync(`${home}/.tmp`, {recursive: true, force: true});
+mkdirSync('/tmp/codex-tmp', {recursive: true});
+symlinkSync('/tmp/codex-tmp', `${home}/.tmp`);
+
 let stderr = '', events = 0;
 const child = spawn('/opt/tools/codex/bin/codex', args, {cwd: '/workspace', env, stdio: ['pipe', 'pipe', 'pipe']});
 let stopping = false;
@@ -153,8 +158,8 @@ child.stdout.on('data', d => {
  }
 });
 child.stderr.on('data', d => { stderr = (stderr + d).slice(-6000); });
-const code = await new Promise(resolve => child.on('close', resolve));
 try {
+ const code = await new Promise(resolve => child.on('close', resolve));
  const text = existsSync('/tmp/codex-last.txt') ? readFileSync('/tmp/codex-last.txt', 'utf8').trim() : '';
  if (stopping) { process.exitCode = 1; } // stopped (cancel, the liveness patrol): the task's status is already set, not failed
  else if (code !== 0 || !text) {
@@ -168,4 +173,6 @@ try {
 } catch (e) {
  await call('/failure', {error: String(e.message).slice(0, 1500)}).catch(() => {});
  process.exitCode = 1;
+} finally {
+ rmSync(`${home}/.tmp`, {recursive: true, force: true});
 }

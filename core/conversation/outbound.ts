@@ -31,6 +31,17 @@ export function onEnqueue(fn:()=>void){outboxReady=fn;}
 // keep the model, harness, containers, platform-access details or raw markers out of groups.
 const MARKER=/^\s*(?:\[群内\]|【群内】|\[话题\]|【话题】)\s*/;
 const SILENT=/(^|\n)[ \t]*(\[静默\]|【静默】|NO_REPLY)[ \t]*(\n|$)/;
+const LEADING_SILENT=/^(?:[ \t]*(?:\[静默\]|【静默】|NO_REPLY)[ \t]*\r?\n)+/;
+const META_ONLY=/按(?:规则|约定)|(?:没有|不是)在?问我|(?:不需要|无需|不用|不必)我?(?:回复|回应|回答|答复)|只是(?:抄送|告知|通知)|告知消息|通知消息|保持静默|我(?:应该|该|可以)(?:简短)?回|避免重复发/;
+export function stripLeadingSilentLines(body:string){
+ const m=body.match(LEADING_SILENT);
+ if(!m)return body;
+ const rest=body.slice(m[0].length).trim();
+ if(!rest||SILENT.test(rest))return body;
+ const lines=rest.split('\n').map(l=>l.trim()).filter(Boolean);
+ if(lines.every(l=>META_ONLY.test(l)))return body;
+ return rest;
+}
 // Deployment words the check also holds (profile.privacy): the server's own addresses, outside platforms' names (as
 // in "my <platform> token") and credential names that are a leak on their own.
 export const esc=(x:string)=>String(x).replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
@@ -166,6 +177,7 @@ export function enqueue(origin:any,body:string,opts:EnqueueOpts={}){
  }
  const echo=echoOfSibling(o,body,opts);
  const raw=rawData(o,body,opts);
+ body=stripLeadingSilentLines(body);
  const silent=(SILENT.test(body)&&!opts.attachments?.length)||echo||raw;
  const asked=String(task?.prompt||'').slice(0,ASKED_MAX);
  const checked=rich?body+'\n'+richText(rich):body;
