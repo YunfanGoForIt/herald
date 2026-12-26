@@ -57,7 +57,7 @@ export function workScratchArgs(t:any):string[]{
   for(const f of readdirSync(tmp)){
    try{if(Date.now()-statSync(join(tmp,f)).mtimeMs>SCRATCH_MAX_AGE_MS)rmSync(join(tmp,f),{recursive:true,force:true});}catch{}
   }
-  return ['-e','TMPDIR=/workspace/.tmp','-e','UV_CACHE_DIR=/workspace/.cache/uv','-e','PIP_CACHE_DIR=/workspace/.cache/pip'];
+  return ['-e','TMPDIR=/workspace/.tmp'];
  }catch{/* no workspace yet: keep /tmp */return [];}
 }
 

@@ -27,3 +27,8 @@ Every executor gets the same tools; parameters are in each tool's description. I
   - Per-operation approval: merging or approving a PR, commits to default or release branches, CI workflow files, repository settings, enabling or disabling workflows, Pages, inviting people.
   - Never: any DELETE, force-moving a branch, archiving, making a repository public, admin roles, removing people, webhooks, keys, secrets, branch protection, transfers.
   - Repositories the agent created: settings, default branch, CI files and Pages need no approval; making one public needs approval.
+
+## Environment & cache reuse
+- Prefer `/opt/python/bin/python`, shared tools under `/opt/tools`, and preinstalled browsers at `PLAYWRIGHT_BROWSERS_PATH`; do not download Playwright browsers or duplicate toolchains into `/workspace`.
+- Put temporary virtual environments under `/session/venv` (cleaned with idle sessions) rather than `/workspace`.
+- Keep cache environment variables pointing at `/cache`; do not redirect `UV_CACHE_DIR`, `PIP_CACHE_DIR`, `XDG_CACHE_HOME`, or `ELAN_HOME` into `/workspace`.
