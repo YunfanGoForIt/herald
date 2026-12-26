@@ -49,10 +49,11 @@ db.exec('CREATE TABLE IF NOT EXISTS task_notices(id INTEGER PRIMARY KEY AUTOINCR
 try{db.exec('ALTER TABLE task_notices ADD COLUMN payload TEXT');}catch{/* Already added. */}
 // Dispatch and sibling lookups filter tasks by status; session continuity looks them up by session key.
 db.exec('CREATE INDEX IF NOT EXISTS tasks_status ON tasks(status,space_id); CREATE INDEX IF NOT EXISTS tasks_session ON tasks(session_key,updated); CREATE INDEX IF NOT EXISTS task_notices_task ON task_notices(task_id,delivered)');
-const SIBLINGS_SQL="SELECT id,prompt,status,next_wake,created FROM tasks WHERE id!=? AND space_id=? AND mode!='distill' AND json_extract(origin,'$.chatId')=? AND status IN ('running','scheduled') ORDER BY created";
+const SIBLINGS_SQL="SELECT id,prompt,status,next_wake,created FROM tasks WHERE id!=? AND space_id=? AND mode!='distill' AND json_extract(origin,'$.chatId')=? AND status IN ('running','scheduled') AND coalesce(json_extract(origin,'$.handedTo'),'')='' AND (?='' OR coalesce(json_extract(origin,'$.messageId'),'')!=?) ORDER BY created";
 export function chatSiblings(t:any,origin:any){
  if(!origin.chatId||t.mode==='distill')return [];
- return db.prepare(SIBLINGS_SQL).all(t.id,t.space_id,origin.chatId) as any[];
+ const msgId=String(origin.messageId||'');
+ return db.prepare(SIBLINGS_SQL).all(t.id,t.space_id,origin.chatId,msgId,msgId) as any[];
 }
 
 const WARM_SQL="SELECT id,session_key,title,updated FROM tasks t WHERE id!=? AND space_id=? AND json_extract(origin,'$.chatId')=? AND session_key IS NOT NULL "

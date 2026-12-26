@@ -8,6 +8,7 @@ import {dirname, resolve} from 'node:path';
 import {outboundRewrite} from '../extensions.ts';
 import {AGENT, profile, CLI_KEY_RE} from '../profile.mjs';
 import {isSupervisor} from '../access/index.ts';
+import {peerSpaces} from '../access/disclosure.ts';
 import {MIN_COMPARED_BIGRAMS, bigrams, sharedShare} from './sent-checks.ts';
 // ---- Outbound ----
 
@@ -74,9 +75,9 @@ const LEAKS:[string,RegExp][]=[
 
  ['内部编排或记账',/主控指令|给\s*\S{1,20}\s*的(?:数学)?提示[:：]|\[(?:省步数说明|静默以外[^\]]{0,12})\]|本轮(?:的)?(?:额度|预算|步数)(?:已)?用(?:尽|完)|任务消息额度|路由验证|回复目标写成|线程绑定写死/],
 
- ['自述的规则推理',/[\[【]静默[\]】]/],
+ ['自述的规则推理',/(?<!`)\[静默\](?!`)|(?<!`)【静默】(?!`)/],
  // Off unless the deployment hides which models and frameworks run its agent (profile privacy.hideSelf).
- ...(PRIV.hideSelf?[['自身模型、框架或运行环境',new RegExp(`${SELF}\\s*(?:现在|目前|当前|这会儿|今天|本身|其实|已经)?\\s*(?:是|就是|用的?|使用|基于|跑在|运行在|底层|背后|换成了?|切到了?)[^。！？\\n]{0,24}(?:Claude|Opus|Sonnet|Haiku|Anthropic|Agent SDK|GPT-?\\d|gpt-\\d|Codex|DeepSeek|Gemini${SELF_NAMES?'|'+SELF_NAMES:''})${SELF_PHRASES?'|'+SELF_PHRASES:''}${SELF_AS_RUNTIME?'|'+SELF_AS_RUNTIME:''}|底层(?:用的|是|模型|框架)(?![^。！？\\n]{0,16}(?:不便|不方便|不能说|不好说|不说|保密|不透露|不公开))|(?:我的|我自己的|我这边的?|${esc(AGENT)} ?的)\\s*(?:harness|系统提示词?|执行容器|隔离容器|工作容器|执行环境|宿主机|工具清单|MCP)|执行容器|隔离容器|工作容器|(?:我|我这路|我这边|我这里)[^。！？\\n]{0,16}(?:子代理|subagent|执行单元)`,'i')] as [string,RegExp]]:[]),
+ ...(PRIV.hideSelf?[['自身模型、框架或运行环境',new RegExp(`${SELF}\\s*(?:现在|目前|当前|这会儿|今天|本身|其实|已经)?\\s*(?:是|就是|用的?|使用|基于|跑在|运行在|底层|背后|换成了?|切到了?)[^。！？\\n]{0,24}(?:Claude|Opus|Sonnet|Haiku|Anthropic|Agent SDK|GPT-?\\d|gpt-\\d|Codex|DeepSeek|Gemini${SELF_NAMES?'|'+SELF_NAMES:''})${SELF_PHRASES?'|'+SELF_PHRASES:''}${SELF_AS_RUNTIME?'|'+SELF_AS_RUNTIME:''}|底层(?:用的|是|模型|框架)(?![^。！？\\n]{0,16}(?:不便|不方便|不能说|不好说|不说|保密|不透露|不公开))|(?:我的|我自己的|我这边的?|${esc(AGENT)} ?的)\\s*(?:harness|系统提示词?|执行容器|隔离容器|工作容器|执行环境|宿主机|工具清单|MCP)|(?:我|我这路|我这边|我这里)[^。！？\\n]{0,16}(?:子代理|subagent|执行单元)`,'i')] as [string,RegExp]]:[]),
  ['平台访问细节',new RegExp(`平台凭据|platform credential|${TERMS?TERMS+'|':''}宿主机给的${PLATFORMS?`|${SELF}[^。！？\\n]{0,20}(?:${PLATFORMS})[^。！？\\n]{0,20}(?:凭据|token|令牌|登录态|AccessKey|\\bAK\\b|额度|配额|预算|余额)`:''}`,'i')],
 ];
 
@@ -103,8 +104,9 @@ const MAX_NAMED_COMPANIES=3;
 function otherCompany(origin:any,body:string,asked:string,read:string[]){
  if(origin?.globalGroup||!origin?.configSpace)return [];
  const text=PUBLIC_URL?body.replace(PUBLIC_URL,''):body;
+ const peers=peerSpaces(origin.configSpace);
  return MARKERS
-  .filter(([space])=>space!==origin.configSpace&&read.includes(space))
+  .filter(([space])=>!peers.includes(space)&&read.includes(space))
   .flatMap(([,words])=>words.filter(w=>text.includes(w)&&!asked.includes(w)))
   .slice(0,MAX_NAMED_COMPANIES);
 }

@@ -28,7 +28,7 @@ export function ownerAlias(o: any): boolean {
 export const ownerAsked = (t: any) => { const o = origin(t); return !!(o.isOwner || o.platform === 'dashboard' || ownerAlias(o)); };
 
 /** owner_config parts a main-company member may use: values only (settings, a friend's daily count, and what extensions mark). */
-export const valueOnly = (b: any) => (b?.action === 'settings' && String(b?.key || '') !== 'ownerAliases') || memberValueAllowed(b)
+export const valueOnly = (b: any) => (b?.action === 'settings' && !['ownerAliases', 'ownerDirectGithub'].includes(String(b?.key || ''))) || memberValueAllowed(b)
  || (b?.action === 'friend' && (String(b.op) === 'daily' || !!friendOpOf(String(b.op))?.memberValue));
 /** The same parts as words for prompts and refusals: "action=settings、limits 的数值、friend op=gpus/daily". */
 export function memberValueText() {

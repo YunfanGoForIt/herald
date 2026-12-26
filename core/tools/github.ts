@@ -16,10 +16,12 @@
 //   CI files and Pages need no approval; only making one public asks the owner.
 import {readFileSync,existsSync} from 'node:fs';
 import {join} from 'node:path';
-import {root, getSetting, setSetting} from '../store.ts';
+import {root, getSetting, setSetting, event} from '../store.ts';
 import {requireApproval,fingerprint,clip} from '../access/approvals.ts';
 import {profile,AGENT,OWNER} from '../profile.mjs';
 import {ownerSpoke,memberWork,taskAudience,taskOrigin} from '../access/index.ts';
+import {enqueue} from '../conversation/collab.ts';
+import {ownerInbox} from '../broker/desk.ts';
 
 const TOKEN=join(root,'secrets','github-token');
 // Organisations (profile.github.orgs): the owner's classic token (admin in his orgs), which the fine-grained token above
@@ -139,7 +141,14 @@ export async function githubTool(w:any,b:any){
   // A repository Herald created: its settings (PATCH /repos/:o/:r, default branch, homepage …) are writable too.
   const ownSettings=ownRepos().has(repoOf(path))&&new RegExp('^'+R+'$').test(path);
   if(!asked&&!ownSettings&&!writable.some(r=>r.test(path)))throw fail(`该写入路径未开放：可建/改 issue、PR、评论、review、标签、里程碑，开分支、在功能分支上改文件，发 release，触发/重跑/取消 Actions，新建仓库或 gist；邀请成员进组织/团队/仓库、合并 PR、改已有仓库的默认分支或设置、配置 Pages 等需要${OWNER}逐项批准；Herald 自己建的仓库可直接改设置、默认分支和 Pages，设为公开需批准`);
-  if(asked)await requireApproval(w.task,'github',fingerprint({action,path,data}),`GitHub：${asked.text}`,undefined,{op:asked.op});
+  if(asked){
+   if(owner&&getSetting('ownerDirectGithub',true)!==false&&!['invite','public'].includes(asked.op)){
+    event('github',`本人任务直通 GitHub：${asked.text}`,w.space_id,w.task_id);
+    enqueue(ownerInbox(),`本人任务直通执行 GitHub 操作：${asked.text}（任务 ${w.task_id.slice(0,8)}）`,{kind:'notice',taskId:w.task_id});
+   }else{
+    await requireApproval(w.task,'github',fingerprint({action,path,data}),`GitHub：${asked.text}`,undefined,{op:asked.op});
+   }
+  }
  }else if(!owner){
   // Not the owner: public repositories only, nothing under the account itself.
   const m=path.match(/^\/repos\/([\w.-]+)\/([\w.-]+)(\/|$)/);

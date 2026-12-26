@@ -10,6 +10,7 @@ import {db, root, credential, getSetting, hash} from '../store.ts';
 import {companyContext} from '../knowledge/company-context.ts';
 import {recall} from '../knowledge/memory.ts';
 import {fromHook, globalGroupAllowed, guestBlock, hookBlock, isSupervisor, taint} from '../access/index.ts';
+import {peerSpaces} from '../access/disclosure.ts';
 
 const scheduleKeyPath = join(root, 'control', 'scheduler.key');
 if (!existsSync(scheduleKeyPath)) writeFileSync(scheduleKeyPath, randomBytes(32).toString('base64url'), {mode: 0o600});
@@ -65,19 +66,37 @@ export function ownerConfig(origin: any) {
  return c?.enabled ? {space: s.spaceId, kind: s.kind, config: c} : null;
 }
 
-// The spaces a read touched, other than the task's own (a private task is marked with every space, its own included).
+function originOfTask(w: any): any {
+ try { return JSON.parse(w?.task?.origin || '{}'); } catch { return {}; }
+}
+// The spaces a read touched, other than the task's own (and its configured peer spaces / shared).
 function foreignSpaces(w: any, spaces: Set<string>) {
- return [...spaces].filter(x => x !== w.space_id || w.space_id === 'private');
+ const o = originOfTask(w);
+ if (w.space_id === 'private' && o.globalGroup) {
+  const ok = new Set(['shared', ...(o.configSpace ? peerSpaces(o.configSpace) : [])]);
+  return [...spaces].filter(x => !ok.has(x));
+ }
+ const ok = new Set([w.space_id, 'shared', ...peerSpaces(w.space_id)]);
+ return [...spaces].filter(x => x !== w.space_id && !ok.has(x) || (w.space_id === 'private' && x === 'private'));
+}
+function sameChatItem(o: any, x: any, taskId: string): boolean {
+ if (!x || typeof x !== 'object') return false;
+ if (x.id && (x.id === taskId || String(taskId).startsWith(String(x.id)))) return true;
+ if (!o.chatId) return false;
+ if (x.chat_id === o.chatId || x.chatId === o.chatId) return true;
+ if (x.origin && String(x.origin).includes(o.chatId)) return true;
+ return false;
 }
 
 // Every read of stored data marks the task with the spaces it touched.
 export function tracked(w: any, fn: (w: any, b: any) => any, b: any) {
  const r = fn(w, b);
+ const o = originOfTask(w);
  const spaces = new Set<string>();
  const visit = (x: any) => {
   if (Array.isArray(x)) x.forEach(visit);
   else if (x && typeof x === 'object') {
-   if (typeof x.space_id === 'string') spaces.add(x.space_id);
+   if (typeof x.space_id === 'string' && !sameChatItem(o, x, w.task_id)) spaces.add(x.space_id);
    if (Array.isArray(x.spaces)) x.spaces.forEach((s: any) => typeof s === 'string' && spaces.add(s));
    for (const k of ['messages', 'records', 'task']) if (x[k]) visit(x[k]);
   }
@@ -92,7 +111,13 @@ export function tracked(w: any, fn: (w: any, b: any) => any, b: any) {
 // recall marks the task with every scope it read, like any other cross-company read.
 export function trackedRecall(w: any, b: any) {
  const r: any = recall(w, b);
- const spaces = new Set<string>((r.items || [r]).map((x: any) => x.space_id).filter(Boolean));
+ const o = originOfTask(w);
+ const items = r.items || [r];
+ const spaces = new Set<string>(
+  items
+   .filter((x: any) => x?.space_id && !sameChatItem(o, x, w.task_id) && !(o.globalGroup && x.space_id === 'private' && o.chatId && x.place && String(x.place).includes(String(o.chatId))))
+   .map((x: any) => x.space_id),
+ );
  taint(w.task_id, foreignSpaces(w, spaces));
  return r;
 }

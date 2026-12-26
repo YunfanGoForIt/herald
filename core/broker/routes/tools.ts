@@ -23,7 +23,7 @@ import type {FastifyInstance} from 'fastify';
 import {worker, recorded, tracked} from '../context.ts';
 
 // owner_config actions served by ownerDesk (desk.ts).
-const DESK_ACTIONS = ['pending', 'task', 'answer', 'friend', 'executor', 'extension', 'secret', 'op', 'grant', 'settings', 'wakes'];
+const DESK_ACTIONS = ['pending', 'task', 'answer', 'friend', 'executor', 'extension', 'secret', 'op', 'grant', 'settings', 'wakes', 'self_code'];
 const OWNER_RULES_KEPT = 120;
 /** A new rule reaches the tasks already under way in its scope with their next tool result: a task's rules are fixed
  *  when its run starts, and otherwise a running task keeps doing what a new rule just forbade. */

@@ -11,6 +11,8 @@ Only for tasks the owner started.
 - `executor` (main, fallback, or order: a list of harness ids): applies to new tasks.
 - `wakes`: scheduled wakes and long-running tasks.
 - `settings`: without key, lists every setting with its current value; with key and value, changes it.
+- `self_code` (op=status|check|deploy|rollback|restart, path or files=[{rel,from}], backupId, restart, skipTests): controlled self-management of the app code with staged syntax/typecheck/tests, automatic rollback backups, owner DM audit notices, and a restart watchdog that auto-restores if the service fails to come back active. Changes to sensitive core paths (`core/access/`, `deploy/`, `core/store.ts`, `self-code.ts`, `install.ts`) still require per-operation approval.
+- `ownerDirectGithub` (owner-only setting, default `true`): allows owner-initiated work tasks to run GitHub merges, CI edits, and default-branch commits directly with an owner DM audit notice (invitations and making repositories public still require approval).
 
 Chat commands the owner can use: `/状态` (`/status`), `/新会话` (`/reset`), `/批准` and `/拒绝` (or reply to an approval message).
 

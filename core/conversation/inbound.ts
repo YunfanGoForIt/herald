@@ -201,14 +201,15 @@ export async function receive(channel: Channel, configSpace: string, config: any
   // Merge follow-up attachments or short continuations into an already running work task in the exact same chat+thread,
   // avoiding competing branches producing conflicting deliverables.
   if (work && !requested && at.chatId) {
-   const active: any = db.prepare(`SELECT id, session_key FROM tasks WHERE space_id=? AND mode='work' AND status='running'
+   const active: any = db.prepare(`SELECT id, session_key, json_extract(origin,'$.senderId') sender_id FROM tasks WHERE space_id=? AND mode='work' AND status='running'
     AND json_extract(origin,'$.appId')=? AND json_extract(origin,'$.chatId')=?
     AND coalesce(json_extract(origin,'$.threadId'),'')=? AND coalesce(json_extract(origin,'$.implicit'),0)=0
     ORDER BY created DESC LIMIT 1`).get(space, c.appId, at.chatId, at.threadId || '');
    const hasAtt = /\[(?:文件|图片)(?:\s|\]|：|:)|img_v|file_v/.test(prompt);
    const shortCont = prompt.length <= 80 && CONTINUATION_RE.test(prompt.replace(/<at[^>]*>[^<]*<\/at>/g, '').replace(/^@\S+\s+/, '').trim());
    const repliedActive = !!active && repliedTo?.task_id === active.id;
-   if (active && (hasAtt || shortCont || repliedActive)) {
+   const sameSender = !!active && !!at.senderId && active.sender_id === at.senderId;
+   if (active && (repliedActive || (sameSender && (hasAtt || shortCont)))) {
     const who = isOwner ? `${OWNER}本人` : (at.senderName || at.senderId || '成员');
     const notice = `【同一会话的新补充】${who}：${prompt.slice(0, 3000)}\n已合并进当前正在进行的任务（不另开并发分支）；若为补充材料或催办/确认，直接纳入本轮处理，避免重复回执或交多版成品。`;
     const mergeOrigin = delegated ? {...at, delegated: true} : at;
