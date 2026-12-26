@@ -8,6 +8,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-26
+
+### Added
+
+- **Shared container caches**: extended persistent dep/tool caches (`XDG_CACHE_HOME`, `UV_PYTHON_INSTALL_DIR`, `UV_TOOL_DIR`, `PNPM_STORE_DIR`, `YARN_CACHE_FOLDER`, `BUN_INSTALL_CACHE_DIR`, `CARGO_HOME`, `RUSTUP_HOME`, `R_LIBS_USER`), read-only shared `/opt/tools/ms-playwright`, and ephemeral `/tmp/codex-tmp` symlink cleanup for Codex runs.
+- **Controlled `self_code` self-deploy**: added `owner_config action=self_code` (`status|check|deploy|rollback|restart`) with staged syntax/type/test checks, versioned backups, watchdog auto-rollback, and per-op approval on sensitive core paths.
+- **`ownerDirectGithub` policy**: allows owner-initiated work tasks to run routine GitHub PR/commit operations directly with audit notices while keeping `invite` and `public` approval-gated.
+
+### Fixed
+
+- **Backup snapshot accounting & hygiene**: removed double-subtraction of excluded guest workspace bytes, kept 1 verified daily archive before pruning, and excluded `.elan` and `codex/.tmp` from snapshots.
+- **Group silent report & cross-sender merge**: stripped leading silent-tag lines in driver/outbound checks so woken group deliverables stay visible, required same sender or explicit reply for active-task merging, and excluded handed-off tasks from `chatSiblings()`.
+- **False-positive outbound/taint blocks**: stopped self-tainting on same-chat history, `peerSpaces`, and read-only document/help calls; honored `peerSpaces` in cross-company checks and ignored backticked silent markers.
+
 ## [0.1.5] - 2026-12-25
 
 ### Added

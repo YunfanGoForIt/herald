@@ -11,7 +11,7 @@ import {spawn} from 'node:child_process';
 import {Readable} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
 
-const VERSION = '0.1.5', RELEASED = '2026-12-25';
+const VERSION = '0.1.6', RELEASED = '2026-12-26';
 // The release date's time zone: the server writes its own offset here when it serves this file (cliText).
 const RELEASE_ZONE = 'UTC+8';
 const VERSION_LABEL = `${VERSION} (released ${RELEASED}, ${RELEASE_ZONE})`;
