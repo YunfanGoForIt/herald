@@ -55,11 +55,40 @@ function nudged(appId: string, m: Inbound) {
  return prev?.text?.trim() ? prev.text.trim() : null;
 }
 
+const THANKS_ONLY_RE = /^(?:谢谢|谢啦|多谢|感谢|辛苦了?|thanks|thank\s*you|thx|ty)[！!。~～\s]*$/i;
+const GREETING_START_RE = /^(?:你好|您好|hi|hello|hey|嗨|哈喽|在吗|在不在|在么|早|早上好|早安|午安|晚上好|晚安)/i;
+const BOT_QUESTION_RE = /[？?]|要不要|是否|需要吗|可以吗|行吗|回复|确认|告诉我/;
+const QUESTION_WINDOW_MS = 15 * 60e3;
+const REACTED_BYPASS_MS = 10 * 60e3;
+
+/** Bypass reaction-swallowing when the message is likely a real reply, card tap, greeting, or retry after a swallow. */
+export function shouldBypassTrivialAck(c: any, m: Inbound, command: string, small: 'ack' | 'social', repliedTo: any, selfId: string): boolean {
+ if (String(m.messageId || '').startsWith('cardtap-')) return true;
+ const stripped = command.replace(/<at[^>]*>[^<]*<\/at>/g, '').replace(/^@\S+\s*/g, '').trim();
+ if (repliedTo && !THANKS_ONLY_RE.test(stripped)) return true;
+ const explicitCall = m.isPrivate || m.mentions.includes(selfId);
+ if (explicitCall && small === 'social' && GREETING_START_RE.test(stripped)) return true;
+ if (explicitCall && c?.appId) {
+  const qSince = new Date(Date.now() - QUESTION_WINDOW_MS).toISOString();
+  const prevOut: any = db.prepare(`SELECT body FROM outbox WHERE status='sent' AND json_extract(origin,'$.appId')=?
+   AND json_extract(origin,'$.chatId')=? AND coalesce(json_extract(origin,'$.threadId'),'')=? AND created>=?
+   ORDER BY created DESC LIMIT 1`).get(c.appId, m.chatId, m.threadId || '', qSince);
+  if (prevOut && BOT_QUESTION_RE.test(String(prevOut.body || ''))) return true;
+ }
+ if (c?.appId && m.senderId) {
+  const rSince = new Date(Date.now() - REACTED_BYPASS_MS).toISOString();
+  const prevReacted = db.prepare(`SELECT 1 FROM chat_messages WHERE app_id=? AND chat_id=? AND sender_id=?
+   AND message_id<>? AND handled='reacted' AND created>=? LIMIT 1`).get(c.appId, m.chatId, m.senderId, m.messageId, rSince);
+  if (prevReacted) return true;
+ }
+ return false;
+}
+
 /** One received message of `channel` for the scene `configSpace` (whose bot config is `config`). */
 export async function receive(channel: Channel, configSpace: string, config: any, m: Inbound, x: Received) {
  const c = config;
  if (!m.messageId || !m.chatId) return;
- const {row, fresh, repliedTo} = record(configSpace, c.appId, m, x.self, c.ownerId || '');
+ const {row, fresh, repliedTo, implicitThread} = record(configSpace, c.appId, m, x.self, c.ownerId || '');
  x.recorded?.(row, fresh);
  const ambient = fresh && !m.backfill && !row.addressed && !row.implicit && !m.isPrivate && !m.system && m.senderId !== x.self;
  if (ambient) ambientCollect(configSpace, channel, c, m, row);
@@ -78,7 +107,8 @@ export async function receive(channel: Channel, configSpace: string, config: any
  archiveMessage(space, channel, c, m);
  const origin = {
   platform: channel.id, configSpace, appId: c.appId, senderId: m.senderId, senderName: m.senderName, senderType: m.senderType,
-  chatId: m.chatId, messageId: m.messageId, threadId: m.threadId || null, isPrivate: m.isPrivate, globalGroup, isOwner, selfId: x.self, ...(x.origin || {}),
+  chatId: m.chatId, messageId: m.messageId, threadId: m.threadId || null, isPrivate: m.isPrivate, globalGroup, isOwner, selfId: x.self,
+  ...(implicitThread ? {implicitThread: true} : {}), ...(x.origin || {}),
  };
  const command = nudged(c.appId, m) || m.text.trim();
  const link = (id: string) => {
@@ -86,9 +116,9 @@ export async function receive(channel: Channel, configSpace: string, config: any
   if (!implicit) void channel.react?.(c, m.messageId);
  };
  // Small talk (收到/好的, greetings, thanks, another agent's ack or status line): a reaction where the platform has them,
- // else a canned greeting or silence.
- const small = !repliedTo?.ref && !command.startsWith('/') && !x.hasFiles ? trivialKind(command, m.senderType === 'app') : null;
- if (small) {
+ // else a canned greeting or silence. Bypass when it's a real reply, card tap, greeting, or post-swallow retry.
+ const small = !command.startsWith('/') && !x.hasFiles ? trivialKind(command, m.senderType === 'app') : null;
+ if (small && !shouldBypassTrivialAck(c, m, command, small, repliedTo, x.self)) {
   if (channel.react) {
    markHandled(row.id, implicit ? 'ignored' : 'reacted');
    const cs = collabSettings();

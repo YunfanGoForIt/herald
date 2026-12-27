@@ -42,6 +42,12 @@ export function ownerSpoke(t: any): boolean {
  if (o.delegated || o.implicit || t.mode === 'distill') return false;
  return !!(o.isOwner || o.platform === 'dashboard' || (o.cli && o.cliUser === 'owner'));
 }
+/** True only in the owner's private seat (1v1 DM, dashboard, or owner CLI) — never in a group chat. */
+export function ownerPrivateSeat(t: any): boolean {
+ if (!ownerSpoke(t)) return false;
+ let o: any = {}; try { o = JSON.parse(t?.origin || '{}'); } catch {}
+ return ownerSeat(o) || o.platform === 'dashboard' || (!!o.cli && o.cliUser === 'owner');
+}
 /** Someone else's request the owner himself approved, this very one (decide(), the dashboard; not a standing grant, not
  *  a webhook or a guest). It may write out (egress.ts) and propose an extension (policy.ts config.change). */
 export function ownerApproved(t: any): boolean {

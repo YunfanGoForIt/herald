@@ -21,6 +21,10 @@ const save = () => writeFileSync(STATUS_FILE, JSON.stringify(state), {mode: 0o60
 save();
 
 const env = {...process.env, HOME: LOGIN_HOME, BROWSER: '/bin/false', NO_COLOR: '1'};
+if (process.env.AGY_HTTPS_PROXY) {
+ env.HTTPS_PROXY = process.env.AGY_HTTPS_PROXY;
+ env.https_proxy = process.env.AGY_HTTPS_PROXY;
+}
 const p = spawn(BIN, ['login', '--no-browser'], {cwd: DIR, env, stdio: ['pipe', 'pipe', 'pipe']});
 let log = '';
 

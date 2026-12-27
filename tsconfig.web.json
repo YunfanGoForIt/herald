@@ -1,0 +1,24 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "types": ["vite/client"],
+    "allowImportingTsExtensions": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "isolatedModules": true
+  },
+  "include": [
+    "web/**/*.ts",
+    "web/**/*.tsx",
+    "channels/*/web/**/*.ts",
+    "channels/*/web/**/*.tsx",
+    "harnesses/*/web/**/*.ts",
+    "harnesses/*/web/**/*.tsx",
+    "extensions/*/web/**/*.ts",
+    "extensions/*/web/**/*.tsx"
+  ]
+}

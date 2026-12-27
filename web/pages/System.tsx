@@ -77,8 +77,11 @@ export default function System() {
             <Facts items={[
               ['启动时间', formatTime(runtime.started)],
               ['Node.js', runtime.node || '—'],
+              ['飞书 CLI', runtime.larkVersion ? <Badge tone="muted">{runtime.larkVersion}</Badge> : '—'],
               ['执行容器', runtime.workerReady === undefined ? '—' : runtime.workerReady ? <Badge tone="ok">已就绪</Badge> : <Badge tone="warn">安装中</Badge>],
-              ['执行器与模型', '见「模型」页签'],
+              ['执行器版本', (state.harnesses || []).some(h => h.version)
+                ? <span className="row wrap">{(state.harnesses || []).filter(h => h.version).map(h => <Badge key={h.id} tone="muted">{h.label} {h.version}</Badge>)}</span>
+                : '见「执行器」页签'],
               ['时区', runtime.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone],
             ]} />
           </Card>

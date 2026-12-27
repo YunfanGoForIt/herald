@@ -40,6 +40,7 @@ test('timed messages wait for their time and a woken task gets no receipt', asyn
  assert.ok(receiptReminder(row()));
  assert.equal(receiptReminder({...row(), mode: 'qa'}), null);
  db.prepare("INSERT INTO checkpoints(task_id,executor,kind,text,created) VALUES('live','codex','result','done',?)").run(new Date().toISOString());
+ db.prepare("UPDATE tasks SET prompt=prompt||'\n\n【唤醒】到点后：检查' WHERE id='live'").run();
  assert.equal(woke(row()), true);
  assert.equal(receiptReminder(row()), null);
 

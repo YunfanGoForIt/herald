@@ -126,6 +126,7 @@ export interface TokenStats {
   cacheRead: number;
   output: number;
   total: number;
+  cacheHitRate?: number | null;
   apiEquivalentUsd: number;
   maxContext: number;
 }
@@ -185,11 +186,11 @@ export interface AppState {
   skills?: Skill[];
   execution?: Execution;
   /** Harnesses (server core/harness.ts harnessView): order, readiness, models and each one's own status. */
-  harnesses?: { id: string; label: string; main: boolean; ready: boolean; reason: string | null; status: Record<string, any> }[];
+  harnesses?: { id: string; label: string; main: boolean; ready: boolean; reason: string | null; version?: string | null; status: Record<string, any> }[];
   supervisor?: Supervisor | null;
   preferences?: Preferences | null;
   snapshots?: string[];
-  runtime?: { node?: string; started?: string; workerReady?: boolean; timezone?: string };
+  runtime?: { node?: string; started?: string; workerReady?: boolean; timezone?: string; larkVersion?: string | null };
   /** Loaded extensions → their state() (absent when none is loaded). */
   extensions?: Record<string, any>;
 }

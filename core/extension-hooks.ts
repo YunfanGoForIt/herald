@@ -13,14 +13,17 @@ import {savedDataDirs} from './ext-store.ts';
 import {RESERVED, extensions, fail, mcpTools, tools, unregister} from './extension-loader.ts';
 import {type BrokerContext, CORE_CONNECTORS, type ConnectorDef, type HeraldExtension, type PromptTask, type Setting, type Worker} from './extension-types.ts';
 const visible = (tool: {audience?: Audience[]}, a: Audience) => (tool.audience || ['owner', 'member']).includes(a);
+// Keep owner and member tool manifests identical so switching speakers inside a shared session preserves prompt cache;
+// runtime access checks still enforce visible() strictly inside extensionCall().
+const manifestVisible = (tool: {audience?: Audience[]}, a: Audience) => a === 'guest' ? visible(tool, 'guest') : visible(tool, 'owner') || visible(tool, 'member');
 
 /** Tool list for the MCP server (GET /tools): what this task may call, plus extension owner_config actions and the search flag. */
 export function toolManifest(task: any) {
  const a = taskAudience(task);
  return {
   tools: [
-   ...[...tools].filter(([, x]) => !x.alias && visible(x.tool, a)).map(([name, {tool}]) => ({name, description: tool.description, inputSchema: tool.inputSchema, ...(tool.mcpResult ? {mcpResult: true} : {}), ...(tool.mcp === false ? {mcp: false} : {}), ...(tool.after ? {after: tool.after} : {}), ...(tool.help !== undefined ? {help: tool.help} : {})})),
-   ...[...mcpTools].filter(([, m]) => visible(m, a)).map(([name, m]) => ({name, description: m.description, inputSchema: m.inputSchema, ...(m.forward ? {forward: m.forward} : {}), ...(m.dispatch ? {dispatch: true} : {}), ...(m.mcpResult ? {mcpResult: true} : {}), ...(m.after ? {after: m.after} : {})})),
+   ...[...tools].filter(([, x]) => !x.alias && manifestVisible(x.tool, a)).map(([name, {tool}]) => ({name, description: tool.description, inputSchema: tool.inputSchema, ...(tool.mcpResult ? {mcpResult: true} : {}), ...(tool.mcp === false ? {mcp: false} : {}), ...(tool.after ? {after: tool.after} : {}), ...(tool.help !== undefined ? {help: tool.help} : {})})),
+   ...[...mcpTools].filter(([, m]) => manifestVisible(m, a)).map(([name, m]) => ({name, description: m.description, inputSchema: m.inputSchema, ...(m.forward ? {forward: m.forward} : {}), ...(m.dispatch ? {dispatch: true} : {}), ...(m.mcpResult ? {mcpResult: true} : {}), ...(m.after ? {after: m.after} : {})})),
   ],
   // Same description for every non-guest task: the tool definitions are part of the prompt-cache prefix, and when the
   // owner's turns and others' (members, overheard rounds, distillation) saw different text, every switch between them in one

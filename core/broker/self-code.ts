@@ -19,6 +19,7 @@ import {ownerSpoke} from '../access/index.ts';
 import {requireApproval} from '../access/approvals.ts';
 import {sessionHome, workspaceOf} from '../container/files.ts';
 import {enqueue} from '../conversation/collab.ts';
+import {placeReply} from '../conversation/conversation.ts';
 import {ownerInbox} from './desk.ts';
 import {redact} from './ops.ts';
 
@@ -27,6 +28,7 @@ const fail = (m: string, c = 400) => Object.assign(new Error(m), {statusCode: c}
 
 const APP_ROOT = resolve('.');
 const BACKUP_ROOT = join(root, 'control', 'self-deploy-backups');
+const PENDING_NOTIFY = join(root, 'control', 'self-deploy-notify.json');
 const MAX_FILES = 200;
 const MAX_BYTES = 2 * 1024 * 1024;
 const MAX_BACKUPS = 20;
@@ -246,7 +248,7 @@ async function runChecks(cands: Candidate[], skipTests = false) {
 
 type BackupManifest = {
  id: string, created: string, taskId: string, note: string, sha256: string,
- files: {rel: string, existed: boolean}[],
+ files: {rel: string, existed: boolean}[], hasDist?: boolean, sourceOrigin?: any,
 };
 
 function listBackups() {
@@ -279,7 +281,7 @@ function pruneBackups() {
  }
 }
 
-function createBackup(t: any, cands: Candidate[], sha256: string, diff: string, note: string): string {
+function createBackup(t: any, cands: Candidate[], sha256: string, diff: string, note: string, sourceOrigin?: any): string {
  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+$/, '').replace('T', '-');
  const id = `${stamp}-${t.id.slice(0, 6)}`;
  const dir = join(BACKUP_ROOT, id);
@@ -295,7 +297,16 @@ function createBackup(t: any, cands: Candidate[], sha256: string, diff: string, 
    cpSync(cur, bk);
   }
  }
- const manifest: BackupManifest = {id, created: now(), taskId: t.id, note: String(note || '').slice(0, 200), sha256, files: entries};
+ let hasDist = false;
+ const distDir = join(APP_ROOT, 'dist');
+ if (touchesWeb(cands.map(c => c.rel)) && existsSync(distDir)) {
+  cpSync(distDir, join(dir, 'dist'), {recursive: true});
+  hasDist = true;
+ }
+ const manifest: BackupManifest = {
+  id, created: now(), taskId: t.id, note: String(note || '').slice(0, 200), sha256, files: entries,
+  ...(hasDist ? {hasDist: true} : {}), ...(sourceOrigin ? {sourceOrigin} : {}),
+ };
  writeFileSync(join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2), {mode: 0o600});
  writeFileSync(join(dir, 'diff.patch'), diff, {mode: 0o600});
  pruneBackups();
@@ -314,6 +325,12 @@ function restoreBackupFiles(backupDir: string, manifest: BackupManifest) {
    rmSync(target, {force: true});
   }
  }
+ const distBackup = join(backupDir, 'dist');
+ if (manifest.hasDist && existsSync(distBackup)) {
+  const distTarget = join(APP_ROOT, 'dist');
+  rmSync(distTarget, {recursive: true, force: true});
+  cpSync(distBackup, distTarget, {recursive: true});
+ }
 }
 
 const touchesWeb = (rels: string[]) => rels.some(r => r.startsWith('web/') || r === 'index.html' || r === 'vite.config.ts');
@@ -328,16 +345,23 @@ function scheduleRestartWatchdog(backupDir?: string, manifest?: BackupManifest) 
  ].map(e => `--setenv=${e}`);
  let script = `sleep 4; ${restartCmd}`;
  if (backupDir && manifest) {
-  const restoreLines = manifest.files.map(f => {
+  const restoreParts = manifest.files.map(f => {
    const dst = JSON.stringify(join(APP_ROOT, f.rel));
    if (f.existed) {
     const src = JSON.stringify(join(backupDir, 'files', f.rel));
     return `mkdir -p $(dirname ${dst}) && cp -f ${src} ${dst}`;
    }
    return `rm -f ${dst}`;
-  }).join('; ');
+  });
+  if (manifest.hasDist) {
+   const dSrc = JSON.stringify(join(backupDir, 'dist'));
+   const dDst = JSON.stringify(join(APP_ROOT, 'dist'));
+   restoreParts.push(`if [ -d ${dSrc} ]; then rm -rf ${dDst} && cp -a ${dSrc} ${dDst}; fi`);
+  }
+  const restoreLines = restoreParts.join('; ');
   const marker = JSON.stringify(join(backupDir, 'auto-rolled-back'));
-  script += `; sleep 8; if ! systemctl is-active --quiet ${JSON.stringify(unit)}; then ${restoreLines}; echo "$(date -Is) auto-rolled-back" > ${marker}; systemctl restart ${JSON.stringify(unit)}; fi`;
+  const healthUrl = JSON.stringify(process.env.HERALD_HEALTH_URL || 'http://127.0.0.1:18760/api/auth/status');
+  script += `; ok=0; for i in 1 2 3 4 5; do sleep 2; if systemctl is-active --quiet ${JSON.stringify(unit)} && curl -fsS --max-time 5 ${healthUrl} >/dev/null 2>&1; then ok=1; break; fi; done; if [ "$ok" != "1" ]; then ${restoreLines}; echo "$(date -Is) auto-rolled-back" > ${marker}; systemctl restart ${JSON.stringify(unit)}; fi`;
  }
  const p = spawn('systemd-run', ['--no-block', '--collect', '--unit', `herald-self-restart-${Date.now()}`, ...env, '/bin/bash', '-c', script], {detached: true, stdio: 'ignore'});
  p.on('error', () => event('error', `自部署未能安排重启（systemd-run 失败），需手动重启 ${AGENT}`));
@@ -381,7 +405,7 @@ export async function selfCodeAction(w: any, b: any) {
   const manifest = JSON.parse(readFileSync(mp, 'utf8')) as BackupManifest;
   restoreBackupFiles(backupDir, manifest);
   const rels = manifest.files.map(f => f.rel);
-  if (touchesWeb(rels)) {
+  if (touchesWeb(rels) && !manifest.hasDist) {
    await exec('npm', ['run', 'build'], {cwd: APP_ROOT, timeout: 120000, maxBuffer: 4 * 1024 * 1024});
   }
   event('config', `已回滚自身代码到备份 ${targetId}：${rels.join('、')}`, t.space_id, t.id);
@@ -411,7 +435,10 @@ export async function selfCodeAction(w: any, b: any) {
    ].filter(Boolean).join('\n');
    await requireApproval(t, 'self_code.deploy', check.sha256, summary, 15 * 60e3, {anyTask: true});
   }
-  const backupId = createBackup(t, cands, check.sha256, check.diff, String(b.note || ''));
+  let sourceOrigin: any = null;
+  try { sourceOrigin = JSON.parse(t.origin || '{}'); } catch {}
+  const keepOrigin = sourceOrigin?.chatId && !sourceOrigin.isPrivate && b.notifySource !== false ? sourceOrigin : null;
+  const backupId = createBackup(t, cands, check.sha256, check.diff, String(b.note || ''), keepOrigin);
   const backupDir = join(BACKUP_ROOT, backupId);
   const manifest = JSON.parse(readFileSync(join(backupDir, 'manifest.json'), 'utf8')) as BackupManifest;
   for (const c of cands) {
@@ -426,10 +453,19 @@ export async function selfCodeAction(w: any, b: any) {
   event('config', `已部署自身代码（备份 ${backupId}）：${check.files.join('、')}`, t.space_id, t.id);
   enqueue(
    ownerInbox(),
-   `已部署 ${AGENT} 自身代码（备份 ${backupId}）：${check.files.join('、')}${b.note ? `\n说明：${String(b.note).slice(0, 200)}` : ''}\n${b.restart === false ? '未重启。' : '将在数秒后安全重启（若未恢复会自动回滚）。'}回滚：owner_config action=self_code op=rollback backupId=${backupId}`,
+   `已部署 ${AGENT} 自身代码（备份 ${backupId}）：${check.files.join('、')}${b.note ? `\n说明：${String(b.note).slice(0, 200)}` : ''}\n${b.restart === false ? '未重启。' : '将在数秒后安全重启（健康检查未过会自动回滚）。'}回滚：owner_config action=self_code op=rollback backupId=${backupId}`,
    {kind: 'notice', taskId: t.id},
   );
-  if (b.restart !== false) scheduleRestartWatchdog(backupDir, manifest);
+  if (b.restart !== false) {
+   if (keepOrigin) {
+    mkdirSync(dirname(PENDING_NOTIFY), {recursive: true, mode: 0o700});
+    writeFileSync(PENDING_NOTIFY, JSON.stringify({
+     backupId, files: check.files, note: String(b.note || '').slice(0, 200),
+     origin: keepOrigin, taskId: t.id, created: now(),
+    }), {mode: 0o600});
+   }
+   scheduleRestartWatchdog(backupDir, manifest);
+  }
   return {
    ok: true,
    backupId,
@@ -442,4 +478,28 @@ export async function selfCodeAction(w: any, b: any) {
  }
 
  throw fail('op 只能是 status / check / deploy / rollback / restart');
+}
+
+/** Flush any post-restart source-topic notification queued by op=deploy. */
+export function flushSelfDeployNotices() {
+ if (!existsSync(PENDING_NOTIFY)) return false;
+ let p: any = null;
+ try { p = JSON.parse(readFileSync(PENDING_NOTIFY, 'utf8')); } catch {}
+ try { rmSync(PENDING_NOTIFY, {force: true}); } catch {}
+ if (!p?.backupId) return false;
+ if (p.created && Date.now() - Date.parse(p.created) > 15 * 60e3) return false;
+ const rolledBack = existsSync(join(BACKUP_ROOT, String(p.backupId), 'auto-rolled-back'));
+ if (rolledBack) {
+  const to = ownerInbox();
+  if (to) enqueue(to, `⚠️ 自部署 ${p.backupId} 重启健康检查未通过，已自动回滚。`, {kind: 'notice', taskId: p.taskId});
+  event('error', `自部署 ${p.backupId} 重启后检测到已自动回滚`, null, p.taskId);
+  return true;
+ }
+ if (p.origin?.chatId) {
+  const label = p.note || (Array.isArray(p.files) ? p.files.join('、') : '');
+  const placed = placeReply(p.origin, `已更新上线（备份 ${p.backupId}）：${label}。`);
+  enqueue(placed.origin, placed.body, {kind: 'notice', taskId: p.taskId});
+  event('config', `已向原话题发送自部署上线通知（${p.backupId}）`, null, p.taskId);
+ }
+ return true;
 }

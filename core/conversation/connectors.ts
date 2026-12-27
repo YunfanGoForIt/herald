@@ -22,7 +22,7 @@ function status(space:string,kind:string,message:string,down=false){const c=getS
 export async function restartConnectors(space:string,kind:string){const key=space+':'+kind,old=connections.get(key);if(old){try{old.stop?.();}catch{}connections.delete(key);}
  const ch=channelOf(kind),c=credential(space,kind);if(!ch||!c?.enabled)return false;
  try{
-  const stop=await ch.start(space,c,{receive:(m,x)=>receive(ch,space,c,m,x),status:(text)=>status(space,kind,text)});if(stop)connections.set(key,stop);
+  const stop=await ch.start(space,c,{receive:(m,x)=>receive(ch,space,credential(space,kind)||c,m,x),status:(text)=>status(space,kind,text)});if(stop)connections.set(key,stop);
  }catch(e:any){
   const why=String(e?.message||e).slice(0,200);console.error(`[channel ${kind}] ${space}: start failed:`,why);status(space,kind,`连接启动失败：${why}`,true);return false;
  }

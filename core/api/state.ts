@@ -1,5 +1,6 @@
 // Dashboard API: Live updates (SSE) and the dashboard state: scenes, connections, tasks, events, documents, settings.
 import {readdirSync, existsSync} from 'node:fs';
+import {execFile} from 'node:child_process';
 import {join} from 'node:path';
 import {db, root, credential, getSetting, now, monthStart, listeners, listSpaces, collabSettings, type Connector} from '../store.ts';
 import {tokenStats} from '../conversation/collab.ts';
@@ -13,6 +14,10 @@ import {isSupervisor} from '../access/index.ts';
 import type {FastifyInstance} from 'fastify';
 
 const startedAt = now();
+let larkVersion: string | null = null;
+execFile('lark-cli', ['--version'], {timeout: 4000, encoding: 'utf8'}, (err, stdout) => {
+ if (!err && stdout) larkVersion = stdout.trim().split('\n')[0].slice(0, 60) || null;
+});
 export function stateRoutes(app: FastifyInstance) {
 // ---------------------------------------------------------------------------------------------
 // Live updates: one SSE stream; events are coalesced so a burst triggers one dashboard refresh
@@ -138,7 +143,7 @@ app.get('/api/state', async () => {
   supervisor: getSetting('supervisor'),
   preferences: getSetting('preferences'),
   snapshots: readdirSync(join(root, 'snapshots')).filter(f => f.endsWith('.sqlite')).sort().reverse(),
-  runtime: {node: process.version, timezone: TZ, started: startedAt, workerReady: existsSync(join(root, 'control', 'worker-ready'))},
+  runtime: {node: process.version, timezone: TZ, started: startedAt, workerReady: existsSync(join(root, 'control', 'worker-ready')), larkVersion},
   // Loaded extensions → their state() (absent without extensions); the dashboard shows only these extensions' components.
   extensions: extensionState(),
  };
