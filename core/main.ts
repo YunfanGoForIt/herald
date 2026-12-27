@@ -24,6 +24,7 @@ import {startRuntime, stopBroker} from './broker/runtime.ts';
 import {maintenance, recoverTasks} from './tasks/scheduler.ts';
 import {retireInactiveCliWork} from './tasks/cli-account.ts';
 import {startConnectors} from './conversation/connectors.ts';
+import {flushSelfDeployNotices} from './broker/self-code.ts';
 import {loadHarnesses, mountHarnessRoutes} from './harness.ts';
 import {artifactRoutes} from './api/artifacts.ts';
 import {kbSync} from './knowledge/kb.ts';
@@ -173,6 +174,7 @@ await recoverTasks();
 await retireInactiveCliWork();
 await startConnectors();
 await startExtensions();
+try { flushSelfDeployNotices(); } catch (e: any) { event('error', '自部署上线回执发送失败：' + String(e?.message || e).slice(0, 200)); }
 // An intranet VPN can drop (or come up disconnected after a reboot): checked every few minutes, repaired if configured.
 watchIntranet();
 event('system', `${profile.agent.name} 控制服务已启动`);

@@ -13,7 +13,7 @@ import {setSetting, collabSettings} from '../store.ts';
 import {saveCollabSettings} from '../conversation/collab.ts';
 import {pendingApprovals, decideApproval} from '../access/approvals.ts';
 import {grantAction, grantRequest} from '../access/grants.ts';
-import {ownerOverview, isSupervisor} from '../access/index.ts';
+import {ownerOverview, ownerPrivateSeat, isSupervisor} from '../access/index.ts';
 import {botChannels, channelOf} from '../channel.ts';
 import {ownerConfig} from './context.ts';
 import {findCliAccount} from '../access/who.ts';
@@ -25,6 +25,10 @@ import {secretAction} from './secrets.ts';
 import {selfCodeAction} from './self-code.ts';
 
 const fail = (m: string, c = 400) => Object.assign(new Error(m), {statusCode: c});
+const PRIVATE_ONLY_SETTINGS = new Set(['ownerAliases', 'ownerDirectGithub', 'executor.main', 'executor.order']);
+const requirePrivateSeat = (t: any, what: string) => {
+ if (!ownerPrivateSeat(t)) throw fail(`安全限制：修改${what}只能在${OWNER}私聊、看板或本人命令行中进行，不能在群聊里修改。`, 403);
+};
 const origin = (t: any) => { try { return JSON.parse(t?.origin || '{}'); } catch { return {}; } };
 const short = (s: any, n: number) => {
  const t = String(s ?? '').replace(/\s+/g, ' ').trim();
@@ -202,9 +206,11 @@ const FRIEND_COLUMNS = ['id', 'name', 'role', 'status', 'daily', 'note', 'create
 /** Friends with the core columns and the ones extensions add (friendFields). */
 const friendsSql = () => `SELECT ${[...FRIEND_COLUMNS, ...friendFields()].join(',')} FROM cli_users WHERE role!='owner' ORDER BY created`;
 
+const PRIVATE_FRIEND_OPS = new Set(['approve', 'revoke', 'role', 'issue', 'link']);
 async function friendAction(w: any, b: any) {
  const op = String(b.op || 'list');
  if (op === 'list') return db.prepare(friendsSql()).all();
+ if (PRIVATE_FRIEND_OPS.has(op)) requirePrivateSeat(w.task, `命令行账号（${op}）`);
  if (op === 'issue') return issueFriendKey(w, b);
  const u = findCliAccount(String(b.id || ''));
  if (u.role === 'owner') throw fail('请选择成员账号（用 op=list 看 id）', 400);
@@ -405,13 +411,27 @@ export async function ownerDesk(w: any, b: any) {
   }
   return decideApproval(String(b.id), b.approve !== false && b.approve !== 'false', b.note);
  }
- if (b.action === 'grant') return grantAction(w.task, b);
- if (b.action === 'settings') return settingsAction(b, changedBy(w));
+ if (b.action === 'grant') {
+  if (String(b.op || 'list') !== 'list') requirePrivateSeat(w.task, '预先授权');
+  return grantAction(w.task, b);
+ }
+ if (b.action === 'settings') return settingsAction(w, b, changedBy(w));
  if (b.action === 'wakes') return {...longWakeStatus(), how: WAKES_HOW};
- if (b.action === 'secret') return secretAction(w, b);
- if (b.action === 'extension') return await extensionAction(w, b);
+ if (b.action === 'secret') {
+  if (String(b.op || 'list') !== 'list') requirePrivateSeat(w.task, '凭据');
+  return secretAction(w, b);
+ }
+ if (b.action === 'extension') {
+  if (['install', 'remove', 'enable', 'disable'].includes(String(b.op || ''))) requirePrivateSeat(w.task, `扩展（${String(b.op)}）`);
+  return await extensionAction(w, b);
+ }
  if (b.action === 'self_code') return await selfCodeAction(w, b);
- if (b.action === 'executor') return b.use !== undefined || b.unroute !== undefined ? await assignAction(w, b) : executorAction(w, b);
+ if (b.action === 'executor') {
+  if (b.unroute !== undefined || b.route !== undefined || b.order !== undefined || b.main !== undefined || b.fallback !== undefined) {
+   requirePrivateSeat(w.task, '执行器路由或全局顺序');
+  }
+  return b.use !== undefined || b.unroute !== undefined ? await assignAction(w, b) : executorAction(w, b);
+ }
  throw fail('未知操作');
 }
 
@@ -517,7 +537,7 @@ const SETTINGS: Record<string, Setting> = Object.fromEntries([
 
 const SETTINGS_ALSO = '成员账号（action=friend）、执行器（action=executor）、规则（rule_add）、成员授权（member_work）有各自的操作；凭据、连接和安全底线（不删东西、他人付费或修改要批准、跨公司保密）不能通过对话修改';
 
-function settingsAction(b: any, by = '本人') {
+function settingsAction(w: any, b: any, by = '本人') {
  // Extensions add their own keys (extensions.ts); a core key is never replaced.
  // Extension budget keys sit after the brief time, the others at the end (the order settings were always listed in).
  const ext = Object.entries({...harnessSettings(), ...extensionSettings()}).filter(([k]) => !SETTINGS[k]);
@@ -533,6 +553,7 @@ function settingsAction(b: any, by = '本人') {
  const key = String(b.key), s = settings[key];
  if (!s) throw fail(`没有这个设置：${key}。可改的有：${Object.keys(settings).join('、')}`, 404);
  if (b.value === undefined) return {key, value: s.get(), desc: s.desc};
+ if (PRIVATE_ONLY_SETTINGS.has(key)) requirePrivateSeat(w.task, key);
  const before = s.get(), value = s.check(b.value);
  s.set(value);
  event('config', `${by}在对话里修改设置 ${key}：${JSON.stringify(before)} → ${JSON.stringify(value)}`);

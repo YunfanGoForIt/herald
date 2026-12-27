@@ -5,6 +5,7 @@
 import {db} from '../store.ts';
 import {AGENT, localTime} from '../profile.mjs';
 import {allHarnesses} from '../harness.ts';
+import {cacheHitRate, cacheReadOf, cacheWriteOf, realAnthropicCostUsd} from '../usage-model.ts';
 
 export const SCENES:[string,string][]=[
  ['group','群友请求'],['owner-group','本人在群里'],['owner-dm','本人私聊（含命令行）'],['agent','其他 agent 呼叫'],['listen',`旁听（提到 ${AGENT}/本人）`],
@@ -52,7 +53,7 @@ export function usageByScene(days:number,executors?:string[]){
  for(const r of rows){
   let o:any={};try{o=JSON.parse(r.origin||'{}');}catch{}
   const n=acc();n.tasks=1;
-  if(r.usage){try{const u=JSON.parse(r.usage),t=u.total||{};const fresh=(t.input_tokens||0)+(t.cache_creation_input_tokens||0);n.fresh+=fresh;n.cacheRead+=t.cache_read_input_tokens||0;n.output+=t.output_tokens||0;n.tokens+=fresh+(t.cache_read_input_tokens||0)+(t.output_tokens||0);n.usd+=Number(u.costUsd)||0;}catch{}}
+  if(r.usage){try{const u=JSON.parse(r.usage),t=u.total||{};const cw=cacheWriteOf(t),cr=cacheReadOf(t),fresh=(t.input_tokens||0)+cw;n.fresh+=fresh;n.cacheRead+=cr;n.output+=t.output_tokens||0;n.tokens+=fresh+cr+(t.output_tokens||0);n.usd+=realAnthropicCostUsd(r.executor||'claude-code',Number(u.costUsd)||0,u.model);}catch{}}
   const m=metered.get(r.id);if(m){n.tokens+=m.tokens;n.fresh+=m.fresh;n.cacheRead+=m.cacheRead;n.output+=m.output;addBilled(n.billed,m.billed);}
   if(!n.tokens)continue;
   const exec=r.executor||'claude-code';add(byExecutor[exec]??=acc(),n);if(executors?.length&&!executors.includes(exec))continue;
@@ -63,12 +64,12 @@ export function usageByScene(days:number,executors?:string[]){
   const day=localTime(r.updated,10);(byDay[day]??={})[scene]=((byDay[day]??={})[scene]||0)+n.tokens;
   top.push({id:r.id,title:String(r.title||'').replace(/<at[^>]*>([^<]*)<\/at>/g,'@$1').replace(/\s+/g,' ').slice(0,80),scene,space:r.space_id,chat,executor:r.executor,tokens:n.tokens,fresh:n.fresh+n.output,output:n.output,usd:cents(n.usd),billed:roundBilled(n.billed),created:r.created});
  }
- const list=(m:Record<string,Acc>,label:(k:string)=>string=k=>k)=>Object.entries(m).map(([k,v])=>({key:k,label:label(k),...v,usd:cents(v.usd),billed:roundBilled(v.billed),avg:Math.round(v.tokens/Math.max(1,v.tasks))})).sort((a,b)=>b.tokens-a.tokens);
+ const list=(m:Record<string,Acc>,label:(k:string)=>string=k=>k)=>Object.entries(m).map(([k,v])=>({key:k,label:label(k),...v,cacheHitRate:cacheHitRate(v.fresh,0,v.cacheRead),usd:cents(v.usd),billed:roundBilled(v.billed),avg:Math.round(v.tokens/Math.max(1,v.tasks))})).sort((a,b)=>b.tokens-a.tokens);
  const total=acc();for(const v of Object.values(scenes))add(total,v);
  return {
   // Each executor's display name, from the registry (the dashboard has no list of its own).
   harnessLabels:{...Object.fromEntries(allHarnesses().map(h=>[h.id,h.label])),direct:'直连'},
-  days,since,executors:executors?.length?executors:null,total:{...total,usd:cents(total.usd),billed:roundBilled(total.billed)},
+  days,since,executors:executors?.length?executors:null,total:{...total,cacheHitRate:cacheHitRate(total.fresh,0,total.cacheRead),usd:cents(total.usd),billed:roundBilled(total.billed)},
   scenes:list(scenes,k=>LABEL[k]||k),bySpace:list(bySpace),byExecutor:list(byExecutor),
   byChat:list(byChat).slice(0,12).map(c=>({...c,mainScene:LABEL[Object.entries((byChat[c.key] as any).scene).sort((a:any,b:any)=>b[1]-a[1])[0]?.[0] as string]||''})),
   byDay:Object.entries(byDay).sort(([a],[b])=>a<b?-1:1).map(([day,v])=>({day,...v})),

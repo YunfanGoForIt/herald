@@ -176,7 +176,10 @@ function sendMessage(req:any,reply:any){
   if(crowd)return reply.code(429).send({error:crowd});
  }
  const outgoing=question?`${AGENT} 想确认（${w.task.title.slice(0,QUESTION_TITLE_MAX)}）：\n${text}\n\n直接回复本条即可，我会接着做。`:body;
- const rich=cardOf(b.card,body);
+ const {rich, droppedButtons} = cardOf(b.card, body);
+ const warning = droppedButtons.length
+  ? `已自动移除 ${droppedButtons.length} 个可能触发审批或命令的按钮（${droppedButtons.join('、')}）；如需让对方批准请走对应审批流程，普通选项请使用不含审批词或斜杠命令的文案。`
+  : undefined;
  const id=enqueue(target,rich?.buttons?.length?`${outgoing}\n\n（回复：${rich.buttons.map(x=>x.label).join(' / ')}）`:outgoing,{
   rich,
   taskId:w.task_id,
@@ -194,8 +197,8 @@ function sendMessage(req:any,reply:any){
    db.prepare('INSERT INTO task_notices(task_id,from_task,text,created) VALUES(?,?,?,?)').run(sib.id,w.task_id,notice,now());
   }
  }
- if(notBefore)return {id,note:`已排定${TZ_LABEL} ${localTime(notBefore)} 发送；到点前不要再发同样内容。任务被取消则不发。`};
- return {id,note:question?'问题已发给本人；本轮可以先结束或继续不依赖答案的部分，本人回复后会自动接续本会话。':undefined};
+ if(notBefore)return {id,note:`已排定${TZ_LABEL} ${localTime(notBefore)} 发送；到点前不要再发同样内容。任务被取消则不发。`,...(warning?{warning}:{})};
+ return {id,note:question?'问题已发给本人；本轮可以先结束或继续不依赖答案的部分，本人回复后会自动接续本会话。':undefined,...(warning?{warning}:{})};
 }
 
 // Folders an image may be read from inside the container; extensions' task folders (taskFolders) are added per task.
@@ -236,21 +239,30 @@ async function readImage(req:any,reply:any){
 
 const CARD_TONES=['info','decide','done','fail','warn'];
 const unsafeButton=(l:string)=>l.trim().startsWith('/')||decidesApproval(l);
-function cardOf(c:any,body:string):RichMessage|undefined{
- if(!c||typeof c!=='object')return undefined;
+function cardOf(c:any,body:string):{rich?:RichMessage,droppedButtons:string[]}{
+ if(!c||typeof c!=='object')return {droppedButtons:[]};
  const str=(x:any,n:number)=>typeof x==='string'&&x.trim()?x.trim().slice(0,n):undefined;
  const title=str(c.title,60);
- if(!title)return undefined;
+ if(!title)return {droppedButtons:[]};
  const list=(x:any)=>Array.isArray(x)?x:[];
+ const droppedButtons:string[]=[];
+ const buttons=list(c.buttons).map((x:any)=>str(x?.label,16)||'').filter((l:string)=>{
+  if(!l)return false;
+  if(unsafeButton(l)){droppedButtons.push(l);return false;}
+  return true;
+ }).map((l:string)=>({label:l,reply:l})).slice(0,6);
  return {
-  title,
-  tone:CARD_TONES.includes(c.tone)?c.tone:'info',
-  headline:str(c.headline,120),
-  lines:body.split('\n'),
-  fields:list(c.fields).map((f:any)=>({label:str(f?.label,20)||'',value:str(f?.value,200)||''})).filter((f:any)=>f.label&&f.value).slice(0,12),
-  links:list(c.links).map((l:any)=>({label:str(l?.label,20)||'',url:str(l?.url,2000)||''})).filter((l:any)=>l.label&&/^https?:\/\//.test(l.url)).slice(0,4),
+  droppedButtons,
+  rich:{
+   title,
+   tone:CARD_TONES.includes(c.tone)?c.tone:'info',
+   headline:str(c.headline,120),
+   lines:body.split('\n'),
+   fields:list(c.fields).map((f:any)=>({label:str(f?.label,20)||'',value:str(f?.value,200)||''})).filter((f:any)=>f.label&&f.value).slice(0,12),
+   links:list(c.links).map((l:any)=>({label:str(l?.label,20)||'',url:str(l?.url,2000)||''})).filter((l:any)=>l.label&&/^https?:\/\//.test(l.url)).slice(0,4),
 
-  buttons:list(c.buttons).map((x:any)=>str(x?.label,16)||'').filter((l:string)=>l&&!unsafeButton(l)).map((l:string)=>({label:l,reply:l})).slice(0,6),
+   buttons,
+  },
  };
 }
 

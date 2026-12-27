@@ -28,7 +28,7 @@ export {defineChoiceKind, type ChoiceKind, type ChoiceState} from './conversatio
 export {AGENT, OWNER, OWNER_FULL, TZ, TZ_LABEL, profile, profileEnv, localTime, tzOffset, formatMoney} from './profile.mjs';
 
 // ---- permissions (core/access): who asks, where data may flow, what a task may do, single approvals
-export {can, must, authorizedWork, ownerSpoke, ownerSeat, ownerReleased, disclosable, taint, delegatedTask, memberConfig, memberWork, ownerOverview, taskAudience, tierOf, hookOrigin, fromHook, readableScopes, writableScopes, requireApproval, fingerprint, grantCovers, grantWrite} from './access/index.ts';
+export {can, must, authorizedWork, ownerSpoke, ownerSeat, ownerPrivateSeat, ownerReleased, disclosable, taint, delegatedTask, memberConfig, memberWork, ownerOverview, taskAudience, tierOf, hookOrigin, fromHook, readableScopes, writableScopes, requireApproval, fingerprint, grantCovers, grantWrite} from './access/index.ts';
 export type {Audience, CliTier} from './access/index.ts';
 
 // ---- tasks, messages, knowledge, files

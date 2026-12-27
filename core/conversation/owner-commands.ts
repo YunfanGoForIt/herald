@@ -9,27 +9,28 @@ import {AGENT, OWNER, profile, localTime} from '../profile.mjs';
 import {setMemberWork} from '../access/index.ts';
 import {DAY_MS, sessionBase} from './chats.ts';
 import {enqueue, esc} from './outbound.ts';
+import {cacheHitRate, cacheReadOf, cacheWriteOf, realAnthropicCostUsd} from '../usage-model.ts';
 // ---- Usage ----
 
 // All tokens of one run: new input, cache writes, cache reads and output.
-const runTokens=(t:any)=>(t.input_tokens||0)+(t.cache_creation_input_tokens||0)+(t.cache_read_input_tokens||0)+(t.output_tokens||0);
+const runTokens=(t:any)=>(t.input_tokens||0)+cacheWriteOf(t)+cacheReadOf(t)+(t.output_tokens||0);
 const cents=(usd:number)=>Math.round(usd*100)/100;
-// Claude Code reports per-run usage; the subscription's remaining quota itself is only visible on claude.ai.
+// Per-run usage normalized across harnesses (Claude Code, Antigravity, ...); cache_read_tokens / cached_tokens are both counted.
 export function tokenStats(sinceIso:string){
  let runs=0,input=0,cacheWrite=0,cacheRead=0,output=0,usd=0,maxContext=0;
- for(const r of db.prepare("SELECT usage FROM tasks WHERE usage IS NOT NULL AND updated>=?").all(sinceIso) as any[]){
+ for(const r of db.prepare("SELECT executor,usage FROM tasks WHERE usage IS NOT NULL AND updated>=?").all(sinceIso) as any[]){
   try{
    const u=JSON.parse(r.usage),t=u.total||{};
    runs++;
    input+=t.input_tokens||0;
-   cacheWrite+=t.cache_creation_input_tokens||0;
-   cacheRead+=t.cache_read_input_tokens||0;
+   cacheWrite+=cacheWriteOf(t);
+   cacheRead+=cacheReadOf(t);
    output+=t.output_tokens||0;
-   usd+=Number(u.costUsd)||0;
+   usd+=realAnthropicCostUsd(r.executor||'claude-code',Number(u.costUsd)||0,u.model);
    maxContext=Math.max(maxContext,u.contextTokens||0);
   }catch{}
  }
- return {runs,input,cacheWrite,cacheRead,output,total:input+cacheWrite+cacheRead+output,apiEquivalentUsd:cents(usd),maxContext};
+ return {runs,input,cacheWrite,cacheRead,output,total:input+cacheWrite+cacheRead+output,cacheHitRate:cacheHitRate(input,cacheWrite,cacheRead),apiEquivalentUsd:cents(usd),maxContext};
 }
 const USAGE_NOTES=[
  'tokens 含缓存读取；cacheRead 按 API 价约为新输入的 1/10',
@@ -53,8 +54,8 @@ export function usageReport(days:number){
     b.runs++;
     b.tokens+=n;
     b.output+=t.output_tokens||0;
-    b.cacheRead+=t.cache_read_input_tokens||0;
-    b.usd=cents(b.usd+(Number(u.costUsd)||0));
+    b.cacheRead+=cacheReadOf(t);
+    b.usd=cents(b.usd+realAnthropicCostUsd(r.executor||'claude-code',Number(u.costUsd)||0,u.model));
    }
   }catch{}
  }

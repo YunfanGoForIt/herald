@@ -228,6 +228,7 @@ async function maintenancePass(){
   setSetting('lastSessionSweep',day);
   await sweepSessionScratch().catch(e=>event('error','会话临时文件清理失败：'+String(e?.message).slice(0,200)));
   await sweepGuestInbox().catch(e=>event('error','访客 inbox 临时文件清理失败：'+String(e?.message).slice(0,200)));
+  await sweepAgyHomes().catch(e=>event('error','Antigravity 会话缓存清理失败：'+String(e?.message).slice(0,200)));
   try{pruneTempDownloads();}catch(e:any){event('error','过期临时下载链接清理失败：'+String(e?.message).slice(0,200));}
   await trimDepCaches().catch(e=>event('error','共享依赖缓存清理失败：'+String(e?.message).slice(0,200)));
  }
@@ -421,6 +422,24 @@ export async function sweepGuestInbox(maxAgeDays=14){
   }
  }
  if(removed)event('system',`已清理 ${removed} 个超过 ${maxAgeDays} 天的访客 inbox 临时文件，腾出约 ${Math.max(0,(freeBytes().free-before)/1e9).toFixed(2)} GB`);
+ return removed;
+}
+
+/** Remove idle deterministic Antigravity HOME directories older than maxAgeDays (never active tasks). */
+export async function sweepAgyHomes(maxAgeDays=14){
+ const base=join(root,'control','agy-homes');
+ if(!existsSync(base))return 0;
+ const cutoff=Date.now()-maxAgeDays*864e5;
+ const activeKeys=new Set([...running.values()].map((p:any)=>String(p.sessionKey||p.taskId||'').replace(/[^a-zA-Z0-9._-]/g,'_').slice(0,32)).filter(Boolean));
+ let removed=0;
+ for(const entry of readdirSync(base,{withFileTypes:true})){
+  if(!entry.isDirectory())continue;
+  if([...activeKeys].some(k=>entry.name.includes(`-${k}-`)))continue;
+  const full=join(base,entry.name);
+  if(newestMtime(full)>=cutoff)continue;
+  try{rmSync(full,{recursive:true,force:true});removed++;}catch{}
+ }
+ if(removed)event('system',`已清理 ${removed} 个超过 ${maxAgeDays} 天的 Antigravity 会话缓存目录`);
  return removed;
 }
 

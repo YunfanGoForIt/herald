@@ -39,7 +39,9 @@ function fromScheduler(req: any) {
 
 // The prompt a scheduled task wakes with: the reason for the wake is added once.
 function wakePrompt(task: any, schedule: any) {
- return schedule.reason && !task.prompt.includes('【唤醒】') ? task.prompt + `\n\n【唤醒】到点后：${schedule.reason}` : task.prompt;
+ if (String(task.prompt || '').includes('\n\n【唤醒】')) return task.prompt;
+ const reason = String(schedule?.reason || '').trim();
+ return task.prompt + (reason ? `\n\n【唤醒】到点后：${reason}` : '\n\n【唤醒】到点继续跟进');
 }
 
 // Silent results ("静默"/empty) are allowed for patrol rounds that found nothing worth saying.
@@ -182,7 +184,7 @@ export function lifecycleRoutes(broker: FastifyInstance) {
   // A webhook's task answers through its extension's own tools, not through send_message, so this check doesn't apply.
   // A request the owner moved to another harness (owner_config executor use, task=this) is done by the new task.
   const handedOver = !!(db.prepare("SELECT json_extract(origin,'$.handedTo') h FROM tasks WHERE id=?").get(w.task_id) as any)?.h;
-  if (silent && !scheduled && !handedOver && w.task.mode === 'work' && w.task.approved && !origin.implicit && !origin.cli && !fromHook(origin)
+  if (silent && !scheduled && !handedOver && w.task.mode === 'work' && w.task.approved && !origin.implicit && !origin.implicitThread && !origin.cli && !fromHook(origin)
    && !String(w.task.prompt).includes('【已批准·由你执行】')
    && !db.prepare(SENT_MESSAGE_SQL).get(w.task_id)) {
    db.prepare("UPDATE tasks SET status='queued',prompt=?,updated=? WHERE id=?").run(

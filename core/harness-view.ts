@@ -25,6 +25,8 @@ export function harnessView() {
   const h = harnessOf(id)!, r = h.ready();
   const c = h.connection ? credential('private', h.connection.kind) : null;
   const fieldView = (f: HarnessField) => ({...f, saved: !!c?.[f.key], value: f.secret ? undefined : c?.[f.key] ?? null});
+  const status = h.status?.() || {};
+  const version = status.claudeVersion || status.agyVersion || status.codexVersion || status.version || null;
   return {
    id, label: h.label, description: h.description || '', main: id === main, ready: r.ok, reason: r.reason || null,
    down: harnessDown(id), limitedUntil: limitedUntil(id),
@@ -32,7 +34,8 @@ export function harnessView() {
    denyRoles: denyRolesOf(id),
    models: Object.fromEntries(ROLES.map(role => [role, harnessModel(id, role)])),
    connection: h.connection ? {kind: h.connection.kind, fields: h.connection.fields.map(fieldView)} : null,
-   status: h.status?.() || {},
+   version,
+   status,
   };
  });
 }

@@ -5,11 +5,26 @@
 // Entry point: the default export (the harness definition the core loads). The relay route is in brokerRoutes below:
 // adjust the request (model, reminder, verbosity, web search), record a usage row, forward, settle from the reported
 // usage; streamed answers pass through closeOpenItems so every output item is closed before response.completed.
-import {existsSync} from 'node:fs';
+import {existsSync, readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {clearHarnessDown, credential, db, defineHarness, event, keyRefused, monthKey, now, receiptReminder, setLimited} from '../../core/sdk.ts';
+import {clearHarnessDown, credential, db, defineHarness, event, keyRefused, monthKey, now, receiptReminder, root, setLimited} from '../../core/sdk.ts';
 const NO_CHANNEL_PAUSE_MS = 6 * 3600e3;
+
+let cachedCodexVersion: string | null | undefined;
+function codexVersion(): string | null {
+ if (cachedCodexVersion !== undefined) return cachedCodexVersion;
+ cachedCodexVersion = null;
+ for (const p of ['/opt/tools/codex/node_modules/@openai/codex/package.json', join(root, 'tools', 'codex', 'node_modules', '@openai', 'codex', 'package.json')]) {
+  try {
+   if (existsSync(p)) {
+    const v = JSON.parse(readFileSync(p, 'utf8'))?.version;
+    if (typeof v === 'string' && v) { cachedCodexVersion = v; break; }
+   }
+  } catch {}
+ }
+ return cachedCodexVersion;
+}
 
 /** Upstream request limit (30 min). */
 const UPSTREAM_TIMEOUT_MS = 1800000;
@@ -68,6 +83,7 @@ const harness = defineHarness({
  ]},
  launch: {where: 'container', runner: 'run.mjs'},
  ready: () => credential('private', 'codex')?.apiKey ? {ok: true} : {ok: false, reason: '没有配置 Codex 模型连接'},
+ status: () => ({codexVersion: codexVersion()}),
  hasSession: home => existsSync(join(home, 'codex', 'sessions')),
  limitReset: err => /No available channel/i.test(String(err || '')) ? new Date(Date.now() + NO_CHANNEL_PAUSE_MS).toISOString() : null,
  relayed: true,

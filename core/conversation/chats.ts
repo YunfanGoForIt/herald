@@ -42,7 +42,7 @@ export function record(space:string,appId:string,m:Inbound,botOpenId:string,owne
  const existing:any=db.prepare('SELECT * FROM chat_messages WHERE id=?').get(id);
  if(existing){
   if(!existing.sender_name&&m.senderName)db.prepare('UPDATE chat_messages SET sender_name=? WHERE id=?').run(m.senderName,id);
-  return {row:existing,fresh:false};
+  return {row:existing,fresh:false,implicitThread:false};
  }
  const repliedTo:any=m.replyTo?db.prepare('SELECT * FROM outbox WHERE platform_message_id=?').get(m.replyTo):null;
  // A topic thread Herald has answered in is a conversation with Herald: follow-ups there need no @.
@@ -60,8 +60,10 @@ export function record(space:string,appId:string,m:Inbound,botOpenId:string,owne
  const names=callNames.length?new RegExp(callNames.map(escapeRe).join('|'),'i'):null;
  // Called by name at the start ("Herald，…", "Herald 帮我…"): as good as an @ when the owner does it.
  const calledByName=fromOwner&&!!names&&new RegExp(`^(?:${callNames.map(escapeRe).join('|')})(?:[\\s,，:：!！、]|$)`,'i').test(plain);
- const addressed=!m.system&&m.senderId!==botOpenId
-  &&(m.isPrivate||m.mentions.includes(botOpenId)||!!repliedTo||(inOurThread&&!toOthers&&m.senderType!=='app')||calledByName);
+ const explicitAddressed=!m.system&&m.senderId!==botOpenId
+  &&(m.isPrivate||m.mentions.includes(botOpenId)||!!repliedTo||calledByName);
+ const implicitThread=!m.system&&m.senderId!==botOpenId&&!explicitAddressed&&inOurThread&&!toOthers&&m.senderType!=='app';
+ const addressed=explicitAddressed||implicitThread;
  const forOwner=m.senderId!==ownerId&&m.mentions.includes(ownerId);
  // Implicit: not addressed, but the message names Herald or the owner (or @s the owner). Herald listens in and decides whether to speak.
  const implicit=!m.system&&!addressed&&!m.isPrivate&&m.senderId!==botOpenId
@@ -74,7 +76,7 @@ export function record(space:string,appId:string,m:Inbound,botOpenId:string,owne
  if(m.senderId&&m.senderName&&m.senderId!==botOpenId){
   db.prepare(UPSERT_AGENT).run(appId,m.senderId,m.senderName,m.senderType==='app'?'agent':'person',m.created);
  }
- return {row:db.prepare('SELECT * FROM chat_messages WHERE id=?').get(id) as any,fresh:true,repliedTo};
+ return {row:db.prepare('SELECT * FROM chat_messages WHERE id=?').get(id) as any,fresh:true,repliedTo,implicitThread};
 }
 
 // ---- Context and sessions ----

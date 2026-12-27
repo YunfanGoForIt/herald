@@ -5,7 +5,7 @@ import { brand } from '../brand';
 import { Card, Stat, Tabs, Loading, ErrorNote } from '../components/ui';
 
 // Token use by scenario: where Herald's tokens go. Data: GET /api/usage/scenes?days=N (server/usage-scenes.ts).
-type Row = { key: string; label: string; tasks: number; tokens: number; fresh: number; cacheRead: number; output: number; usd: number; billed: Billed; avg: number };
+type Row = { key: string; label: string; tasks: number; tokens: number; fresh: number; cacheRead: number; cacheHitRate?: number | null; output: number; usd: number; billed: Billed; avg: number };
 type Data = {
   days: number; executors: string[] | null; total: Row;
   scenes: Row[]; bySpace: Row[]; byExecutor: Row[]; harnessLabels?: Record<string, string>;
@@ -41,6 +41,11 @@ const inCurrency = (amount: number, currency: string, digits = 1) => {
 const billedText = (billed: Billed, digits = 1) => Object.entries(billed || {}).filter(([, v]) => v).map(([c, v]) => inCurrency(v, c, digits)).join(' + ');
 const money = (usd: number, billed: Billed) => [usd ? inCurrency(usd, 'USD') : '', billedText(billed)].filter(Boolean).join(' + ') || '—';
 const pct = (v: number, t: number) => (t ? `${((100 * v) / t).toFixed(1)}%` : '—');
+const hitPct = (r: { cacheHitRate?: number | null; fresh: number; cacheRead: number }) => {
+  if (typeof r.cacheHitRate === 'number' && Number.isFinite(r.cacheHitRate)) return `${(r.cacheHitRate * 100).toFixed(1)}%`;
+  const denom = r.fresh + r.cacheRead;
+  return denom > 0 ? `${((100 * r.cacheRead) / denom).toFixed(1)}%` : '—';
+};
 
 function Donut({ parts, metric, total }: { parts: { key: string; label: string; color: string; value: number }[]; metric: Metric; total: number }) {
   const [hover, setHover] = useState<string | null>(null);
@@ -177,7 +182,7 @@ export function UsageScenes() {
       {error && <ErrorNote>{error}</ErrorNote>}
       {loading && <p className="muted small">正在读取…</p>}
       <div className="stats">
-        <Stat label={`近 ${data.days} 天 token${data.executors ? ` · ${data.executors.map(harnessName).join(' + ')}` : ''}`} value={tokens(t.tokens)} foot={`其中缓存读取 ${pct(t.cacheRead, t.tokens)}`} />
+        <Stat label={`近 ${data.days} 天 token${data.executors ? ` · ${data.executors.map(harnessName).join(' + ')}` : ''}`} value={tokens(t.tokens)} foot={`标准缓存命中率 ${hitPct(t)}`} />
         <Stat label="费用" value={`$${t.usd.toFixed(0)}`} foot={`Claude 按 API 价折合（订阅不按量计费）${billedText(t.billed, 0) ? ` · 按量计费的执行器实付 ${billedText(t.billed, 0)}` : ''}`} />
         <Stat label="有用量的任务" value={String(t.tasks)} foot={`平均每个 ${tokens(t.tokens / Math.max(1, t.tasks))}`} />
         <Stat label="新输入 + 输出" value={tokens(t.fresh + t.output)} foot="真正新增的部分（不含缓存读取）" />
@@ -196,13 +201,13 @@ export function UsageScenes() {
       <Card title="场景明细">
         <div className="table-wrap">
           <table>
-            <thead><tr><th>场景</th><th>任务</th><th>token</th><th>占比</th><th>新输入</th><th>缓存读取</th><th>输出</th><th>费用</th><th>平均每任务</th></tr></thead>
+            <thead><tr><th>场景</th><th>任务</th><th>token</th><th>占比</th><th>新输入</th><th>缓存读取</th><th>命中率</th><th>输出</th><th>费用</th><th>平均每任务</th></tr></thead>
             <tbody>
               {data.scenes.map(s => (
                 <tr key={s.key}>
                   <td><span className="swatch" style={{ background: groupOf(s.key).color }} />{s.label}</td>
                   <td>{s.tasks}</td><td>{tokens(s.tokens)}</td><td>{pct(s.tokens, t.tokens)}</td><td>{tokens(s.fresh)}</td>
-                  <td>{tokens(s.cacheRead)}</td><td>{tokens(s.output)}</td><td>{money(s.usd, s.billed)}</td><td>{tokens(s.avg)}</td>
+                  <td>{tokens(s.cacheRead)}</td><td>{hitPct(s)}</td><td>{tokens(s.output)}</td><td>{money(s.usd, s.billed)}</td><td>{tokens(s.avg)}</td>
                 </tr>
               ))}
             </tbody>

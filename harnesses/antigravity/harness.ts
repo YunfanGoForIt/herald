@@ -6,7 +6,7 @@
 //
 // Entry point: the default export (the harness definition the core loads); the relay (GET/POST /gemini/*) is in brokerRoutes.
 import {existsSync, readFileSync, writeFileSync, mkdirSync, statSync} from 'node:fs';
-import {execFile, execFileSync} from 'node:child_process';
+import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
@@ -25,16 +25,24 @@ const agyLoginState = () => {
  catch { return {phase: 'not_started'}; }
 };
 let cachedAgyVersion: {mtime: number, value: string | null} | null = null;
+let versionRefreshing = false;
+const refreshAgyVersion = (mtime: number) => {
+ if (versionRefreshing) return;
+ versionRefreshing = true;
+ exec(BIN, ['--version'], {timeout: 5000, encoding: 'utf8'})
+  .then(r => { cachedAgyVersion = {mtime, value: String(r.stdout || '').trim() || null}; })
+  .catch(() => { cachedAgyVersion = {mtime, value: null}; })
+  .finally(() => { versionRefreshing = false; });
+};
 const agyVersion = () => {
  try {
   if (!existsSync(BIN)) { cachedAgyVersion = null; return null; }
   const mtime = statSync(BIN).mtimeMs;
-  if (cachedAgyVersion && cachedAgyVersion.mtime === mtime) return cachedAgyVersion.value;
-  const value = execFileSync(BIN, ['--version'], {timeout: 5000, encoding: 'utf8'}).trim();
-  cachedAgyVersion = {mtime, value};
-  return value;
+  if (!cachedAgyVersion || cachedAgyVersion.mtime !== mtime) refreshAgyVersion(mtime);
+  return cachedAgyVersion?.value ?? null;
  } catch { return null; }
 };
+agyVersion();
 const agyStatus = () => {
  const login = agyLoginState();
  const agyInstalled = existsSync(BIN);
@@ -77,7 +85,7 @@ const harness = defineHarness({
  models: {
   perRole: true,
   defaults: {work: 'gemini-helium-medium', qa: 'gemini-helium-low', light: 'gemini-helium-low', quiet: 'gemini-helium-low', cli: 'gemini-helium-medium'},
-  suggestions: ['gemini-helium-medium', 'gemini-helium-low', 'gemini-helium-high', 'gemini-4-neon-medium', 'gemini-4-carbon-medium', 'gemini-4-hydrogen-medium'],
+  suggestions: ['gemini-helium-medium', 'gemini-helium-low', 'gemini-helium-high', 'gemini-4-neon-medium', 'gemini-4-carbon-medium', 'gemini-4-hydrogen-medium', 'claude-opus-5-5', 'claude-sonnet-5-5', 'gemini-pro-orchestrator'],
  },
  launch: {where: 'host', driver: DRIVER},
  driverMarker: 'antigravity/driver.mjs',
@@ -113,8 +121,10 @@ const harness = defineHarness({
    if (s.login?.phase === 'waiting_for_login' || s.login?.phase === 'starting') return s.login;
    if (!s.agyInstalled) return reply.code(409).send({error: 'Antigravity (agy) 尚未安装'});
    mkdirSync(LOGIN_HOME, {recursive: true, mode: 0o700});
+   const proxyEnvs = ['HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'all_proxy', 'no_proxy', 'AGY_HTTPS_PROXY']
+    .filter(k => process.env[k]).map(k => `--setenv=${k}=${process.env[k]}`);
    await exec('systemd-run', ['--unit=herald-agy-login', '--collect', '--property=UMask=0077', '--setenv=PATH=/usr/local/bin:/usr/bin:/bin',
-    `--setenv=HERALD_PROFILE=${profileEnv().HERALD_PROFILE}`, '/usr/local/bin/node', join(import.meta.dirname, 'login.mjs')]);
+    ...proxyEnvs, `--setenv=HERALD_PROFILE=${profileEnv().HERALD_PROFILE}`, '/usr/local/bin/node', join(import.meta.dirname, 'login.mjs')]);
    return {phase: 'starting'};
   });
   app.post('/api/execution/antigravity/login-code', async (req, reply) => {

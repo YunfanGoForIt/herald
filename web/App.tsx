@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Component, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ErrorInfo, type ReactNode } from 'react';
 import { AlertCircle, CheckCircle2, Menu, X } from 'lucide-react';
 import { api, setUnauthorizedHandler } from './api';
 import { AppContext, useApp, type AppContextValue } from './context';
@@ -131,9 +131,11 @@ function Console({ onLogout }: { onLogout: () => void }) {
           </header>
           {error && <div className="note note-bad page-note"><AlertCircle size={16} />{error}</div>}
           <div className="content">
-            <Suspense fallback={<Loading />}>
-              <Page page={route.page} id={route.id} />
-            </Suspense>
+            <PageErrorBoundary key={`${route.page}:${route.id || ''}`} page={route.page}>
+              <Suspense fallback={<Loading />}>
+                <Page page={route.page} id={route.id} />
+              </Suspense>
+            </PageErrorBoundary>
           </div>
         </main>
       </div>
@@ -152,6 +154,43 @@ function Console({ onLogout }: { onLogout: () => void }) {
       </div>
     </AppContext.Provider>
   );
+}
+
+class PageErrorBoundary extends Component<{ page: string; children: ReactNode }, { error: Error | null }> {
+  state: { error: Error | null } = { error: null };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    fetch('/api/client-log', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        page: this.props.page,
+        message: String(error?.message || error),
+        stack: String(info?.componentStack || error?.stack || ''),
+      }),
+    }).catch(() => {});
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="card" role="alert">
+          <div className="card-body">
+            <h3>页面渲染出错</h3>
+            <p className="muted small">{String(this.state.error.message || this.state.error)}</p>
+            <div className="button-row">
+              <Button variant="secondary" onClick={() => this.setState({ error: null })}>重试</Button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
 }
 
 function Page({ page, id }: { page: string; id?: string }) {

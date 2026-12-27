@@ -294,7 +294,7 @@ const FIRST_REMINDER_MINS=0.5,GROUP_FIRST_REMINDER_MINS=0.5,SECOND_REMINDER_MINS
 // A run after an earlier finished round (a scheduled wake, a timed retry): nobody waits on it, so no
 // receipt and no reminder; it prepares quietly and delivers at the agreed time (send_message at).
 const WOKE_SQL="SELECT 1 FROM checkpoints WHERE task_id=? AND kind='result' LIMIT 1";
-export const woke=(t:any)=>!!t?.id&&!!db.prepare(WOKE_SQL).get(t.id);
+export const woke=(t:any)=>!!t?.id&&String(t.prompt||'').includes('\n\n【唤醒】')&&!!db.prepare(WOKE_SQL).get(t.id);
 export function receiptReminder(task:any):string|null{
  if(!task||task.mode==='distill'||task.mode==='qa'||task.status!=='running')return null;
  let o:any={};
