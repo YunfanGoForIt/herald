@@ -8,6 +8,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-28
+
+### Added
+
+- **DM-only guard on sensitive `owner_config` writes**: added `ownerPrivateSeat()` requiring an owner direct message for `secret`, `grant`, `friend` approve/revoke/role/issue/link, global executor order/routes, extension lifecycle, `ownerAliases`, and `ownerDirectGithub`, keeping `memberWork` default off.
+- **Dashboard type checking and error boundary**: wired `tsconfig.web.json` (`npm run typecheck`) into `npm run build` and wrapped the React root in `PageErrorBoundary` (`web/App.tsx`).
+- **Usage attribution & standard cache hit rate**: added shared provider/cost attribution (`core/usage-model.ts`), standard Prompt Cache Hit Rate (`cacheRead / (input + cacheWrite + cacheRead)`), and asynchronous Harness & `lark-cli` version queries in system state.
+- **`self_code` deploy resilience**: backs up and restores `dist/` alongside source files, verifies both `systemctl is-active` and local HTTP health (`/api/auth/status`, 5 retries) before finalizing, and posts completion/rollback notices back to `sourceOrigin` after restart.
+
+### Changed
+
+- **Prompt-cache-friendly static-first layout**: moved dynamic space/chat lines to the end of `prompts/system.mjs`, ordered `notes()` before `memory` in `claude-code`, and kept `toolManifest` identical across `owner`/`member` via `manifestVisible` while enforcing runtime permissions in `extensionCall`.
+- **Antigravity host driver hardening**: switched to deterministic collision-free `runHome` (`control/agy-homes/<space>-<prefix>-<hash12>`), verified `conversations` symlink, credential cleanup in `finally`, nightly `sweepAgyHomes(14)` pruning, `AGY_CLI_AUTO_COMPACT_OVERRIDE=512K`, `orchestrator` effort skip, atomic token writeback, proxy env forwarding, and accurate delta usage + single-step peak `contextTokens`.
+
+### Fixed
+
+- **Feishu/Lark OAuth & cards**: added recursive `deepString`/`deepArray` parsing (fixing `userScopes` arrays), strict `extractLarkUserIdentity` (never falling back to bot `openId`), background OAuth `startAutoPoll()`, and explicit `cardOf()` warnings when unsafe buttons are stripped.
+- **Conversation routing & connector freshness**: switched `connectors.ts` to live `credential(space, kind)` lookups, tightened `woke()` detection (`\n\n【唤醒】` + result checkpoint), split `explicitAddressed` vs `implicitThread` (allowing `[静默]` in unmentioned threads), and added `shouldBypassTrivialAck()` (bypassing card taps, bot-quote replies, DM/explicit `@` greetings, recent bot-question acks, and repeat messages after `handled='reacted'`).
+
 ## [0.1.6] - 2026-12-26
 
 ### Added
@@ -134,7 +153,9 @@ First public release.
 
 - The dashboard and server messages are in Chinese; strings are not yet extracted for translation.
 
-[Unreleased]: https://github.com/jgwy/herald/compare/v0.1.5...HEAD
+[Unreleased]: https://github.com/jgwy/herald/compare/v0.1.7...HEAD
+[0.1.7]: https://github.com/jgwy/herald/compare/v0.1.6...v0.1.7
+[0.1.6]: https://github.com/jgwy/herald/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/jgwy/herald/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/jgwy/herald/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/jgwy/herald/compare/v0.1.1...v0.1.3

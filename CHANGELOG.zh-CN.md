@@ -8,6 +8,25 @@
 
 ## [未发布]
 
+## [0.1.7] - 2026-12-28
+
+### 新增
+
+- **敏感 `owner_config` 写入仅限私聊**：新增 `ownerPrivateSeat()`，对 `secret`、`grant`、`friend` 审批/吊销/角色/签发/绑定、全局执行器顺序与路由、扩展生命周期、`ownerAliases` 与 `ownerDirectGithub` 仅放行主人私聊写入，`memberWork` 仍默认关闭。
+- **看板类型检查与错误边界**：`tsconfig.web.json`（`npm run typecheck`）接入 `npm run build`，并在 `web/App.tsx` 根节点加入 `PageErrorBoundary`。
+- **用量归因与标准缓存命中率**：新增 `core/usage-model.ts` 统一供应商与成本归因，改用标准 Prompt Cache Hit Rate（`cacheRead / (input + cacheWrite + cacheRead)`），并将系统状态中的 Harness 与 `lark-cli` 版本查询改为异步。
+- **`self_code` 部署韧性升级**：同步备份与恢复 `dist/`，重启后同时校验 `systemctl is-active` 与本机 HTTP 健康检查（`/api/auth/status`，最多 5 次重试），并把完成或自动回滚通知发回 `sourceOrigin`。
+
+### 变更
+
+- **静态优先提示词与缓存稳定性**：将 `prompts/system.mjs` 中的动态空间与会话行移到末尾，`claude-code` 中 `notes()` 置于 `memory` 之前，通过 `manifestVisible` 保持 `owner`/`member` 的 `toolManifest` 一致（权限仍由 `extensionCall` 运行时严格校验）。
+- **Antigravity 宿主机驱动加固**：改用确定性防碰撞 `runHome`（`control/agy-homes/<space>-<prefix>-<hash12>`），校验 `conversations` 软链并在 `finally` 清理凭据文件，夜间 `sweepAgyHomes(14)` 清理过期目录，加入 `AGY_CLI_AUTO_COMPACT_OVERRIDE=512K`、`orchestrator` 跳过 effort、token 原子回写、代理环境变量透传，以及精确增量用量与单步峰值 `contextTokens`。
+
+### 修复
+
+- **飞书/Lark OAuth 与卡片**：新增递归 `deepString`/`deepArray` 解析（修复 `userScopes` 数组）、严格 `extractLarkUserIdentity`（不再回退读取机器人 `openId`）、后台 OAuth `startAutoPoll()`，以及 `cardOf()` 剔除不安全按钮时的显式警告。
+- **会话路由与连接器凭据新鲜度**：`connectors.ts` 改为实时读取 `credential(space, kind)`；收紧 `woke()` 判定（要求 `\n\n【唤醒】` 与结果检查点）；拆分 `explicitAddressed` 与 `implicitThread`（未显式点名的话题允许 `[静默]`）；新增 `shouldBypassTrivialAck()`（旁路卡片点击、引用机器人回复、私聊/显式 `@` 问候、近期机器人追问确认以及 `handled='reacted'` 后的重复消息）。
+
 ## [0.1.6] - 2026-12-26
 
 ### 新增
@@ -134,7 +153,9 @@
 
 - 看板和服务端消息目前是中文，界面文字还没有抽出来做翻译。
 
-[未发布]: https://github.com/jgwy/herald/compare/v0.1.5...HEAD
+[未发布]: https://github.com/jgwy/herald/compare/v0.1.7...HEAD
+[0.1.7]: https://github.com/jgwy/herald/compare/v0.1.6...v0.1.7
+[0.1.6]: https://github.com/jgwy/herald/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/jgwy/herald/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/jgwy/herald/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/jgwy/herald/compare/v0.1.1...v0.1.3
