@@ -64,7 +64,12 @@ const rules = `${systemFor(task)}\n\n${notes(task,{AGENT})}\n`;
 const {system: instructions, update} = sessionSystem(rules, `${home}/system.json`, !resume);
 writeFileSync(`${home}/instructions.md`, instructions);
 try { (await import('node:fs')).rmSync(`${home}/AGENTS.md`, {force: true}); } catch {}
-writeFileSync(`${home}/config.toml`, `${task.model ? `model = ${JSON.stringify(task.model)}\n` : ''}model_provider = "herald"
+// A persistent CODEX_HOME retains the conversation, but its generated configuration
+// includes this task's bearer and external MCP values. Keep those bytes on tmpfs.
+const configPath = '/tmp/codex-config.toml';
+const configLink = `${home}/config.toml`;
+rmSync(configLink, {force: true});
+const config = `${task.model ? `model = ${JSON.stringify(task.model)}\n` : ''}model_provider = "herald"
 approval_policy = "never"
 sandbox_mode = "danger-full-access"
 model_instructions_file = "/session/codex/instructions.md"
@@ -91,7 +96,7 @@ tool_timeout_sec = 3600
 [mcp_servers.herald.env]
 HERALD_MCP_CONFIG = ${JSON.stringify(JSON.stringify({broker: task.broker, token: task.token}))}
 HERALD_PROFILE = ${JSON.stringify(process.env.HERALD_PROFILE || '')}
-`);
+`;
 // The deployment's own MCP servers (config/mcp.json, filtered for this task by the control service).
 const q = JSON.stringify;
 /** A TOML table of string pairs (headers, env), or nothing when empty. */
@@ -103,7 +108,9 @@ const mcpToml = m => m.url
  ? `[mcp_servers.${m.name}]\nurl = ${q(m.url)}\n${pairsTable(`mcp_servers.${m.name}.http_headers`, m.headers)}`
  : `[mcp_servers.${m.name}]\ncommand = ${q(m.command)}\nargs = ${q(m.args || [])}\nstartup_timeout_sec = 60\ntool_timeout_sec = 600\n`
   + pairsTable(`mcp_servers.${m.name}.env`, m.env);
-for (const m of task.mcpServers || []) (await import('node:fs')).appendFileSync(`${home}/config.toml`, mcpToml(m));
+const servers = (task.mcpServers || []).filter(m => m.transport !== 'sse');
+writeFileSync(configPath, config + servers.map(mcpToml).join(''), {mode: 0o600, flag: 'wx'});
+symlinkSync(configPath, configLink);
 
 const common = ['--json', '--skip-git-repo-check', '-C', '/workspace', '-o', '/tmp/codex-last.txt', '--dangerously-bypass-approvals-and-sandbox'];
 // Images already downloaded from the message go in as real image inputs.
@@ -159,7 +166,10 @@ child.stdout.on('data', d => {
 });
 child.stderr.on('data', d => { stderr = (stderr + d).slice(-6000); });
 try {
- const code = await new Promise(resolve => child.on('close', resolve));
+ const code = await new Promise((resolve, reject) => {
+  child.once('error', reject);
+  child.once('close', resolve);
+ });
  const text = existsSync('/tmp/codex-last.txt') ? readFileSync('/tmp/codex-last.txt', 'utf8').trim() : '';
  if (stopping) { process.exitCode = 1; } // stopped (cancel, the liveness patrol): the task's status is already set, not failed
  else if (code !== 0 || !text) {
@@ -174,5 +184,7 @@ try {
  await call('/failure', {error: String(e.message).slice(0, 1500)}).catch(() => {});
  process.exitCode = 1;
 } finally {
+ rmSync(configLink, {force:true});
+ rmSync(configPath, {force:true});
  rmSync(`${home}/.tmp`, {recursive: true, force: true});
 }

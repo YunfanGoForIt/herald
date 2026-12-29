@@ -1,10 +1,14 @@
+import {builtinRole} from '../tasks/role.ts';
+import {ownerApproved, taskOrigin} from '../access/authority.ts';
+import {ownerAnswer} from './owner-answer.ts';
 // What a task is told: where the message came from, the conversation around it, sibling tasks in the same chat,
 // hand-overs between executors, and the model/effort choice per turn.
 // Entry points: buildPrompt (a task's full turn prompt), placeReply (where a reply goes), chatSiblings / noticeSiblings /
 // takeNotices / orphanNotices (messages between tasks of one chat), handoff (executor hand-over), taskRole / modelChoice /
-// noteSessionRun / listenActive / quietListen (model and effort per turn), receiptReminder, linksIn, goal, isRedelivery.
-import {harnessModel,roleEffort,type Role} from '../harness.ts';
-import {chatContext} from './collab.ts';
+// noteSessionRun (model and effort per turn), receiptReminder, linksIn, goal, isRedelivery.
+import {harnessModel,roleEffort,ROLES,type Role} from '../harness.ts';
+import {extensionRouteTask} from '../extensions.ts';
+import {canContinueChat, chatContext, currentChatBranch, sessionKeyFor} from './collab.ts';
 import {db, getSetting, now, setSetting} from '../store.ts';
 import {randomUUID} from 'node:crypto';
 import {attachmentNote} from './attachments.ts';
@@ -47,57 +51,134 @@ export function placeWoken(origin:any,text:string,thread?:boolean){
 // Other unfinished tasks from the same chat: running branches, and work that is asleep until a scheduled wake.
 db.exec('CREATE TABLE IF NOT EXISTS task_notices(id INTEGER PRIMARY KEY AUTOINCREMENT,task_id TEXT NOT NULL,from_task TEXT,text TEXT NOT NULL,created TEXT NOT NULL,delivered TEXT)');
 try{db.exec('ALTER TABLE task_notices ADD COLUMN payload TEXT');}catch{/* Already added. */}
-// Dispatch and sibling lookups filter tasks by status; session continuity looks them up by session key.
-db.exec('CREATE INDEX IF NOT EXISTS tasks_status ON tasks(status,space_id); CREATE INDEX IF NOT EXISTS tasks_session ON tasks(session_key,updated); CREATE INDEX IF NOT EXISTS task_notices_task ON task_notices(task_id,delivered)');
-const SIBLINGS_SQL="SELECT id,prompt,status,next_wake,created FROM tasks WHERE id!=? AND space_id=? AND mode!='distill' AND json_extract(origin,'$.chatId')=? AND status IN ('running','scheduled') AND coalesce(json_extract(origin,'$.handedTo'),'')='' AND (?='' OR coalesce(json_extract(origin,'$.messageId'),'')!=?) ORDER BY created";
+// Session continuity looks tasks up by session key; notices look up by task id. (tasks_status lives in core/db/schema.ts.)
+db.exec('CREATE INDEX IF NOT EXISTS tasks_session ON tasks(session_key,updated); CREATE INDEX IF NOT EXISTS task_notices_task ON task_notices(task_id,delivered)');
+const SIBLINGS_SQL=`SELECT id,prompt,status,next_wake,created,space_id,session_key,origin,mode,approved
+ FROM tasks WHERE id!=? AND space_id=? AND mode!='distill' AND json_extract(origin,'$.chatId')=?
+ AND status IN ('running','scheduled') AND coalesce(json_extract(origin,'$.handedTo'),'')=''
+ AND (?='' OR coalesce(json_extract(origin,'$.messageId'),'')!=?) ORDER BY created`;
 export function chatSiblings(t:any,origin:any){
- if(!origin.chatId||t.mode==='distill')return [];
+ if(!origin.chatId||origin.implicit||t.mode==='distill'||origin.ownerApproved)return [];
  const msgId=String(origin.messageId||'');
- return db.prepare(SIBLINGS_SQL).all(t.id,t.space_id,origin.chatId,msgId,msgId) as any[];
+ const source={...t,origin};
+ return db.prepare(SIBLINGS_SQL).all(t.id,t.space_id,origin.chatId,msgId,msgId)
+  .filter(row=>canContinueChat(source,row)&&(!row.session_key||currentChatBranch(row)));
 }
 
-const WARM_SQL="SELECT id,session_key,title,updated FROM tasks t WHERE id!=? AND space_id=? AND json_extract(origin,'$.chatId')=? AND session_key IS NOT NULL "
+const WARM_SQL="SELECT id,session_key,title,updated,space_id,origin,mode,approved FROM tasks t WHERE id!=? AND space_id=? AND json_extract(origin,'$.chatId')=? AND session_key IS NOT NULL "
+ +"AND json_extract(origin,'$.senderId')=? AND NOT coalesce(json_extract(origin,'$.implicit'),0) AND session_key NOT GLOB 'listen-*' "
  +"AND session_key!=? AND status='complete' AND mode!='distill' AND updated>? AND coalesce(json_extract(origin,'$.test'),0)=0 "
  +"AND NOT EXISTS(SELECT 1 FROM tasks s WHERE s.session_key=t.session_key AND coalesce(s.taint,'[]') NOT IN ('','[]')) "
  +"AND updated=(SELECT max(updated) FROM tasks u WHERE u.session_key=t.session_key) ORDER BY updated DESC LIMIT 5";
 const WARM_MS=60*60e3;
 export function warmSessions(t:any,origin:any){
- if(!origin.chatId||t.mode==='distill'||origin.implicit||origin.transferred)return [];
- return db.prepare(WARM_SQL).all(t.id,t.space_id,origin.chatId,t.session_key||'',new Date(Date.now()-WARM_MS).toISOString()) as any[];
+ if(!origin.chatId||!origin.senderId||t.mode==='distill'||origin.implicit||origin.transferred||origin.ownerApproved)return [];
+ const source={...t,origin};
+ return db.prepare(WARM_SQL).all(t.id,t.space_id,origin.chatId,origin.senderId,t.session_key||'',new Date(Date.now()-WARM_MS).toISOString())
+  .filter(row=>canContinueChat(source,row)&&currentChatBranch(row));
 }
 export const goal=(p:string)=>String(p).split('\n\n【唤醒】')[0].replace(/\s+/g,' ').slice(0,220);
-// Messages for a running task are handed over with its next tool result (shell, send, inbox …).
+function noticeInput(row: any) {
+ if (!row.payload) return null;
+ try { return JSON.parse(row.payload); } catch { return null; }
+}
+
+// Broadcasts contain a public excerpt or an owner rule. Never re-run the originating task
+// in the recipient's session, even if the recipient exits before reading the notice.
+const broadcastNotice = (row:any) => row.from_task && /^(?:【新规则】|【来自其他会话的同步】)/.test(row.text);
+const noticeTask = (id:string) => db.prepare('SELECT space_id,session_key,origin,mode,approved FROM tasks WHERE id=?').get(id);
+const payloadTask = (input:any) => ({space_id:input.space, origin:input.origin, mode:input.mode, approved:input.approved});
+
+// Recheck queued notices too: a running task may have been started by the previous service.
 export function takeNotices(taskId:string){
- const rows=db.prepare('SELECT id,text FROM task_notices WHERE task_id=? AND delivered IS NULL ORDER BY id').all(taskId) as any[];
+ const pending=db.prepare('SELECT id,text,payload,from_task FROM task_notices WHERE task_id=? AND delivered IS NULL ORDER BY id').all(taskId);
+ if(!pending.length)return null;
+ const target=noticeTask(taskId);
+ const rows=pending.filter(row=>{
+  if (broadcastNotice(row)) {
+   if (String(row.text).startsWith('【新规则】')) return true;
+   const dest = taskOrigin(target);
+   const outboxId = noticeInput(row)?.outboxId;
+   if (!outboxId || !dest.platform || !dest.appId || !dest.chatId || dest.isPrivate) return false;
+   const sent = db.prepare(`SELECT body FROM outbox WHERE id=? AND task_id=? AND status='sent' AND kind='message'
+    AND json_extract(origin,'$.platform')=? AND json_extract(origin,'$.appId')=?
+    AND json_extract(origin,'$.chatId')=? AND NOT coalesce(json_extract(origin,'$.isPrivate'),0)`)
+    .get(outboxId,row.from_task,dest.platform,dest.appId,dest.chatId);
+   if (!sent) return false;
+   row.text=`【来自其他会话的同步】已向本群发出一条消息：\n${String(sent.body).slice(0,1500)}\n若本群任务正在等待这份内容，按已发出处理，不再重复索要。`;
+   return true;
+  }
+  if (row.from_task) return canContinueChat(target,noticeTask(String(row.from_task)));
+  const input=noticeInput(row);
+  if (!input) return false;
+  // Older Web clients stored an abbreviated notice beside the full input. Leave it for
+  // redelivery if it needs approval, file staging, or would lose part of the prompt.
+  if (!input.origin?.webThread) return canContinueChat(payloadTask(input),target);
+  return input.approved && !input.origin.webImages?.length && String(row.text).endsWith(input.prompt);
+ });
  if(!rows.length)return null;
  for(const r of rows)db.prepare('UPDATE task_notices SET delivered=? WHERE id=?').run(now(),r.id);
  return rows.map(r=>r.text).join('\n\n');
 }
 // A task that ends before a hand-over reached it: the message is picked up again in that task's own conversation.
 const INSERT_REDELIVERY='INSERT INTO tasks(id,space_id,title,prompt,status,mode,origin,created,updated,approved,session_key,executor) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)';
-export function orphanNotices(task:any){
- for(const r of db.prepare('SELECT * FROM task_notices WHERE task_id=? AND delivered IS NULL').all(task.id) as any[]){
-  db.prepare("UPDATE task_notices SET delivered='orphaned' WHERE id=?").run(r.id);
-  if(!r.from_task&&r.payload){
-   let p:any=null;
-   try{p=JSON.parse(r.payload);}catch{}
-   if(p?.prompt&&p?.space){
-    const n=now();
-    db.prepare(INSERT_REDELIVERY)
-     .run(randomUUID(),p.space,String(p.title||'接续消息').slice(0,120),String(p.prompt),'queued',p.mode||'work',JSON.stringify(p.origin||{}),
-      n,n,p.approved||n,task.session_key,'');
-   }
-   continue;
+// On redelivery the new Web task owns the bubble. Do not show the same message on both turns.
+function moveNoticeBubble(taskId: string, created: string, incoming: any) {
+ const row = db.prepare('SELECT origin FROM tasks WHERE id=?').get(taskId);
+ const origin = JSON.parse(String(row?.origin || '{}'));
+ const parts: any[] = origin.webUserMessages || [];
+ const index = parts.findIndex(part => part.kind === 'notice' && part.created === created && part.text === incoming.webUserText);
+ if (index < 0) return;
+ parts.splice(index, 1);
+ origin.webUserText = parts.map(part => part.text).filter(Boolean).join('\n\n');
+ if (incoming.webImages?.length) {
+  const urls = new Set(parts.flatMap(part => part.images.map((img: any) => img.url)));
+  origin.webImages = (origin.webImages || []).filter((img: any) => urls.has(img.url));
+  origin.hasImages = origin.webImages.length > 0;
+ }
+ db.prepare('UPDATE tasks SET origin=? WHERE id=?').run(JSON.stringify(origin), taskId);
+}
+
+function redeliverNotice(task: any, row: any) {
+ if (broadcastNotice(row)) return;
+ const n = now();
+ if (!row.from_task && row.payload) {
+  const p = noticeInput(row);
+  if (!p?.prompt || !p.space) return;
+  const approved = p.approved || null;
+  const id = randomUUID();
+  const session = p.origin?.webThread || canContinueChat(payloadTask(p),task)
+   ? task.session_key : sessionKeyFor(p.space,p.origin,id);
+  db.prepare(INSERT_REDELIVERY).run(
+   id, p.space, String(p.title || '接续消息').slice(0, 120), String(p.prompt),
+   approved ? 'queued' : 'awaiting_approval', p.mode || 'work', JSON.stringify(p.origin || {}),
+   n, n, approved, session, '',
+  );
+  if (p.origin?.webThread) moveNoticeBubble(task.id, row.created, p.origin);
+  return;
+ }
+ if (!row.from_task) return;
+ const src: any = db.prepare('SELECT * FROM tasks WHERE id=?').get(row.from_task);
+ if (!src || isRedelivery(src) || !canContinueChat(src,task)) return;
+ db.prepare(INSERT_REDELIVERY).run(
+  randomUUID(), src.space_id, ('接续：' + src.title).slice(0, 120), redeliveryPrompt(src),
+  'queued', src.mode, src.origin, n, n, src.approved, task.session_key, '',
+ );
+}
+
+export function orphanNotices(task: any) {
+ const pending = db.prepare('SELECT * FROM task_notices WHERE task_id=? AND delivered IS NULL ORDER BY id').all(task.id);
+ if (!pending.length) return;
+ db.exec('SAVEPOINT redeliver_notices');
+ try {
+  const claim = db.prepare("UPDATE task_notices SET delivered='orphaned' WHERE id=? AND delivered IS NULL");
+  for (const row of pending) {
+   if (claim.run(row.id).changes) redeliverNotice(task, row);
   }
-  const src:any=db.prepare('SELECT * FROM tasks WHERE id=?').get(r.from_task);
-  if(!src||isRedelivery(src))continue;
-  let so:any={};
-  try{so=JSON.parse(src.origin);}catch{}
-  if(so.implicit)continue;
-  const n=now();
-  db.prepare(INSERT_REDELIVERY)
-   .run(randomUUID(),src.space_id,('接续：'+src.title).slice(0,120),redeliveryPrompt(src),'queued',src.mode,src.origin,
-    n,n,src.approved,task.session_key,'');
+  db.exec('RELEASE redeliver_notices');
+ } catch (error) {
+  db.exec('ROLLBACK TO redeliver_notices; RELEASE redeliver_notices');
+  throw error;
  }
 }
 // The 补交 prompt: the source task's message, with what that other branch answered.
@@ -128,6 +209,10 @@ export function buildPrompt(t:any,extra=''){
  if(t.mode==='distill')return t.prompt;
  extra=[extra,ownerWriteNote(t)].filter(Boolean).join('\n\n');
  const origin=JSON.parse(t.origin);
+ const reply=ownerAnswer(t);
+ if(reply) {
+  extra += `\n\n【本人私信答复，仅用于继续这次任务】\n问题：${reply.body}\n答复：${reply.answer}\n对外只说处理结果，私信内容不得转述、引用或写入共享资料。权限沿用原任务。`;
+ }
  // A CLI member who is also on chat (cli_links): where to find them, so an answer or a heads-up can go there too.
  const chats=origin.cli?linkedChatIdentities(origin.cliUser):[];
  if(chats.length)extra=[extra,`【同一人在聊天里】这位命令行成员也在：${chats.map((c:any)=>`${c.platform}（应用 ${c.app_id}）open_id ${c.sender_id}`).join('；')}。需要时可以在那里找到他/她。`].filter(Boolean).join('\n\n');
@@ -139,8 +224,8 @@ export function buildPrompt(t:any,extra=''){
  const base=String(t.session_key||'').split('~')[0];
  const prev:any=t.session_key?db.prepare(PREV_TURN_SQL).get(t.session_key,base,t.id,t.created):null;
  const ctx=chatContext(origin.appId,origin.chatId,t.created,origin.threadId,prev?.created||null);
- const quick=quietListen(t,origin,t.session_key||'')?messageNotes.quick():'';
- const listen=messageNotes.listen(origin);
+ const quick=origin.implicit&&!origin.escalated?messageNotes.quick():'';
+ const listen=origin.escalated?'':messageNotes.listen(origin);
  const who=origin.isOwner
   ?`${OWNER}本人`
   :origin.senderType==='app'
@@ -148,9 +233,10 @@ export function buildPrompt(t:any,extra=''){
    :`成员「${origin.senderName||origin.senderId}」`;
  const ch=channelOf(origin.platform),app=ch?.appName||String(origin.platform||'');
  const place=origin.isPrivate?`${app}私聊`:`${app}群「${ctx.chatName||origin.chatId}」(${origin.chatId})`;
- const sib=t.attempts>0?[]:chatSiblings(t,origin);
+ const isOwnerApprovedWork=ownerApproved(t);
+ const sib=t.attempts>0||isOwnerApprovedWork?[]:chatSiblings(t,origin);
  const parallel=sib.length?messageNotes.siblings(sib,goal,localTime,TZ_LABEL):'';
- const warm=t.attempts>0||sib.length?[]:warmSessions(t,origin);
+ const warm=t.attempts>0||isOwnerApprovedWork||sib.length?[]:warmSessions(t,origin);
  const others=warm.length?messageNotes.warm(warm,localTime):'';
 
  // What this QQ group actually delivers, from the data rather than from what earlier turns said (which may be stale).
@@ -170,7 +256,7 @@ export function buildPrompt(t:any,extra=''){
   quick,
   parallel,
   others,
-  messageNotes.permission(t.mode,origin),
+  messageNotes.permission(t.mode,{...origin,ownerApproved:ownerApproved(t)}),
   origin.implicit?'':woke(t)?messageNotes.wake():messageNotes.receipt(origin),
   ctx.thread?messageNotes.thread(ctx.thread):'',
   messageNotes.recent(origin,prev,ctx.recent),
@@ -189,7 +275,7 @@ function hookPrompt(t:any,origin:any,extra:string){
  const who=`其他 agent「${origin.senderName||origin.senderId}」（代表其主人，不是本人）`;
  return [
   messageNotes.source(place,who,origin),
-  messageNotes.permission(t.mode,origin),
+  messageNotes.permission(t.mode,{...origin,ownerApproved:ownerApproved(t)}),
   t.attempts>0?messageNotes.attempt():'',
   GROUND,
   extra,
@@ -238,45 +324,27 @@ function handoffLine(x:any,latest:boolean){
  const asked=String(x.prompt).slice(-(latest?REQUEST_TAIL_LATEST:REQUEST_TAIL)).replace(/\n+/g,' ');
  return `- [${when}] 请求：${String(x.title).slice(0,80)}\n  请求原文（末尾）：${asked}\n  ${AGENT} 的答复：${spokenResult(x).replace(/\n+/g,' ').slice(0,ANSWER_MAX)}`;
 }
-// Model and effort per task: the task's role (work, qa, light = knowledge passes and overheard rounds, cli = a friend's
-// CLI request, quiet = an overheard round in a chat where Herald isn't active) picks the harness's model for that role
-// and the role's effort (server/harness.ts; the owner's settings, editable on the dashboard). A task that resumes a
-// conversation whose prompt cache is still warm (last turn < 1 hour ago, same harness) keeps that turn's model:
-// switching models would re-read the whole context without the cache. Effort does not affect the cache, so it always
-// follows the task's role.
+// Model and effort per task: the task's role (work = direct conversations & escalated tasks, listen = overheard rounds
+// in isolated lightweight sessions, light = background knowledge passes & tidy, cli = a request from a CLI member) picks the
+// harness's model for that role and the role's effort. A task resuming a warm conversation (< 1 hour, same harness)
+// keeps that turn's model when compatible, so the prompt cache isn't thrown away.
 const CACHE_MS=60*60e3;
-// Is Herald active in the chat this overheard message came from? Within the last 24 hours: a request
-// to Herald (a task that wasn't an overheard round), an answer from Herald, or someone @-ing / replying to Herald there; or a
-// conversation whose prompt cache is still warm on a regular model. Not active → the overheard round runs on the cheap
-// 'quiet' model; active chats keep their model and cache.
-const ACTIVE_MS=24*3600e3;
-const RECENT_REQUEST_SQL="SELECT 1 FROM tasks WHERE id!=? AND json_extract(origin,'$.chatId')=? AND json_extract(origin,'$.implicit') IS NULL AND mode!='distill' AND (created>? OR status IN ('queued','running','scheduled','awaiting_approval')) LIMIT 1";
-export function listenActive(t:any,origin:any,sessionKey:string){
- if(!origin?.chatId)return true;
- const since=new Date(Date.now()-ACTIVE_MS).toISOString();
- if(db.prepare(RECENT_REQUEST_SQL).get(t.id||'',origin.chatId,since))return true;
- if(db.prepare("SELECT 1 FROM outbox WHERE status='sent' AND json_extract(origin,'$.chatId')=? AND created>? LIMIT 1").get(origin.chatId,since))return true;
- if(db.prepare("SELECT 1 FROM chat_messages WHERE chat_id=? AND addressed=1 AND created>? LIMIT 1").get(origin.chatId,since))return true;
- const runs=getSetting('sessionRuns',{})||{},prev=runs[sessionKey]||runs[String(sessionKey).split('~')[0]];
- return !!(prev&&Date.now()-Date.parse(prev.at)<CACHE_MS&&regular(prev));
+/** A remembered turn that ran on a regular model (not listen/quiet); older records name only the model. */
+const regular=(prev:any)=>!!prev.model&&(prev.role?prev.role!=='listen'&&prev.role!=='quiet':true);
+export function taskRole(t:any,origin:any,_sessionKey:string):Role{
+ const role=builtinRole(t,origin);
+ if(role!=='work'||origin.escalated)return role;
+ const route=extensionRouteTask(t,origin);
+ if(route&&ROLES.includes(route.role))return route.role;
+ return 'work';
 }
-export const quietListen=(t:any,origin:any,sessionKey:string)=>!!origin?.implicit&&!origin.escalated&&!listenActive(t,origin,sessionKey);
-/** A remembered turn that ran on a regular model (not the cheap quiet one); older records name only the model. */
-const regular=(prev:any)=>!!prev.model&&(prev.role?prev.role!=='quiet':prev.model!==harnessModel(prev.harness||'claude-code','quiet'));
-export function taskRole(t:any,origin:any,sessionKey:string):Role{
- if(quietListen(t,origin,sessionKey))return 'quiet';
- if(t.mode==='distill'||origin.implicit)return 'light';
- if(origin.cli&&!origin.test&&origin.cliUser!=='owner')return 'cli';
- return t.mode==='qa'?'qa':'work';
-}
-export function modelChoice(executor:string,t:any,origin:any,sessionKey:string,forkFrom:string|null){
- const role=taskRole(t,origin,sessionKey),base={model:harnessModel(executor,role,t.space_id),effort:roleEffort(role),role};
- if(role==='quiet')return base;
+export function modelChoice(executor:string,t:any,origin:any,sessionKey:string,forkFrom:string|null,role=taskRole(t,origin,sessionKey)){
+ const base={model:harnessModel(executor,role,t.space_id),effort:roleEffort(role),role};
+ if(role==='listen')return base;
  const runs=getSetting('sessionRuns',{})||{},prev=runs[sessionKey]||(forkFrom?runs[forkFrom]:null)||runs[String(sessionKey).split('~')[0]];
- // A turn the cheap model took never pins the conversation to it, and a hand-over always gets the regular model.
- // Only the model is kept (a different model has its own cache); effort follows this task's role, since changing the
- // effort on a resumed session still reads from the cache.
- const keepModel=!origin?.escalated&&prev&&Date.now()-Date.parse(prev.at)<CACHE_MS&&(prev.harness||'claude-code')===executor&&regular(prev);
+ // Only warm-cache turns on the same role (or non-lite distill resuming a work session) keep the previous model.
+ const keepModel=!origin?.escalated&&prev&&Date.now()-Date.parse(prev.at)<CACHE_MS&&(prev.harness||'claude-code')===executor&&regular(prev)
+  &&(prev.role===role||(role==='light'&&t.mode==='distill'&&!origin.distillLite&&(!prev.role||prev.role==='work')));
  return keepModel?{...base,model:prev.model}:base;
 }
 export function noteSessionRun(sessionKey:string,choice:any){

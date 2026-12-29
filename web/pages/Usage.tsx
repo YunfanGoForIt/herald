@@ -32,20 +32,33 @@ function TokenBreakdown({ stats }: { stats?: TokenStats }) {
 
 export function Usage() {
   const { state } = useApp();
-  const day = state.claudeTokens?.day;
-  const month = state.claudeTokens?.month;
+  const summary = state.usageSummary || state.claudeTokens;
+  const day = summary?.day;
+  const month = summary?.month;
+  const multiHarness = (state.harnesses?.length || 0) > 1;
+  const dayLabel = multiHarness ? '近 24 小时用量' : '主执行器近 24 小时';
+  const monthLabel = multiHarness ? '本月用量' : '主执行器本月';
+  const subtitle = '汇总执行器 token 消耗与缓存命中率；折合金额按 API 单价估算，订阅账号不按 token 计费。';
   const fmtRate = (r?: number | null) => (r == null || !Number.isFinite(r) ? '—' : `${(r * 100).toFixed(1)}%`);
 
   return (
     <>
-      <PageHeader title="用量" subtitle="Claude Code 走账号订阅，不按 token 计费；折合金额仅供参考，订阅余量请在 claude.ai 查看。" />
+      <PageHeader title="用量" subtitle={subtitle} />
       <div className="stats">
-        <Stat label="Claude 近 24 小时" value={tokens(day?.total)} foot={`${day?.runs || 0} 轮 · 缓存命中 ${fmtRate(day?.cacheHitRate)}`} />
-        <Stat label="Claude 本月" value={tokens(month?.total)} foot={`${month?.runs || 0} 轮 · 缓存命中 ${fmtRate(month?.cacheHitRate)} · 折合 $${month?.apiEquivalentUsd ?? 0}`} />
+        <Stat
+          label={dayLabel}
+          value={tokens(day?.total)}
+          foot={`${day?.runs || 0} 轮 · 缓存命中 ${fmtRate(day?.cacheHitRate)}`}
+        />
+        <Stat
+          label={monthLabel}
+          value={tokens(month?.total)}
+          foot={`${month?.runs || 0} 轮 · 缓存命中 ${fmtRate(month?.cacheHitRate)} · 折合 $${month?.apiEquivalentUsd ?? 0}`}
+        />
       </div>
       <div className="columns">
-        <Card title="Claude 近 24 小时"><TokenBreakdown stats={day} /></Card>
-        <Card title="Claude 本月"><TokenBreakdown stats={month} /></Card>
+        <Card title={dayLabel}><TokenBreakdown stats={day} /></Card>
+        <Card title={monthLabel}><TokenBreakdown stats={month} /></Card>
       </div>
       <UsageScenes />
       {loadedExtensions(state).map(([name, web]) => web.usage && <web.usage key={name} />)}

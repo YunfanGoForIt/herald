@@ -1,7 +1,7 @@
 // The points where the core asks extensions: tools and MCP servers, owner actions and friend ops, prompt text,
 // sections, container extras, connectors, status lines, outbound rewrites and routes. Part of the extensions facade
 // (extensions.ts).
-import {mountIsolated, onPluginFailed} from './isolate.ts';
+import {failedPlugins, mountIsolated, onPluginFailed} from './isolate.ts';
 import {existsSync, readdirSync, readFileSync} from 'node:fs';
 import {channelOf} from './channel.ts';
 import {join, resolve} from 'node:path';
@@ -10,8 +10,9 @@ import {extraConnectors} from './store.ts';
 import {configDir} from './profile.mjs';
 import {taskAudience, type Audience} from './access/who.ts';
 import {savedDataDirs} from './ext-store.ts';
+import {extensionReady} from './extension-start.ts';
 import {RESERVED, extensions, fail, mcpTools, tools, unregister} from './extension-loader.ts';
-import {type BrokerContext, CORE_CONNECTORS, type ConnectorDef, type HeraldExtension, type PromptTask, type Setting, type Worker} from './extension-types.ts';
+import {type AuthProvider, type BrokerContext, CORE_CONNECTORS, type ConnectorDef, type CoreEvent, type TaskEvent, type HeraldExtension, type PromptTask, type Setting, type Worker} from './extension-types.ts';
 const visible = (tool: {audience?: Audience[]}, a: Audience) => (tool.audience || ['owner', 'member']).includes(a);
 // Keep owner and member tool manifests identical so switching speakers inside a shared session preserves prompt cache;
 // runtime access checks still enforce visible() strictly inside extensionCall().
@@ -136,9 +137,15 @@ export function containerExtras(task: any, executor: string) {
 const otherConnectors = new Map<string, ConnectorDef>();
 export function registerConnectors(defs: Record<string, ConnectorDef>) { for (const [id, c] of Object.entries(defs)) { if (connectorOf(id) || CORE_CONNECTORS.includes(id) || channelOf(id)) throw new Error(`连接名不可用：${id}`); otherConnectors.set(id, c); extraConnectors.push({id, scenes: c.scenes || ['private'], order: c.order}); } }
 export const connectorOf = (id: string): ConnectorDef | null => { for (const e of extensions) if (e.connectors?.[id]) return e.connectors[id]; return otherConnectors.get(id) || null; };
-export function extensionState() {
- if (!extensions.length) return undefined;
- return Object.fromEntries(extensions.map(e => { try { return [e.name, e.state ? e.state() : null]; } catch { return [e.name, null]; } }));
+export function extensionState(actor: import('./auth/guard.ts').Actor, restricted: boolean) {
+ const enabled = restricted ? extensions.filter(e => e.stateForActor) : extensions;
+ if (!enabled.length) return undefined;
+ return Object.fromEntries(enabled.map(e => {
+  try {
+   const value = restricted || !e.state ? e.stateForActor?.(actor) : e.state();
+   return [e.name, value ?? null];
+  } catch { return [e.name, null]; }
+ }));
 }
 export function statusLines() { return extensions.flatMap(e => { try { return e.status?.() || []; } catch { return []; } }); }
 export function continuityExtras(task: any) { return Object.assign({}, ...extensions.map(e => { try { return e.continuity?.(task) || {}; } catch { return {}; } })); }
@@ -151,6 +158,162 @@ export function taskEnded(taskId: string) { for (const e of extensions) { try { 
 
 export function outboundRewrite(text: string, to: any) { for (const e of extensions) { try { if (e.outbound) text = e.outbound(text, to); } catch (err: any) { console.error('[outbound]', e.name, String(err?.message || err).slice(0, 200)); } } return text; }
 export function cliRedact(user: any, text: string) { for (const e of extensions) { try { if (e.cliRedact) text = e.cliRedact(user, text); } catch {} } return text; }
+
+// ---- Extension hooks ----
+
+/** Routes must be registered before the host starts extensions. */
+export function registeredAuthProviders(): (AuthProvider & {ext: string})[] {
+ return extensions.flatMap(e => (e.authProviders || []).map(p => ({...p, ext: e.name})));
+}
+/** Only providers whose extension has finished starting can accept a login. */
+export function authProviders() {
+ return extensions.filter(extensionReady).flatMap(e => (e.authProviders || []).map(p => ({...p, ext: e.name})));
+}
+/** Discovery and route handlers use the same synchronous opt-in check. */
+export function authProviderEnabled(p: AuthProvider & {ext: string}) {
+ if (!/^[a-z0-9_-]{1,40}$/.test(p.id) || failedPlugins.has('auth-provider ' + p.id)) return false;
+ try {
+  const value: unknown = p.enabled();
+  if (value instanceof Promise) void value.catch(() => {});
+  return value === true;
+ } catch {
+  console.error('[authProvider]', p.ext, p.id, '登录方式检查失败');
+  return false;
+ }
+}
+/** Public summary of enabled auth providers for `/api/auth/status -> providers[]`. */
+export function publicAuthProviders(): {id: string; label: string; startUrl: string; extension: string}[] {
+ return authProviders().filter(authProviderEnabled).map(p => ({id: p.id, label: p.label, startUrl: p.startUrl, extension: p.ext}));
+}
+/** Run after the built-in checks. A veto wins even when an earlier plugin returned true. */
+export function pluginAuthorize(actor: any, action: string, resource?: any): boolean | null {
+ let allowed: true | null = null;
+ for (const e of extensions) {
+  if (!e.authorize) continue;
+  try {
+   const subject = actor?.spaces ? {...actor, spaces: [...actor.spaces]} : actor;
+   const target = resource?.roles ? {...resource, roles: [...resource.roles]} : {...resource};
+   const decision = e.authorize(subject, action, target);
+   if (decision === false) return false;
+   if (decision === true) allowed = true;
+   else if (decision != null) {
+    // Authorization is synchronous. An async or malformed implementation cannot authorize a request.
+    void Promise.resolve(decision).catch(() => {});
+    return false;
+   }
+  } catch {
+   console.error('[authorize]', e.name, action, '授权检查失败');
+   return false;
+  }
+ }
+ return allowed;
+}
+/** Runs extension `inbound.before` hooks sequentially. Returns `{drop: true}` / `{reply: string}` / `{text?: string}` or null. */
+export async function inboundBefore(m: any, ctx: any): Promise<any> {
+ let cur = m;
+ for (const e of extensions) {
+  const fn = e.inbound?.before;
+  if (!fn) continue;
+  try {
+   const res = await fn(cur, ctx);
+   if (res === false || (res && 'drop' in res && res.drop)) return {drop: true};
+   if (res && 'reply' in res && typeof res.reply === 'string') return {reply: res.reply};
+   if (res && 'm' in res && res.m) cur = res.m;
+   else if (res && 'text' in res && typeof res.text === 'string') cur = {...cur, text: res.text};
+  } catch (err: any) { console.error('[inbound.before]', e.name, String(err?.message || err).slice(0, 200)); }
+ }
+ return cur === m ? null : {m: cur};
+}
+/** Runs a matching extension slash command (`inbound.commands`). Returns reply text, or null if unhandled. */
+export async function inboundCommand(command: string, ctx: {space: string; origin: any; sessionBase: string; isOwner: boolean; m?: any}): Promise<string | null> {
+ const trimmed = command.trim();
+ if (!trimmed.startsWith('/')) return null;
+ const spaceIdx = trimmed.search(/\s/);
+ const head = spaceIdx === -1 ? trimmed : trimmed.slice(0, spaceIdx);
+ const arg = spaceIdx === -1 ? '' : trimmed.slice(spaceIdx).trim();
+ for (const e of extensions) {
+  const cmd = e.inbound?.commands?.[head];
+  if (!cmd) continue;
+  if (cmd.ownerOnly && !ctx.isOwner) return null;
+  try {
+   const out = await cmd.run(arg, {...ctx, command: trimmed});
+   return typeof out === 'string' && out ? out : null;
+  } catch (err: any) {
+   console.error('[inbound.command]', e.name, head, String(err?.message || err).slice(0, 200));
+   return String(err?.message || err).slice(0, 200);
+  }
+ }
+ return null;
+}
+/** Additional outbound check reasons from loaded extensions. */
+export function extensionOutboundChecks(origin: any, body: string, ctx: {task: any; read: string[]}): string[] {
+ const out: string[] = [];
+ for (const e of extensions) {
+  if (!e.outboundChecks) continue;
+  try {
+   const reasons = e.outboundChecks(origin, body, ctx);
+   if (Array.isArray(reasons)) out.push(...reasons.filter(Boolean).map(String));
+  } catch (err: any) { console.error('[outboundChecks]', e.name, String(err?.message || err).slice(0, 200)); }
+ }
+ return out;
+}
+/** First non-null task route classification from loaded extensions. */
+export function extensionRouteTask(task: any, origin: any): {role: string; tier?: string; reason?: string} | null {
+ for (const e of extensions) {
+  if (!e.routeTask) continue;
+  try {
+   const hit = e.routeTask(task, origin);
+   if (typeof hit?.role === 'string' && hit.role.trim()) return hit;
+  } catch (err: any) { console.error('[routeTask]', e.name, String(err?.message || err).slice(0, 200)); }
+ }
+ return null;
+}
+/** First candidate harness ID chosen by a loaded extension's `selectHarness` hook, or null to defer. */
+export function extensionSelectHarness(task: any, role: string, candidates: string[]): string | null {
+ for (const e of extensions) {
+  if (!e.selectHarness) continue;
+  try {
+   const pick = e.selectHarness(task, role, [...candidates]);
+   if (pick && candidates.includes(pick)) return pick;
+  } catch (err: any) { console.error('[selectHarness]', e.name, String(err?.message || err).slice(0, 200)); }
+ }
+ return null;
+}
+/** Merged runtime facts contributed by extensions for `/api/state -> runtime.facts`. */
+export function runtimeFacts(): Record<string, string | number | boolean | null> {
+ const out: Record<string, string | number | boolean | null> = {};
+ for (const e of extensions) {
+  if (!e.runtimeFacts) continue;
+  try {
+   const facts = e.runtimeFacts();
+   if (facts && typeof facts === 'object') Object.assign(out, facts);
+  } catch (err: any) { console.error('[runtimeFacts]', e.name, String(err?.message || err).slice(0, 200)); }
+ }
+ return out;
+}
+function notify(name: string, type: string, deliver: () => void | Promise<void>) {
+ const failed = () => console.error('[onEvent]', name, type, '事件处理失败');
+ try {
+  const pending = deliver();
+  if (pending) void Promise.resolve(pending).catch(failed);
+ } catch { failed(); }
+}
+/** Custom messages go only to the general event hook, even if the type resembles a task event. */
+export function emitCoreEvent(ev: CoreEvent) {
+ const ts = ev.ts || new Date().toISOString();
+ for (const e of extensions) {
+  if (e.onEvent) notify(e.name, ev.type, () => e.onEvent!({...ev, ts}));
+ }
+}
+/** Task summaries come straight from storage. Keep each observer's view independent. */
+export function emitTaskEvent(ev: TaskEvent) {
+ Object.freeze(ev.data);
+ Object.freeze(ev);
+ for (const e of extensions) {
+  if (e.onTaskEvent) notify(e.name, ev.type, () => e.onTaskEvent!(ev));
+  if (e.onEvent) notify(e.name, ev.type, () => e.onEvent!({...ev, data: {...ev.data}}));
+ }
+}
 // Each extension's routes in a scope of their own (core/isolate.ts): a clash or a throwing route function marks only that
 // extension failed (its routes answer 503) and unloads it; the service and the other extensions keep running.
 onPluginFailed(label => {

@@ -2,6 +2,7 @@
 import {db, root} from '../store.ts';
 import {sectionOf} from '../extensions.ts';
 import {peerSpaces} from '../access/index.ts';
+import {webHistoryFilter} from '../auth/web-task.ts';
 import {existsSync, readdirSync, readFileSync} from 'node:fs';
 import {join} from 'node:path';
 
@@ -9,6 +10,14 @@ export function companyContext(w: any, body: any) {
  const section = String(body?.section || 'spaces');
  const company = String(body?.spaceId || w.space_id);
  const limit = Math.max(1, Math.min(50, Number(body?.limit) || 20));
+ const origin = JSON.parse(w.task?.origin || '{}');
+ if (origin.platform === 'web') {
+  // 'private' is an explicit Web membership here, never a global dashboard identity.
+  if (section === 'spaces') return db.prepare('SELECT id,name,kind,platform FROM spaces WHERE id=?').all(w.space_id);
+  if (company !== w.space_id) throw Object.assign(new Error('只能读取当前网页任务的空间'), {statusCode: 403});
+  // The unfiltered archive and extension sections are for channel and owner sessions.
+  if (section !== 'documents' && section !== 'tasks') throw Object.assign(new Error('网页任务只能读取当前空间的资料和自己的任务'), {statusCode: 403});
+ }
 
  const allowed = new Set([...peerSpaces(w.space_id), 'shared']);
  if (section === 'spaces') {
@@ -31,7 +40,9 @@ export function companyContext(w: any, body: any) {
   // Guest prompts start with a long fixed preamble; what the friend asked is at the end.
   if (company === 'guest') return (db.prepare("SELECT id,title,prompt,status,result,error,executor,updated,json_extract(origin,'$.cliName') friend,json_extract(origin,'$.note') note FROM tasks WHERE space_id='guest' AND mode!='distill' ORDER BY updated DESC LIMIT ?").all(limit) as any[])
    .map(t => ({...t, prompt: String(t.prompt).slice(-1500)}));
-  return db.prepare('SELECT id,title,prompt,status,result,error,executor,updated FROM tasks WHERE space_id=? ORDER BY updated DESC LIMIT ?').all(company, limit);
+  const filter = webHistoryFilter(w.task, 'id');
+  return db.prepare(`SELECT id,title,prompt,status,result,error,executor,updated FROM tasks WHERE space_id=? AND ${filter.sql}
+   ORDER BY updated DESC LIMIT ?`).all(company, ...filter.params, limit);
  }
  if (section === 'messages') {
   // Daily JSONL archives, newest first, newest line first.

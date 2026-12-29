@@ -1,7 +1,9 @@
 // QQ attachments: download URLs on the message, plus files/images sent just before the request (kept by qq.ts in qq_files).
 //
 // Entry point: preloadQQ(origin, home) — run before a task starts; returns the /session paths it downloaded.
+import {lookup as dnsLookup} from 'node:dns/promises';
 import {existsSync} from 'node:fs';
+import {isIP} from 'node:net';
 import {join} from 'node:path';
 import {db, EARLIER_MS, writeFileIn} from '../../core/sdk.ts';
 /** Per download: time limit and size cap. At most this many files in a burst or 24h lookback. */
@@ -17,17 +19,83 @@ const safeTag = (name: string) => {
  const base = String(name || '').replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9\u4e00-\u9fa5._-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40);
  return base ? '-' + base : '';
 };
+function isBlockedIp(addr: string): boolean {
+ const clean = addr.split('%', 1)[0].replace(/^\[|\]$/g, '').toLowerCase();
+ const kind = isIP(clean);
+ if (kind === 4) {
+  const [a, b, c] = clean.split('.').map(Number);
+  return a === 0 || a === 10 || a === 127 || a >= 224 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || (a === 198 && (b === 18 || b === 19)) || (a === 192 && b === 0 && (c === 0 || c === 2));
+ }
+ if (kind === 6) {
+  if (clean === '::' || clean === '::1') return true;
+  const v4dot = clean.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+  if (v4dot) return isBlockedIp(v4dot[1]);
+  const v4hex = clean.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  if (v4hex) { const hi = parseInt(v4hex[1], 16), lo = parseInt(v4hex[2], 16); return isBlockedIp(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`); }
+  if (/^f[cd]/.test(clean) || /^fe[89ab]/.test(clean) || /^ff/.test(clean)) return true;
+  return false;
+ }
+ return true;
+}
+async function safeHttpsFetch(rawUrl: string, timeoutMs: number, maxRedirects = 3): Promise<Response> {
+ let cur = rawUrl;
+ for (let hop = 0; hop <= maxRedirects; hop++) {
+  const u = new URL(cur);
+  if (u.protocol !== 'https:' || u.username || u.password) throw new Error('Only https downloads without credentials are allowed');
+  const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.$/, '');
+  if (!host || host === 'localhost' || host.endsWith('.internal') || host.endsWith('.local') || host === 'metadata.google.internal') {
+   throw new Error('Blocked internal host');
+  }
+  if (isIP(host)) { if (isBlockedIp(host)) throw new Error('Blocked internal IP'); }
+  else {
+   const addrs = await dnsLookup(host, {all: true, verbatim: true});
+   if (!addrs.length || addrs.some(a => isBlockedIp(a.address))) throw new Error('Blocked internal IP');
+  }
+  const r = await fetch(u.toString(), {redirect: 'manual', signal: AbortSignal.timeout(timeoutMs)});
+  if (r.status >= 300 && r.status < 400) {
+   await r.body?.cancel().catch(() => {});
+   const loc = r.headers.get('location');
+   if (!loc || hop === maxRedirects) throw new Error('Too many redirects');
+   cur = new URL(loc, u).toString();
+   continue;
+  }
+  return r;
+ }
+ throw new Error('Too many redirects');
+}
+async function readBodyWithLimit(r: Response, maxBytes: number): Promise<Buffer> {
+ if (!r.body) return Buffer.alloc(0);
+ const reader = r.body.getReader();
+ const chunks: Uint8Array[] = [];
+ let total = 0;
+ try {
+  for (;;) {
+   const {done, value} = await reader.read();
+   if (done) break;
+   if (!value) continue;
+   total += value.byteLength;
+   if (total > maxBytes) {
+    await reader.cancel().catch(() => {});
+    throw new Error('Download exceeds byte limit');
+   }
+   chunks.push(value);
+  }
+ } finally {
+  reader.releaseLock();
+ }
+ return Buffer.concat(chunks, total);
+}
 /** Downloads `url` into the session's downloads/ as `name` unless it is there already; returns bytes written (0 on skip/fail). */
 async function fetchInto(home: string, name: string, url: string, budgetLeft: number): Promise<number> {
  if (existsSync(join(home, 'downloads', name))) return 1;
  if (budgetLeft <= 0) return 0;
  try {
-  const r = await fetch(url, {redirect: 'follow', signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS)});
-  if (!r.ok) return 0;
+  const r = await safeHttpsFetch(url, DOWNLOAD_TIMEOUT_MS, 3);
+  if (!r.ok) { await r.body?.cancel().catch(() => {}); return 0; }
+  const cap = Math.min(MAX_DOWNLOAD_BYTES, budgetLeft);
   const cl = Number(r.headers.get('content-length') || 0);
-  if (cl && (cl > MAX_DOWNLOAD_BYTES || cl > budgetLeft)) return 0;
-  const b = Buffer.from(await r.arrayBuffer());
-  if (b.length > MAX_DOWNLOAD_BYTES || b.length > budgetLeft) return 0;
+  if (cl && cl > cap) { await r.body?.cancel().catch(() => {}); return 0; }
+  const b = await readBodyWithLimit(r, cap);
   writeFileIn(home, 'downloads/' + name, b);
   return b.length;
  } catch { return 0; }

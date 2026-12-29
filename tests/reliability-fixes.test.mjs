@@ -170,13 +170,15 @@ test('outboundProblems allows peerSpaces, bare container words, and backticked s
 });
 
 test('chatSiblings excludes handedTo tasks and tasks with the same messageId', () => {
+ const origin = {platform: 'chat', appId: 'app', chatId: 'oc_sib', senderId: 'person', isOwner: true};
  const mk = (id, msgId, extra = {}) => db.prepare(
   "INSERT INTO tasks(id,space_id,title,prompt,status,mode,origin,created,updated,approved) VALUES(?,?,?,?,?,?,?,?,?,?)",
- ).run(id, 'space-a', 't', 'p', 'running', 'work', JSON.stringify({chatId: 'oc_sib', messageId: msgId, ...extra}), now(), now(), now());
+ ).run(id, 'space-a', 't', 'p', 'running', 'work', JSON.stringify({...origin, messageId: msgId, ...extra}), now(), now(), now());
  mk('sib-src', 'm-1', {handedTo: 'sib-dst'});
  mk('sib-same-msg', 'm-2');
  mk('sib-other', 'm-3');
- const got = chatSiblings({id: 'sib-dst', space_id: 'space-a', mode: 'work'}, {chatId: 'oc_sib', messageId: 'm-2'});
+ mk('sib-different-person', 'm-4', {senderId: 'other'});
+ const got = chatSiblings({id: 'sib-dst', space_id: 'space-a', mode: 'work', approved: now()}, {...origin, messageId: 'm-2'});
  assert.deepEqual(got.map(x => x.id), ['sib-other']);
 });
 

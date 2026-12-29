@@ -1,14 +1,15 @@
-// Intranet watch. When profile.network.intranetProxy and a GitLab host are set, the host is fetched through the proxy a few
-// minutes after start and then every network.intranetCheckMinutes (default 15). On a failure the optional repair command
-// (network.intranetRepair, an argv array run on the host, e.g. a script that switches a VPN client back on) runs once and
-// the host is fetched again. The owner hears once when the intranet goes down and once when it is back, not every round.
+// Intranet watch extension. When profile.network.intranetProxy and a GitLab host are set, probes the host through the
+// proxy on a schedule; on failure optionally runs network.intranetRepair and notifies the owner on state transitions.
 import {execFile} from 'node:child_process';
-import {profile} from './profile.mjs';
-import {event} from './store.ts';
-import {notifyOwner} from './conversation/collab.ts';
+import {defineExtension, event, notifyOwner, profile} from '../../core/sdk.ts';
 
 const FIRST_CHECK_MS = 180000;
-const REPAIR_TIMEOUT_MS = 330000;   // a click, then a container restart, each with time to come up
+const REPAIR_TIMEOUT_MS = 330000;
+
+let down = false;
+let lastCheck: string | null = null;
+let timer: ReturnType<typeof setTimeout> | undefined;
+let active = false;
 
 function probe(proxy: string, host: string): Promise<string> {
  const args = ['-sS', '-o', '/dev/null', '-m', '20', '-w', '%{http_code}', '-x', proxy, `https://${host}/`];
@@ -20,27 +21,30 @@ function probe(proxy: string, host: string): Promise<string> {
 
 function repair(argv: string[]): Promise<string> {
  return new Promise((done) => execFile(argv[0], argv.slice(1), {timeout: REPAIR_TIMEOUT_MS}, (e, out, err) => {
-  // The command's own last line says what it did, also when it failed; the error text only when it printed nothing.
   const said = String(out).trim().split('\n').pop() || '';
   done((said || String(e ? err || e.message : '').trim().split('\n').pop() || '').slice(0, 160));
  }));
 }
 
 export function watchIntranet() {
- const net = profile.network;
+ if (active) return;
+ const net = (profile as any).network || {};
  const proxy = net.intranetProxy;
- const host = String(profile.gitlab?.host || '').replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+ const host = String((profile as any).gitlab?.host || '').replace(/^https?:\/\//, '').replace(/\/.*$/, '');
  if (!proxy || !host) return;
+ active = true;
  const vpn = net.vpnName ? `${net.vpnName}（公司内网）` : '公司内网';
  const where = net.vpnContainer ? ` ${net.vpnContainer} 的 VPN ` : '内网 VPN / 代理';
  const every = Math.max(1, Number(net.intranetCheckMinutes) || 15) * 60000;
- let down = false;
 
  async function check() {
+  lastCheck = new Date().toISOString();
   let failure = await probe(proxy, host);
   let repaired = '';
+  if (!active) return;
   if (failure && Array.isArray(net.intranetRepair) && net.intranetRepair.length) {
    repaired = await repair(net.intranetRepair.map(String));
+   if (!active) return;
    failure = await probe(proxy, host);
    if (!failure) event('system', `${vpn}断开后已自动重连：${repaired}`);
   }
@@ -57,6 +61,22 @@ export function watchIntranet() {
   }
  }
 
- const run = () => check().catch((e) => event('error', `内网检查出错：${String(e?.message || e).slice(0, 120)}`));
- setTimeout(() => { run(); setInterval(run, every).unref(); }, FIRST_CHECK_MS).unref();
+ const run = async () => {
+  try { await check(); }
+  catch (e: any) { event('error', `内网检查出错：${String(e?.message || e).slice(0, 120)}`); }
+  if (active) timer = setTimeout(run, every).unref();
+ };
+ timer = setTimeout(run, FIRST_CHECK_MS).unref();
 }
+
+export function stopIntranetWatch() {
+ active = false;
+ if (timer) { clearTimeout(timer); timer = undefined; }
+}
+
+export default defineExtension({
+ name: 'intranet',
+ runtimeFacts: () => ({intranetDown: down, intranetLastCheck: lastCheck}),
+ start: watchIntranet,
+ stop: stopIntranetWatch,
+});

@@ -12,7 +12,7 @@ export function inbox(w:any,b:any){
  const limit=Math.min(INBOX_MAX,Math.max(1,Number(b?.limit)||INBOX_DEFAULT));
  const params:any[]=[];
  let where='1=1';
- if(w.space_id!=='private'){where+=' AND m.space_id=?';params.push(w.space_id);}
+ if(w.space_id!=='private'||JSON.parse(w.task?.origin||'{}').platform==='web'){where+=' AND m.space_id=?';params.push(w.space_id);}
  else if(b?.spaceId){where+=' AND m.space_id=?';params.push(String(b.spaceId));}
  if(b?.chatId){where+=' AND m.chat_id=?';params.push(String(b.chatId));}
  if(b?.since){where+=' AND m.created>?';params.push(new Date(b.since).toISOString());}
@@ -53,15 +53,17 @@ export function agentBudgetOk(appId:string,chatId:string,addressed=true){
 }
 const CHATS_SQL="SELECT c.*,(SELECT COUNT(*) FROM chat_messages m WHERE m.app_id=c.app_id AND m.chat_id=c.chat_id) messages "
  +"FROM chats c WHERE c.kind!='p2p' ORDER BY c.last_message DESC NULLS LAST";
-const CALLS_SQL="SELECT m.space_id,m.chat_id,c.name chat_name,m.sender_name,m.sender_type,substr(m.text,1,300) text,m.created,"
+const callsSql = (includePrivate: boolean) => "SELECT m.space_id,m.chat_id,c.name chat_name,m.sender_name,m.sender_type,substr(m.text,1,300) text,m.created,"
  +"m.addressed,m.for_owner,m.implicit,m.task_id,m.handled,t.status task_status,t.result task_result FROM chat_messages m "
  +"LEFT JOIN chats c ON c.app_id=m.app_id AND c.chat_id=m.chat_id LEFT JOIN tasks t ON t.id=m.task_id "
- +"WHERE (m.addressed=1 OR m.for_owner=1 OR m.implicit=1) ORDER BY m.created DESC LIMIT 60";
-export function collabState(){
+ +`WHERE (m.addressed=1 OR m.for_owner=1 OR m.implicit=1) ${includePrivate ? '' : "AND c.kind!='p2p'"} ORDER BY m.created DESC LIMIT 60`;
+const CALLS_SQL = callsSql(true);
+const GROUP_CALLS_SQL = callsSql(false);
+export function collabState(includePrivate = false){
  return {
   settings:collabSettings(),
   chats:db.prepare(CHATS_SQL).all(),
-  calls:db.prepare(CALLS_SQL).all(),
+  calls:db.prepare(includePrivate ? CALLS_SQL : GROUP_CALLS_SQL).all(),
   agents:db.prepare("SELECT * FROM agents ORDER BY kind,messages DESC LIMIT 80").all(),
  };
 }

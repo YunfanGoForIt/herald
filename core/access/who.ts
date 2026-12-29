@@ -1,7 +1,9 @@
 // Who is asking. Every permission decision starts from these: the owner himself, his own seat (his private chat), a
 // primary workspace member, a member working under the owner's standing grant, a CLI member or visitor, or anyone else.
 // What each of them may do: policy.ts. Where data may flow: disclosure.ts. When to ask the owner: approvals.ts.
-import {db, getSetting, setSetting, now} from '../store.ts';
+import {isDashboardOwner, ownerSpoke, requestSource, taskAuthority} from './authority.ts';
+export {isDashboardOwner, ownerSpoke, ownerApproved} from './authority.ts';
+import {db, getSetting} from '../store.ts';
 import {profile} from '../profile.mjs';
 
 /** Who a task works for, as tools and prompts see it: a CLI member (guest scene), the owner himself, or anyone else
@@ -15,6 +17,20 @@ export function ownerSeat(origin: any) {
  return !!(origin?.privateOnly || origin?.ownerDM || (origin?.isPrivate && origin?.isOwner));
 }
 
+/** True when `senderId` is the configured owner, or in team mode is listed in ADMINS (`profile.admins` / `HERALD_ADMINS`). */
+export function isAdminId(senderId: string | null | undefined, ownerId?: string | null): boolean {
+ const id = String(senderId || '').trim();
+ if (!id) return false;
+ if (ownerId && id === ownerId) return true;
+ const p = profile as any;
+ const team = p?.mode === 'team' || p?.IS_TEAM === true || process.env.HERALD_MODE === 'team';
+ if (!team) return false;
+ const configured: string[] = Array.isArray(p?.admins)
+  ? p.admins.map((x: any) => String(x || '').trim()).filter(Boolean)
+  : String(process.env.HERALD_ADMINS || '').split(',').map(x => x.trim()).filter(Boolean);
+ return configured.includes(id);
+}
+
 /** A task an extension's webhook created for an outside caller (extensions.ts hooks): someone else asking, never the
  *  owner (no ownerSpoke, no dashboard rights), and no chat to answer in, so its final answer is only recorded. In the
  *  private space it needs no chat permission (broker/context.ts). */
@@ -26,33 +42,11 @@ export function hookOrigin(extension: string, sender: {id: string, name?: string
  return {platform: HOOK_PLATFORM, hook: extension, senderType: 'app', senderId: sender.id, senderName: sender.name || sender.id, messageId: ref};
 }
 
-/** Owner's standing grant: members of this company (or this chat) may have Herald do ordinary work without asking each time. */
-export function memberWork(space: string, chatId?: string | null): boolean {
- const s = getSetting('memberWork', {}) || {};
- return !!(s.spaces?.[space] || (chatId && s.chats?.[chatId]));
-}
-export function setMemberWork(scope: 'space' | 'chat', id: string, on: boolean) {
- const s = getSetting('memberWork', {}) || {}; const k = scope === 'space' ? 'spaces' : 'chats';
- s[k] = {...(s[k] || {})}; if (on) s[k][id] = now(); else delete s[k][id];
- setSetting('memberWork', s);
-}
-/** The task was started by the owner himself (his own message, his dashboard or CLI), not on someone else's behalf. */
-export function ownerSpoke(t: any): boolean {
- let o: any = {}; try { o = JSON.parse(t.origin || '{}'); } catch {}
- if (o.delegated || o.implicit || t.mode === 'distill') return false;
- return !!(o.isOwner || o.platform === 'dashboard' || (o.cli && o.cliUser === 'owner'));
-}
 /** True only in the owner's private seat (1v1 DM, dashboard, or owner CLI) — never in a group chat. */
 export function ownerPrivateSeat(t: any): boolean {
  if (!ownerSpoke(t)) return false;
  let o: any = {}; try { o = JSON.parse(t?.origin || '{}'); } catch {}
- return ownerSeat(o) || o.platform === 'dashboard' || (!!o.cli && o.cliUser === 'owner');
-}
-/** Someone else's request the owner himself approved, this very one (decide(), the dashboard; not a standing grant, not
- *  a webhook or a guest). It may write out (egress.ts) and propose an extension (policy.ts config.change). */
-export function ownerApproved(t: any): boolean {
- let o: any = {}; try { o = JSON.parse(t.origin || '{}'); } catch {}
- return o.ownerApproved === true && !fromHook(o) && !o.implicit && t.space_id !== 'guest' && t.mode === 'work' && !!t.approved;
+ return ownerSeat(o) || isDashboardOwner(o) || (!!o.cli && o.cliUser === 'owner');
 }
 /** The primary workspace (profile.scenes[].main): its members may change setting values (never code, rules,
  *  approvals, credentials or accounts) through owner_config, see memberConfig. */
@@ -61,17 +55,17 @@ export const MAIN_SPACE: string = ((profile as any).scenes || []).find((s: any) 
  *  his CLI, or the owner himself asking in the primary workspace's chats. */
 export function ownerOverview(t: any): boolean {
  let o: any = {}; try { o = JSON.parse(t?.origin || '{}'); } catch {}
- if (ownerSeat(o) || o.platform === 'dashboard' || (o.cli && o.cliUser === 'owner')) return true;
+ if (requestSource(t) === 'overheard') return false;
+ if (ownerSeat(o) || isDashboardOwner(o) || (o.cli && o.cliUser === 'owner')) return true;
  return ownerSpoke(t) && (t.space_id === 'private' || (!!MAIN_SPACE && t.space_id === MAIN_SPACE));
 }
 /** A primary workspace member (a person, not a bot, not an overheard round) asked for this task: may set values. */
 export function memberConfig(t: any): boolean {
  if (!MAIN_SPACE || t.space_id !== MAIN_SPACE || t.mode === 'distill' || ownerSpoke(t)) return false;
  let o: any = {}; try { o = JSON.parse(t.origin || '{}'); } catch {}
- return !o.implicit && !o.cli && o.senderType !== 'app' && !!(o.senderId || o.openId);
+ return requestSource(t) === 'chat' && !o.requestedFromListen && !o.cli && o.senderType !== 'app' && !!(o.senderId || o.openId);
 }
-/** Work a member started under that grant (not the owner himself). */
-export const delegatedTask = (t: any): boolean => { try { return !!JSON.parse(t.origin || '{}').delegated; } catch { return false; } };
+export const delegatedTask = (t: any) => taskAuthority(t) === 'delegated';
 
 /** The supervisor bot (one Feishu/QQ app) receives the owner's DMs and global notifications. */
 export function isSupervisor(space: string, kind: string, appId: string) {

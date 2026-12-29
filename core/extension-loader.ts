@@ -1,16 +1,20 @@
 // Finding, loading and registering extensions (loadExtensions, readExtension, checkNames, swapExtension for installs and
 // rollbacks); the registry the lookups read. Part of the extensions facade (extensions.ts).
 import {capabilitiesOwner, dropCapabilitiesOf} from './access/policy.ts';
-import {requireCompatible} from './version.ts';
+import {startExtension, stopExtension} from './extension-start.ts';
+import {externalDirs, serverEntry} from './extension-paths.ts';
+import {registerHooks} from 'node:module';
+import {isAsyncFunction} from 'node:util/types';
+import {requireCompatible, satisfies} from './version.ts';
 import {existsSync, readdirSync, readFileSync} from 'node:fs';
 import {channelOf} from './channel.ts';
 import {basename, join, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {extraConnectors} from './store.ts';
+import {db, extraConnectors, now} from './store.ts';
 import {profile} from './profile.mjs';
 import {fingerprint, installedExtensions, rememberDataDirs, saveInstalled, versionDir} from './ext-store.ts';
 import {connectorOf, friendOpOf, ownerActionOf, sectionOf, uploadTargetOf} from './extension-hooks.ts';
-import {CORE_CONNECTORS, type ExtensionTool, type HeraldExtension, type LoadedExtension, type McpTool} from './extension-types.ts';
+import {CORE_CONNECTORS, type ExtensionTool, type HeraldExtension, type LoadedExtension, type McpTool, type PluginMigration} from './extension-types.ts';
 export const extensions: LoadedExtension[] = [];
 export const tools = new Map<string, {ext: LoadedExtension, tool: ExtensionTool, alias?: boolean}>();
 export const mcpTools = new Map<string, McpTool>();
@@ -20,7 +24,7 @@ export const fail = (m: string, c = 400) => Object.assign(new Error(m), {statusC
 export const RESERVED = new Set(['lark', 'git', 'gitlab', 'github', 'ops', 'guide', 'knowledge-search', 'knowledge-read', 'history', 'company', 'inbox',
  'skills', 'knowledge', 'request', 'send', 'schedule', 'question', 'help', 'bash', 'view_image', 'company_context', 'read_guide', 'recall', 'task_history',
  'list_skills', 'send_message', 'schedule_wake', 'remember', 'request_work', 'herald_ops', 'git_remote', 'owner_config', 'usage', 'read_skill', 'web_search', 'web_fetch']);
-const CORE_ACTIONS = new Set(['member_work', 'rule_add', 'rule_remove', 'list', 'approve', 'pending', 'task', 'answer', 'friend', 'executor', 'extension', 'secret', 'op', 'grant', 'settings', 'wakes']);
+const CORE_ACTIONS = new Set(['rule_add', 'rule_remove', 'list', 'approve', ...['pending', 'task', 'answer', 'friend', 'executor', 'extension', 'secret', 'mcp', 'op', 'grant', 'settings', 'wakes']]);
 
 // A self-installed extension that takes the service down with it is turned off after this many starts in a row.
 const MAX_BOOTS = 5;
@@ -50,10 +54,11 @@ function folders(): {dir: string, explicit: boolean}[] {
  const wanted: string[] | null = Array.isArray(profile.extensions) ? profile.extensions.map(String) : null, base = resolve('extensions');
  const local = existsSync(base) ? readdirSync(base, {withFileTypes: true}).filter(d => d.isDirectory() && !/^[._]/.test(d.name) && (!wanted || wanted.includes(d.name)))
   .map(d => ({dir: join(base, d.name), explicit: !!wanted})) : [];
- const env = String(process.env.HERALD_EXTENSIONS || '').split(/[,:]/).map(s => s.trim()).filter(Boolean).map(d => ({dir: resolve(d), explicit: true}));
+ const env = externalDirs(process.env.HERALD_EXTENSIONS).map(dir => ({dir, explicit: true}));
+ for (const {dir} of env) if (!serverEntry(dir)) console.warn('[extensions] Missing server entry in', dir);
  const installed = selfInstalled().map(dir => ({dir, explicit: true}));
  const seen = new Set<string>();
- return [...env, ...local, ...installed].filter(f => !seen.has(f.dir) && !!seen.add(f.dir) && existsSync(join(f.dir, 'index.ts')));
+ return [...env, ...local, ...installed].filter(f => !seen.has(f.dir) && !!seen.add(f.dir) && !!serverEntry(f.dir));
 }
 
 /** Imports every enabled extension once. A broken extension is reported and skipped; the core keeps running. */
@@ -71,6 +76,18 @@ async function loadAll() {
  return extensions;
 }
 
+// Package imports resolve against the *running* kernel, even when the extension has its
+// own package.json outside this checkout. Never instantiate a second registry or DB.
+const sdkUrl = new URL('./sdk.ts', import.meta.url).href;
+registerHooks({
+ resolve(specifier, context, next) {
+  if (specifier === '@herald/sdk' || specifier === '#herald/sdk') {
+   return {url: sdkUrl, shortCircuit: true};
+  }
+  return next(specifier, context);
+ },
+});
+
 /** Imports one extension folder and checks its manifest; nothing is registered. */
 export async function readExtension(dir: string): Promise<LoadedExtension> {
  // extension.json: name (= folder), version, description; herald (the core versions it works with), license.
@@ -79,10 +96,12 @@ export async function readExtension(dir: string): Promise<LoadedExtension> {
  // herald: the kernel versions it was written for (core/version.ts); outside the range it is not loaded.
  const warn = requireCompatible(manifest);
  if (warn) console.warn(`[extension ${basename(dir)}] ${warn}`);
+ const entry = serverEntry(dir);
+ if (!entry) throw new Error('缺少扩展入口 index.ts、index.mjs 或 index.js');
  capabilitiesOwner(basename(dir));
  let ext: HeraldExtension;
- try { ext = (await import(pathToFileURL(join(dir, 'index.ts')).href)).default; } finally { capabilitiesOwner(''); }
- if (!ext || typeof ext !== 'object') throw new Error('index.ts 没有 default export 一个 HeraldExtension');
+ try { ext = (await import(pathToFileURL(entry).href)).default; } finally { capabilitiesOwner(''); }
+ if (!ext || typeof ext !== 'object') throw new Error('扩展入口缺少默认导出 HeraldExtension');
  // The folder name is the extension's name everywhere (web components are matched by folder).
  const name = basename(dir);
  if (ext.name && ext.name !== name) throw new Error(`name（${ext.name}）要和文件夹名 ${name} 一致`);
@@ -92,6 +111,29 @@ export async function readExtension(dir: string): Promise<LoadedExtension> {
 /** Throws when any of its names is taken. `replacing`: names held by this extension count as free. */
 export function checkNames(ext: LoadedExtension, replacing?: LoadedExtension) {
  if (extensions.some(e => e.name === ext.name && e !== replacing)) throw new Error(`扩展重名：${ext.name}`);
+ for (const [id, service] of Object.entries(ext.services || {})) {
+  if (!/^[a-z][a-z0-9_-]{0,63}$/.test(id) || !service?.api || typeof service.api !== 'object'
+   || satisfies(service.version, '*') !== true) throw new Error('无效的扩展服务：' + id);
+ }
+ const providers = new Set(extensions.filter(e => e !== replacing).flatMap(e => (e.authProviders || []).map(p => p.id)));
+ for (const provider of ext.authProviders || []) {
+  const {id} = provider;
+  if (typeof id !== 'string' || !/^[a-z0-9_-]{1,40}$/.test(id) || ['login', 'logout', 'setup', 'status', 'feishu'].includes(id) || providers.has(id)) {
+   throw new Error(`登录方式名不可用：${id}`);
+  }
+  if (typeof provider.enabled !== 'function' || typeof provider.routes !== 'function') throw new Error(`登录方式 ${id} 缺少 enabled 或 routes`);
+  providers.add(id);
+ }
+ const schedules = new Set<string>();
+ for (const {id, intervalMs, hour, run} of ext.schedules || []) {
+  if (typeof id !== 'string' || !id.trim() || schedules.has(id)) throw new Error(`定时任务名不可用：${id}`);
+  if (typeof run !== 'function') throw new Error(`定时任务 ${id} 缺少 run`);
+  schedules.add(id);
+  const valid = intervalMs === undefined
+   ? typeof hour === 'number' && Number.isInteger(hour) && hour >= 0 && hour <= 23
+   : hour === undefined && Number.isFinite(intervalMs) && intervalMs > 0 && intervalMs <= 2_147_483_647;
+  if (!valid) throw new Error(`定时任务 ${id} 需要有效的 intervalMs 或 hour`);
+ }
  const taken = (id: string) => (tools.has(id) && tools.get(id)!.ext !== replacing) || (mcpTools.has(id) && !replacing?.mcpTools?.[id]);
  const names = Object.entries(ext.tools || {}).flatMap(([id, tool]) => [id, ...(tool.aliases || [])]);
  for (const id of names) if (!/^[A-Za-z0-9_-]{1,64}$/.test(id) || id.startsWith('my_') || RESERVED.has(id) || taken(id) || names.filter(n => n === id).length > 1) throw new Error(`工具名不可用：${id}`);
@@ -118,8 +160,39 @@ const CORE_SECTIONS = {context: ['spaces', 'documents', 'tasks', 'messages'], hi
  ops: ['help', 'health', 'tasks', 'task', 'events', 'logs', 'sql']};
 const UPLOAD_QUERY = ['path', 'offset', 'total'];
 
+/** Applies a plugin's pending SQLite migrations transactionally, backed by `plugin_migrations`. */
+export function runPluginMigrations(ext: {name: string; migrations?: PluginMigration[]}) {
+ const list = [...(ext.migrations || [])].sort((a, b) => a.version - b.version);
+ if (!list.length) return 0;
+ const applied = new Set((db.prepare('SELECT version FROM plugin_migrations WHERE plugin=?').all(ext.name) as any[]).map(r => Number(r.version)));
+ let count = 0;
+ for (const m of list) {
+  const ver = Number(m.version);
+  if (!Number.isInteger(ver) || ver <= 0) throw new Error(`插件 ${ext.name} 迁移版本号无效：${m.version}`);
+  if (applied.has(ver)) continue;
+  const syncOnly = `插件 ${ext.name} 迁移 ${ver} 必须同步执行`;
+  if (isAsyncFunction(m.up)) throw new Error(syncOnly);
+  db.exec('BEGIN IMMEDIATE');
+  try {
+   const result: unknown = m.up(db);
+   if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+    void Promise.resolve(result).catch(() => {});
+    throw new Error(syncOnly);
+   }
+   db.prepare('INSERT INTO plugin_migrations(plugin,version,name,applied_at) VALUES(?,?,?,?)').run(ext.name, ver, m.name || null, now());
+   db.exec('COMMIT');
+   count++;
+  } catch (err) {
+   try { db.exec('ROLLBACK'); } catch {}
+   throw err;
+  }
+ }
+ return count;
+}
+
 function register(loaded: LoadedExtension) {
  checkNames(loaded);
+ runPluginMigrations(loaded);
  rememberDataDirs(loaded.name, loaded.dataDirs || []);
  extensions.push(loaded);
  for (const [id, tool] of Object.entries(loaded.tools || {})) { tools.set(id, {ext: loaded, tool}); for (const a of tool.aliases || []) tools.set(a, {ext: loaded, tool, alias: true}); }
@@ -137,6 +210,7 @@ export function unregister(e: LoadedExtension) {
 /** Why an extension can't be loaded or unloaded in a running service (routes can't be added or removed), or ''. */
 export function needsRestart(e: LoadedExtension, unloading: boolean) {
  const routes = (['routes', 'brokerRoutes', 'cliRoutes', 'hooks'] as const).filter(k => e[k]);
+ if (e.authProviders?.length) return '它有 authProviders，登录路由要重启才能增减';
  if (routes.length) return `它有 ${routes.join('、')}，HTTP 路由要重启才能增减`;
  if (unloading && e.start && !e.stop) return '它有 start 没有 stop，运行中的后台工作停不下来';
  return '';
@@ -148,15 +222,14 @@ export async function swapExtension(name: string, next: LoadedExtension | null):
  const why = (old && needsRestart(old, true)) || (next && needsRestart(next, false)) || '';
  if (next) checkNames(next, old || undefined);
  if (why) return why;
- if (old) { await old.stop?.(); unregister(old); }
+ if (old) { await stopExtension(old); unregister(old); }
  if (!next) return '';
  try {
   register(next);
-  await next.start?.();
+  await startExtension(next);
  } catch (e: any) {
-  try { await next.stop?.(); } catch {}
   unregister(next);
-  if (old) { register(old); try { await old.start?.(); } catch (x: any) { console.error(`[extension ${name}] start`, String(x?.message || x).slice(0, 400)); } }
+  if (old) { register(old); try { await startExtension(old); } catch (x: any) { console.error(`[extension ${name}] start`, String(x?.message || x).slice(0, 400)); } }
   throw Object.assign(new Error(`新版本没能启动${old ? '，已恢复旧版本' : ''}：${String(e?.message || e).slice(0, 300)}`), {statusCode: 500});
  }
  return '';

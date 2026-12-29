@@ -1,0 +1,137 @@
+import {answeredOrigin} from '../access/authority.ts';
+// Owner inbox routing, question/request announcements, request expiry sweep, and answer handling.
+// Split out from core/broker/desk.ts (which re-exports everything here).
+import {db, event, now, credential, getSetting, listSpaces} from '../store.ts';
+import {enqueue, ownerDestination} from '../conversation/collab.ts';
+import {spaceInit} from '../tasks/scheduler.ts';
+import {grantRequest} from '../access/grants.ts';
+import {isSupervisor} from '../access/index.ts';
+import {botChannels, channelOf} from '../channel.ts';
+import {ownerConfig} from './context.ts';
+import {AGENT} from '../profile.mjs';
+
+const fail = (m: string, c = 400) => Object.assign(new Error(m), {statusCode: c});
+const origin = (t: any) => { try { return JSON.parse(t?.origin || '{}'); } catch { return {}; } };
+const short = (s: any, n: number) => {
+ const t = String(s ?? '').replace(/\s+/g, ' ').trim();
+ return t.length > n ? t.slice(0, n) + '…' : t;
+};
+
+/** Who changed a value, for the event log: the owner, or the primary workspace member whose task it is (runtime sets configBy). */
+export const changedBy = (w: any) => w?.task?.configBy ? `成员 ${w.task.configBy} ` : '本人';
+
+/** A company bot that can message the owner directly (Channel.ownerDM), other than the supervisor. */
+function companyBot(b?: {space: string, kind: string, config: any} | null) {
+ if (!b?.config?.enabled || !b.config.ownerId || b.space === 'private') return null;
+ if (isSupervisor(b.space, b.kind, b.config.appId) || !channelOf(b.kind)?.ownerDM) return null;
+ return b;
+}
+
+/** Prefer a workspace-local private chat, then the primary bot, then the supplied bot. */
+export function ownerInbox(company?: {space: string, kind: string, config: any} | null) {
+ const own = companyBot(company);
+ if (own) return ownerDestination(own.space, own.kind, own.config);
+ const s = getSetting('supervisor'), c = s && credential(s.spaceId, s.kind);
+ if (c?.enabled) return ownerDestination(s.spaceId, s.kind, c);
+ return company ? ownerDestination(company.space, company.kind, company.config) : null;
+}
+
+/** The owner's inbox for things about one task: its company's bot where it can message him. */
+export function ownerInboxFor(task: any) {
+ return ownerInbox(task ? ownerConfig(origin(task)) : null);
+}
+
+/** The owner's inbox through a named company's bot (send_message via=…): a space id or the scene's name. */
+export function ownerInboxVia(via: string) {
+ const want = String(via || '').trim();
+ if (!want) return null;
+ const space = listSpaces().find(s => s.id === want || s.name === want || s.name.includes(want))?.id || want;
+ for (const kind of botChannels()) {
+  const own = companyBot({space, kind, config: credential(space, kind)});
+  if (own) return ownerDestination(own.space, own.kind, own.config);
+ }
+ const s = getSetting('supervisor');
+ if (s?.spaceId === space) return ownerInbox();
+ return null;
+}
+
+/** A task's blocking question (herald-tool question) also goes to the owner's chat; replying to it answers it. */
+export function announceQuestion(task: any, questionId: string, body: any) {
+ const to = ownerInboxFor(task);
+ const text = typeof body === 'string' ? body : String(body?.question || body?.text || JSON.stringify(body));
+ const instructions = origin(task).test ? `问题编号 ${questionId}，可在任务详情中作答。` : '直接回复本条即可，任务会拿到你的回答接着做。';
+ enqueue(
+  to,
+  `${AGENT} 在等你回答（任务「${short(task.title, 40)}」，${task.space_id}）：\n${text.slice(0, 2500)}\n\n${instructions}`,
+  {taskId: task.id, kind: 'ask', ref: questionId},
+ );
+}
+
+/** A work request waiting for approval goes to the owner's chat; replying 批准/拒绝 to it decides it (inbound.ts). */
+export function announceRequest(taskId: string, who: string, where: string, text: string, fallback?: {space: string, kind: string, config: any} | null) {
+ const to = ownerInbox(fallback);
+ if (!to) return;
+ const body = `${who} 在「${where}」请求：\n${text.slice(0, 1500)}\n\n回复本条「批准」或「拒绝」。任务 ${taskId.slice(0, 8)}`;
+ enqueue(to, body, {taskId, kind: 'approval', ref: taskId});
+}
+
+/** A work request one of the owner's standing grants covers starts at once instead of waiting for him (grants.ts);
+ *  returns the grant's name, or '' when none covers it (then announce it as before). */
+export async function startGranted(taskId: string, space: string) {
+ const g = grantRequest(taskId);
+ if (!g) return '';
+ event('approval', `按预先授权「${g.name}」直接批准了请求`, space, taskId);
+ await spaceInit(space);
+ return g.name;
+}
+
+
+const REQUEST_EXPIRE_MS = 48 * 3600e3;
+const WAITING_REQUESTS_SQL = "SELECT t.*,MIN(o.created) first_notice,COUNT(o.id) notices FROM tasks t JOIN outbox o ON o.task_id=t.id AND o.kind='approval' "
+ + "WHERE t.status='awaiting_approval' GROUP BY t.id";
+export function sweepRequests() {
+ const rows = db.prepare(WAITING_REQUESTS_SQL).all() as any[];
+ for (const t of rows) {
+  const age = Date.now() - Date.parse(t.first_notice);
+  if (age >= REQUEST_EXPIRE_MS) expireRequest(t);
+ }
+}
+function expireRequest(t: any) {
+ db.prepare("UPDATE tasks SET status='cancelled',error=?,updated=? WHERE id=? AND status='awaiting_approval'").run('两天内没有得到批准，已自动关闭', now(), t.id);
+ event('task', '请求两天内没有得到批准，已自动关闭', t.space_id, t.id);
+ const o = origin(t);
+
+ if (!o.chatId || o.test || o.isOwner || !o.isPrivate) return;
+ enqueue(o, `这项请求暂时没有处理，已关闭：「${short(t.title, 40)}」。还需要的话请再说一声。`, {taskId: null, kind: 'notice'});
+}
+
+/** An answer provides context only. Approval is a separate decision on a pending request. */
+export function recordAnswer(q: {id: string, task_id: string}, answer: string) {
+ db.exec('SAVEPOINT question_answer');
+ try {
+  const result = db.prepare('UPDATE questions SET answer=? WHERE id=? AND task_id=? AND answer IS NULL')
+   .run(answer.slice(0, 10000), q.id, q.task_id);
+  if (!result.changes) throw fail('这个问题已经回答过了', 409);
+  const task = db.prepare('SELECT space_id,mode,approved,origin FROM tasks WHERE id=?').get(q.task_id);
+  if (!task) throw fail('任务不存在', 404);
+  db.prepare('UPDATE tasks SET origin=? WHERE id=?').run(JSON.stringify(answeredOrigin(task)), q.task_id);
+  db.exec('RELEASE question_answer');
+ } catch (err) {
+  db.exec('ROLLBACK TO question_answer; RELEASE question_answer');
+  throw err;
+ }
+ event('answer', '本人已回复任务问题', null, q.task_id);
+}
+
+export function answerQuestion(id: string, answer: string) {
+ if (!id) throw fail('缺少问题编号');
+ let q: any = db.prepare('SELECT * FROM questions WHERE id=?').get(id);
+ if (!q) {
+  const matches = db.prepare('SELECT * FROM questions WHERE instr(id,?)=1 LIMIT 2').all(id);
+  if (!matches.length) throw fail('没有这个问题', 404);
+  if (matches.length > 1) throw fail('前缀对应多个问题，请多给几位', 409);
+  q = matches[0];
+ }
+ recordAnswer(q, answer);
+ return q;
+}

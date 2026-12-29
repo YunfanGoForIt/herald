@@ -15,6 +15,6 @@ RUN if [ -n "$NODE_VERSION" ]; then set -e; cd /tmp; f=node-v$NODE_VERSION-linux
   tar -xJf $f -C /usr/local --strip-components=1 --no-same-owner; rm $f; node -v; fi
 WORKDIR /opt/worker
 COPY image/package.json image/package-lock.json ./
-RUN rm -rf node_modules && npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
+RUN rm -rf node_modules && npm ci --omit=dev --no-audit --no-fund && test -x node_modules/.bin/pi && test -x node_modules/.bin/opencode && npm cache clean --force
 USER herald
 WORKDIR /workspace

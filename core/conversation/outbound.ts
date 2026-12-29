@@ -5,10 +5,11 @@ import {randomUUID} from 'node:crypto';
 import {type RichMessage} from '../channel.ts';
 import {db, credential, getSetting, event, now, root} from '../store.ts';
 import {dirname, resolve} from 'node:path';
-import {outboundRewrite} from '../extensions.ts';
+import {extensionOutboundChecks, outboundRewrite} from '../extensions.ts';
 import {AGENT, profile, CLI_KEY_RE} from '../profile.mjs';
 import {isSupervisor} from '../access/index.ts';
 import {peerSpaces} from '../access/disclosure.ts';
+import {quotesOwnerAnswer} from './owner-answer.ts';
 import {MIN_COMPARED_BIGRAMS, bigrams, sharedShare} from './sent-checks.ts';
 // ---- Outbound ----
 
@@ -111,11 +112,13 @@ function otherCompany(origin:any,body:string,asked:string,read:string[]){
   .slice(0,MAX_NAMED_COMPANIES);
 }
 /** `read`: the scopes the sending task read (tasks.taint). */
-export function outboundProblems(origin:any,body:string,asked='',read:string[]=[]){
+export function outboundProblems(origin:any,body:string,asked='',read:string[]=[],task:any=null){
  if(isOwnerDestination(origin))return [];
+ if(quotesOwnerAnswer(task,body))return ['本人私信答复原文'];
  const other=otherCompany(origin,body,asked,read);
  const leaks=LEAKS.filter(([,rx])=>rx.test(body)).map(([k])=>k);
- return [...leaks,...other.length?[`其他公司的名称（${other.join('、')}）`]:[]];
+ const pluginReasons=extensionOutboundChecks(origin,body,{task,read});
+ return [...leaks,...other.length?[`其他公司的名称（${other.join('、')}）`]:[],...pluginReasons];
 }
 export function taintOf(task:any):string[]{
  try{return JSON.parse(task?.taint||'[]');}catch{return [];}
@@ -160,7 +163,7 @@ export function spaceAfterUrls(text:string){
 }
 export function enqueue(origin:any,body:string,opts:EnqueueOpts={}){
  const id=randomUUID();
- const task:any=opts.taskId&&db.prepare("SELECT space_id,prompt,taint,json_extract(origin,'$.test') testing FROM tasks WHERE id=?").get(opts.taskId);
+ const task:any=opts.taskId&&db.prepare("SELECT id,space_id,prompt,taint,origin,json_extract(origin,'$.test') testing FROM tasks WHERE id=?").get(opts.taskId);
  // A notification can target the supervisor even when its source is a CLI test. Keep it in that request's terminal.
  if(task?.testing||origin?.test){
   if(opts.taskId)event('cli_message',body,task?.space_id||null,opts.taskId);
@@ -183,7 +186,7 @@ export function enqueue(origin:any,body:string,opts:EnqueueOpts={}){
  const silent=(SILENT.test(body)&&!opts.attachments?.length)||echo||raw;
  const asked=String(task?.prompt||'').slice(0,ASKED_MAX);
  const checked=rich?body+'\n'+richText(rich):body;
- const problems=silent?[]:[...outboundProblems(o,checked,asked,taintOf(task)),...opts.hold||[]];
+ const problems=silent?[]:[...outboundProblems(o,checked,asked,taintOf(task),task),...opts.hold||[]];
  const status=silent?'silent':problems.length?'held':'pending';
  const error=raw?'答复只是一段原始数据（接口返回的 JSON），未发到群里':echo?'另一个任务刚在这个群里发过几乎一样的内容，未重复发送':silent?'回复里带了静默标记，未发送':problems.length?'外发检查拦下：'+problems.join('、'):'';
  const attachments=opts.attachments?.length?JSON.stringify(opts.attachments):null;

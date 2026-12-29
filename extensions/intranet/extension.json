@@ -1,0 +1,7 @@
+{
+  "name": "intranet",
+  "version": "1.0.0",
+  "description": "Intranet connectivity watcher with optional VPN repair command (opt-in via profile.extensions).",
+  "herald": ">=0.1",
+  "license": "AGPL-3.0-only"
+}

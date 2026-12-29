@@ -1,0 +1,176 @@
+// Inbound message admission helpers: trivial-ack checks, nudge resolution, approval decisions, burst & ambient batching.
+import {appendFileSync, mkdirSync} from 'node:fs';
+import {join} from 'node:path';
+import {db, root, credential, event, now, collabSettings} from '../../store.ts';
+import {AGENT} from '../../profile.mjs';
+import {chatContext, decide, markHandled, notifyOwner, trivial, type Inbound} from '../collab.ts';
+import {taskCreate} from '../../tasks/scheduler.ts';
+import {globalGroupAllowed} from '../../access/index.ts';
+import {DECIDE_PLAIN, DECIDE_TASK} from '../owner-commands.ts';
+import type {Channel} from '../../channel.ts';
+
+/** Owner's "批准" to requests waiting in this chat/thread, or "批准 <task id>" anywhere. */
+export function decideHere(plain: string, origin: any): string | null {
+ const byId = plain.match(DECIDE_TASK);
+ const yes = !/^(拒绝|驳回|reject)/i.test(plain);
+ let rows: any[];
+ if (byId) rows = db.prepare("SELECT * FROM tasks WHERE status='awaiting_approval' AND id LIKE ?").all(byId[2].toLowerCase() + '%') as any[];
+ else if (DECIDE_PLAIN.test(plain)) rows = db.prepare("SELECT * FROM tasks WHERE status='awaiting_approval' AND json_extract(origin,'$.appId')=? AND json_extract(origin,'$.chatId')=? "
+  + "AND coalesce(json_extract(origin,'$.threadId'),'')=? ORDER BY created").all(origin.appId, origin.chatId, origin.threadId || '') as any[];
+ else return null;
+ if (!rows.length) return null;
+ if (rows.length > 1) return `这里有 ${rows.length} 条请求等批准，回「${yes ? '批准' : '拒绝'} 编号」：\n${rows.map(t => `${t.id.slice(0, 8)} ${t.title}`).join('\n')}`;
+ decide(rows[0], yes);
+ return `${yes ? '已批准' : '已拒绝'}：${rows[0].title}`;
+}
+
+/** Owner refusal in a group is acknowledged only by reaction so nobody else sees "已拒绝". */
+export const quietRefusal = (origin: any, yes: boolean) => !yes && !origin.isPrivate && !!origin.chatId;
+
+const NUDGE_WINDOW_MS = 10 * 60e3;
+
+/** A bare "@Bot" right after the sender's own unaddressed message refers to that message. */
+export function nudged(appId: string, m: Inbound) {
+ const bare = !m.text.replace(/<at[^>]*>[^<]*<\/at>/g, '').replace(/@\S+/g, '').replace(/[\s，。！!？?~～、,.]/g, '').length;
+ if (!bare || m.isPrivate) return null;
+ const since = new Date(Date.now() - NUDGE_WINDOW_MS).toISOString();
+ const prev: any = db.prepare(`SELECT text FROM chat_messages WHERE app_id=? AND chat_id=? AND sender_id=? AND message_id<>? AND addressed=0
+  AND created>=? AND coalesce(thread_id,'')=? ORDER BY created DESC LIMIT 1`).get(appId, m.chatId, m.senderId, m.messageId, since, m.threadId || '');
+ return prev?.text?.trim() ? prev.text.trim() : null;
+}
+
+const THANKS_ONLY_RE = /^(?:谢谢|谢啦|多谢|感谢|辛苦了?|thanks|thank\s*you|thx|ty)[！!。~～\s]*$/i;
+const GREETING_START_RE = /^(?:你好|您好|hi|hello|hey|嗨|哈喽|在吗|在不在|在么|早|早上好|早安|午安|晚上好|晚安)/i;
+const BOT_QUESTION_RE = /[？?]|要不要|是否|需要吗|可以吗|行吗|回复|确认|告诉我/;
+const QUESTION_WINDOW_MS = 15 * 60e3;
+const REACTED_BYPASS_MS = 10 * 60e3;
+
+/** Bypass reaction-swallowing when the message is likely a real reply, card tap, greeting, or retry after a swallow. */
+export function shouldBypassTrivialAck(c: any, m: Inbound, command: string, small: 'ack' | 'social', repliedTo: any, selfId: string): boolean {
+ if (String(m.messageId || '').startsWith('cardtap-')) return true;
+ const stripped = command.replace(/<at[^>]*>[^<]*<\/at>/g, '').replace(/^@\S+\s*/g, '').trim();
+ if (repliedTo && !THANKS_ONLY_RE.test(stripped)) return true;
+ const explicitCall = m.isPrivate || m.mentions.includes(selfId);
+ if (explicitCall && small === 'social' && GREETING_START_RE.test(stripped)) return true;
+ if (explicitCall && c?.appId) {
+  const qSince = new Date(Date.now() - QUESTION_WINDOW_MS).toISOString();
+  const prevOut: any = db.prepare(`SELECT body FROM outbox WHERE status='sent' AND json_extract(origin,'$.appId')=?
+   AND json_extract(origin,'$.chatId')=? AND coalesce(json_extract(origin,'$.threadId'),'')=? AND created>=?
+   ORDER BY created DESC LIMIT 1`).get(c.appId, m.chatId, m.threadId || '', qSince);
+  if (prevOut && BOT_QUESTION_RE.test(String(prevOut.body || ''))) return true;
+ }
+ if (c?.appId && m.senderId) {
+  const rSince = new Date(Date.now() - REACTED_BYPASS_MS).toISOString();
+  const prevReacted = db.prepare(`SELECT 1 FROM chat_messages WHERE app_id=? AND chat_id=? AND sender_id=?
+   AND message_id<>? AND handled='reacted' AND created>=? LIMIT 1`).get(c.appId, m.chatId, m.senderId, m.messageId, rSince);
+  if (prevReacted) return true;
+ }
+ return false;
+}
+
+const BURST_QUIET_MS = 5000;
+const BURST_MAX_MS = 30000;
+export type BurstItem = {command: string, origin: any, link: (id: string) => void, continued: string | null};
+type Burst = {items: BurstItem[], first: number, timer?: any, start: (items: BurstItem[]) => Promise<void>};
+const bursts = new Map<string, Burst>();
+
+export function burstCollect(key: string, item: BurstItem, start: (items: BurstItem[]) => Promise<void>) {
+ let b = bursts.get(key);
+ if (!b) {
+  b = {items: [], first: Date.now(), start};
+  bursts.set(key, b);
+ }
+ b.items.push(item);
+ if (b.timer) clearTimeout(b.timer);
+ const buf = b;
+ const wait = Math.max(0, Math.min(BURST_QUIET_MS, buf.first + BURST_MAX_MS - Date.now()));
+ buf.timer = setTimeout(() => {
+  if (bursts.get(key) === buf) bursts.delete(key);
+  void buf.start(buf.items).catch(e => event('error', '连发消息合并失败：' + String(e?.message).slice(0, 200)));
+ }, wait);
+}
+
+/** Flushes all buffered burst messages immediately (e.g. during graceful shutdown). */
+export async function flushInbound() {
+ const pending = [...bursts.entries()];
+ bursts.clear();
+ await Promise.allSettled(pending.map(async ([, buf]) => {
+  if (buf.timer) clearTimeout(buf.timer);
+  try { await buf.start(buf.items); }
+  catch (e: any) { event('error', '连发消息刷出失败：' + String(e?.message).slice(0, 200)); }
+ }));
+}
+
+const HOUR_MS = 3600e3;
+const BUDGET_EVENT = '其他 agent 的连续呼叫已达每小时上限，本条只记录不回复';
+
+export function budgetDrop(channel: Channel, c: any, m: Inbound, row: any, configSpace: string) {
+ const since = new Date(Date.now() - HOUR_MS).toISOString();
+ const told = db.prepare("SELECT 1 FROM events WHERE kind='collab' AND message=? AND created>? LIMIT 1").get(`${BUDGET_EVENT}（${m.chatId}）`, since);
+ event('collab', `${BUDGET_EVENT}（${m.chatId}）`, configSpace);
+ markHandled(row.id, 'budget');
+ void channel.react?.(c, m.messageId);
+ if (told) return;
+ const where = chatContext(c.appId, m.chatId, now()).chatName || m.chatId;
+ notifyOwner(`群「${where}」里其他 agent（${m.senderName || m.senderId}）这一小时找 ${AGENT} 的次数到了上限，之后的 agent 消息先不处理，下个小时恢复。群里没有发提示。要放宽就说一声（设置 botRepliesPerHour，现在是 ${collabSettings().botRepliesPerHour}）。`);
+}
+
+export function archiveMessage(space: string, channel: Channel, c: any, m: Inbound) {
+ const archive = join(root, 'spaces', space, 'archive');
+ mkdirSync(archive, {recursive: true, mode: 0o700});
+ const file = join(archive, now().slice(0, 10) + '.jsonl');
+ appendFileSync(file, JSON.stringify({...m, platform: channel.id, appId: c.appId, received: now()}) + '\n', {mode: 0o600});
+}
+
+const AMBIENT_QUIET_MS = 60e3;
+const AMBIENT_MAX_WAIT_MS = 240e3;
+const DAY_MS = 864e5;
+type Buf = {space: string, channel: Channel, c: any, items: {m: Inbound, rowId: string}[], first: number, timer?: any};
+const ambientBuf = new Map<string, Buf>();
+
+export function ambientCollect(configSpace: string, channel: Channel, c: any, m: Inbound, row: any, delay?: number) {
+ const s = collabSettings();
+ if (!s.implicitReplies || !s.ambientMinutes) return;
+ const k = c.appId + ':' + m.chatId;
+ let b = ambientBuf.get(k);
+ if (!b) {
+  b = {space: configSpace, channel, c, items: [], first: Date.now()};
+  ambientBuf.set(k, b);
+ }
+ b.items.push({m, rowId: row.id});
+ if (b.timer) clearTimeout(b.timer);
+ const buf = b;
+ const wait = delay ?? Math.max(0, Math.min(AMBIENT_QUIET_MS, b.first + AMBIENT_MAX_WAIT_MS - Date.now()));
+ b.timer = setTimeout(() => {
+  if (ambientBuf.get(k) === buf) ambientBuf.delete(k);
+  void ambientFire(buf).catch(e => event('error', '旁听合并失败：' + String(e?.message).slice(0, 200)));
+ }, wait);
+ b.timer.unref?.();
+}
+
+async function ambientFire(b: Buf) {
+ const s = collabSettings(), c = credential(b.space, b.channel.id);
+ if (!c?.enabled || c.appId !== b.c.appId) return;
+ const live = b.items.filter(x => !(db.prepare('SELECT task_id FROM chat_messages WHERE id=?').get(x.rowId) as any)?.task_id);
+ const humans = live.filter(x => x.m.senderType !== 'app' && x.m.senderId !== c.ownerId && !trivial(x.m.text));
+ if (!humans.length) return;
+ const chatId = humans[0].m.chatId, since = new Date(Date.now() - DAY_MS).toISOString();
+ if (db.prepare("SELECT 1 FROM tasks WHERE status IN ('queued','running') AND json_extract(origin,'$.chatId')=? LIMIT 1").get(chatId)) return;
+ const recent: any = db.prepare("SELECT COUNT(*) n,MAX(created) last FROM tasks WHERE json_extract(origin,'$.chatId')=? AND json_extract(origin,'$.ambient')=1 AND created>?").get(chatId, since);
+ if (recent.n >= s.ambientDailyMax) return;
+ if (recent.last && Date.now() - Date.parse(recent.last) < s.ambientMinutes * 60e3) return;
+ const last = humans[humans.length - 1].m;
+ const globalGroup = !!b.channel.globalGroups && globalGroupAllowed(b.space, b.channel.id, c, chatId);
+ const space = globalGroup ? 'private' : b.space;
+ const origin = {
+  platform: b.channel.id, msgTime: last.created, configSpace: b.space, appId: c.appId, senderId: last.senderId, senderName: last.senderName,
+  senderType: last.senderType, chatId, messageId: last.messageId, threadId: last.threadId || null, isPrivate: false, globalGroup,
+  isOwner: last.senderId === c.ownerId, implicit: true, ambient: true,
+ };
+ const lines = live.map(x => {
+  const tags = `${x.m.senderType === 'app' ? '〔agent〕' : ''}${x.m.threadId ? '〔话题〕' : ''}`;
+  return `- ${x.m.senderName || x.m.senderId}${tags}：${x.m.text.replace(/\s+/g, ' ').slice(0, 300)}`;
+ }).join('\n');
+ const id = await taskCreate(space, '旁听：' + last.text.replace(/\s+/g, ' ').slice(0, 60), `群里刚才这几条没有 @ 你、也没提到你：\n${lines}`, 'qa', origin, true);
+ for (const x of live) db.prepare('UPDATE chat_messages SET task_id=? WHERE id=? AND task_id IS NULL').run(id, x.rowId);
+}

@@ -1,3 +1,4 @@
+import {instance} from '../instance.ts';
 import {observe, requestId} from '../observe.ts';
 import Fastify from 'fastify';
 import {useSaveDoc} from '../tasks/maintenance.ts';
@@ -32,22 +33,49 @@ function taskOfToken(req:any):string|null{
 }
 // At most one write per task every 30 s: a busy run makes many calls a minute.
 const BEAT_EVERY_MS=30e3;
+const LAST_BEAT_MAX=5000;
 const lastBeat=new Map<string,number>();
 function beat(id:string){
- if(Date.now()-(lastBeat.get(id)||0)<BEAT_EVERY_MS)return;
- lastBeat.set(id,Date.now());
- db.prepare("UPDATE tasks SET heartbeat_at=? WHERE id=? AND status='running'").run(new Date().toISOString(),id);
+ const t=Date.now();
+ if(t-(lastBeat.get(id)||0)<BEAT_EVERY_MS)return;
+ const info=db.prepare("UPDATE tasks SET heartbeat_at=? WHERE id=? AND status='running'").run(new Date(t).toISOString(),id);
+ if(!info.changes){lastBeat.delete(id);return;}
+ lastBeat.delete(id);
+ lastBeat.set(id,t);
+ while(lastBeat.size>LAST_BEAT_MAX){
+  const oldest=lastBeat.keys().next().value;
+  if(oldest===undefined)break;
+  lastBeat.delete(oldest);
+ }
 }
 /** Where the broker listens: the task network's gateway (deploy/), or $HERALD_BROKER_HOST (e.g. 127.0.0.1 for local development without Docker networks). */
-const BROKER_HOST=process.env.HERALD_BROKER_HOST||'172.30.77.1';
-function guestRelay(){const s=net.createServer(c=>{const up=net.connect(18761,BROKER_HOST);c.pipe(up);up.pipe(c);const close=()=>{c.destroy();up.destroy();};c.on('error',close);up.on('error',close);});s.on('error',()=>setTimeout(guestRelay,60000));s.listen(18761,GUEST_GW);}
+const BROKER_HOST=instance.brokerHost;
+let relayServer:net.Server|null=null;
+let relayStopped=false;
+let guestForwardTimer:any=null;
+let outboxTimer:any=null;
+let maintenanceTimer:any=null;
+function guestRelay(){
+ if(relayStopped)return;
+ const s=net.createServer(c=>{const up=net.connect(instance.brokerPort,BROKER_HOST);c.pipe(up);up.pipe(c);const close=()=>{c.destroy();up.destroy();};c.on('error',close);up.on('error',close);});
+ relayServer=s;
+ s.on('error',()=>{if(!relayStopped)setTimeout(guestRelay,60000).unref();});
+ s.listen(instance.brokerPort,GUEST_GW);
+}
 // On shutdown the broker stops taking connections (executors retry refused ones) and lets requests already running
 // finish, so a tool call in flight is not cut by a deploy.
 let brokerApp:any=null;
-export async function stopBroker(){await brokerApp?.close();}
+export async function stopBroker(){
+ relayStopped=true;
+ if(guestForwardTimer){clearInterval(guestForwardTimer);guestForwardTimer=null;}
+ if(outboxTimer){clearInterval(outboxTimer);outboxTimer=null;}
+ if(maintenanceTimer){clearInterval(maintenanceTimer);maintenanceTimer=null;}
+ if(relayServer){try{relayServer.close();}catch{}relayServer=null;}
+ await brokerApp?.close();
+}
 /** Whether the broker is up (for /health). */
 export const brokerListening=()=>!!brokerApp?.server?.listening;
-export async function startRuntime(save:any){useSaveDoc(save);if(!getSetting('episodesBackfill',null)){try{const n=backfillEpisodes();setSetting('episodesBackfill',{at:now(),n});}catch(e:any){console.error('[memory backfill]',String(e?.message||e).slice(0,200));}}guestRelay();startGuestForwards(GUEST_GW);setInterval(()=>startGuestForwards(GUEST_GW),300000);const broker=brokerApp=Fastify({logger:false,bodyLimit:8*1024*1024,genReqId:requestId});observe(broker,'broker');
+export async function startRuntime(save:any){useSaveDoc(save);if(!getSetting('episodesBackfill',null)){try{const n=backfillEpisodes();setSetting('episodesBackfill',{at:now(),n});}catch(e:any){console.error('[memory backfill]',String(e?.message||e).slice(0,200));}}guestRelay();startGuestForwards(GUEST_GW);guestForwardTimer=setInterval(()=>startGuestForwards(GUEST_GW),300000);guestForwardTimer.unref?.();const broker=brokerApp=Fastify({logger:false,bodyLimit:8*1024*1024,genReqId:requestId});observe(broker,'broker');
  recoverApprovalWaits();
  // Liveness (core/tasks/liveness.ts): every call with a task's token is a heartbeat, and a call in flight keeps the
  // task alive however long it takes.
@@ -66,12 +94,12 @@ export async function startRuntime(save:any){useSaveDoc(save);if(!getSetting('ep
  mountBrokerRoutes(broker,{worker});
  // Model relays and other broker routes of the harnesses (harnesses/<id>/harness.ts).
  mountHarnessBrokerRoutes(broker,{worker});
- await broker.listen({host:BROKER_HOST,port:18761});
+ await broker.listen({host:BROKER_HOST,port:instance.brokerPort});
  onEnqueue(()=>void deliverOutbox().catch(()=>{}));onApproved(kick);
  onApprovalRequest((text,ref,taskId)=>{enqueue(ownerInboxFor(taskId?db.prepare('SELECT origin FROM tasks WHERE id=?').get(taskId):null),text,{kind:'opapproval',ref,taskId});});
- onApprovedAfterEnd((row,t)=>void taskCreate(t.space_id,'已批准的操作：'+t.title.slice(0,50),approvedOpPrompt(row,t),'work',JSON.parse(t.origin),true,t.session_key).catch(e=>event('error',`批准后的执行没能开始（${row.id}）：${String(e.message).slice(0,200)}`,t.space_id,t.id)));
- setInterval(()=>{void deliverOutbox().catch(()=>{});},3000).unref();
- setInterval(()=>{void scheduledMaintenance().catch(e=>event('error',String(e.message).slice(0,300)));},30000).unref();
+ onApprovedAfterEnd((row,t)=>void taskCreate(t.space_id,'已批准的操作：'+t.title.slice(0,50),approvedOpPrompt(row,t),'work',JSON.parse(t.origin),true,t.session_key,row).catch(e=>event('error',`批准后的执行没能开始（${row.id}）：${String(e.message).slice(0,200)}`,t.space_id,t.id)));
+ outboxTimer=setInterval(()=>{void deliverOutbox().catch(()=>{});},3000);outboxTimer.unref?.();
+ maintenanceTimer=setInterval(()=>{void scheduledMaintenance().catch(e=>event('error',String(e.message).slice(0,300)));},30000);maintenanceTimer.unref?.();
 }
 
 /** The turn that performs an operation the owner approved after the task asking for it had ended. */

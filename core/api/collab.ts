@@ -4,6 +4,7 @@ import {getSetting, setSetting, event} from '../store.ts';
 import {pollNow} from '../conversation/connectors.ts';
 import {collabState, saveCollabSettings} from '../conversation/collab.ts';
 
+import {requireRole, readableSpaces} from '../auth/guard.ts';
 import type {FastifyInstance} from 'fastify';
 
 export function collabRoutes(app: FastifyInstance) {
@@ -12,15 +13,21 @@ export function collabRoutes(app: FastifyInstance) {
 // ---------------------------------------------------------------------------------------------
 
 app.put('/api/preferences', async (req) => {
+ requireRole(req, ['owner', 'admin']);
  const p = z.object({briefTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)}).parse(req.body);
  setSetting('preferences', {...getSetting('preferences', {}), ...p});
  event('config', '运行偏好已更新');
  return {ok: true};
 });
 
-app.get('/api/collab', async () => collabState());
+app.get('/api/collab', async (req, reply) => {
+ const actor = requireRole(req, ['owner', 'admin']);
+ if (readableSpaces(actor).length !== actor.spaces.length) return reply.code(403).send({error: '群协作需要完整的空间权限'});
+ return collabState(actor.isOwner);
+});
 
 app.put('/api/collab/settings', async (req) => {
+ requireRole(req, ['owner', 'admin']);
  const effort = z.enum(['low', 'medium', 'high', 'xhigh', 'max']);
  const p = z.object({
   pollSeconds: z.number().int().min(30).max(1800),
@@ -46,7 +53,8 @@ app.put('/api/collab/settings', async (req) => {
  return {ok: true};
 });
 
-app.post('/api/collab/poll', async () => {
+app.post('/api/collab/poll', async (req) => {
+ requireRole(req, ['owner', 'admin']);
  await pollNow();
  return {ok: true};
 });

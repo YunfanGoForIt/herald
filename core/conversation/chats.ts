@@ -3,6 +3,7 @@
 // to (sessionBase, sessionKeyFor). Part of the collab facade (collab.ts).
 import {db, event, hash, collabSettings, rotateSession, sessionGeneration} from '../store.ts';
 import {OWNER, profile, localTime} from '../profile.mjs';
+import {sourceOf, taskAuthority, taskOrigin} from '../access/authority.ts';
 const OWNER_NAMES=new Set([OWNER,profile.owner?.nickname,...(profile.owner?.aliases||[])].filter(Boolean).map((x:string)=>x.toLowerCase()));
 const escapeRe=(s:string)=>s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
 
@@ -44,10 +45,15 @@ export function record(space:string,appId:string,m:Inbound,botOpenId:string,owne
   if(!existing.sender_name&&m.senderName)db.prepare('UPDATE chat_messages SET sender_name=? WHERE id=?').run(m.senderName,id);
   return {row:existing,fresh:false,implicitThread:false};
  }
- const repliedTo:any=m.replyTo?db.prepare('SELECT * FROM outbox WHERE platform_message_id=?').get(m.replyTo):null;
+ // Some channels address the owner's DM by open ID alone, before a chat ID is known.
+ const repliedTo:any=m.replyTo?db.prepare(`SELECT * FROM outbox WHERE platform_message_id=?
+  AND json_extract(origin,'$.appId')=? AND (json_extract(origin,'$.chatId')=?
+   OR (?=1 AND json_extract(origin,'$.ownerDM')=1 AND json_extract(origin,'$.openId')=?))`)
+  .get(m.replyTo,appId,m.chatId,m.isPrivate&&ownerId&&m.senderId===ownerId?1:0,m.senderId):null;
  // A topic thread Herald has answered in is a conversation with Herald: follow-ups there need no @.
  const inOurThread=!!m.threadId
-  &&!!db.prepare('SELECT 1 FROM chat_messages WHERE thread_id=? AND sender_id=? LIMIT 1').get(m.threadId,botOpenId);
+  &&!!db.prepare('SELECT 1 FROM chat_messages WHERE app_id=? AND chat_id=? AND thread_id=? AND sender_id=? LIMIT 1')
+   .get(appId,m.chatId,m.threadId,botOpenId);
  // A thread follow-up that @s someone else (another bot or person) is for them, not for Herald. Other agents chatting in
  // the topic without an @ are overheard: Herald reads them and stays silent unless it has something to add.
  const toOthers=m.mentions.some(x=>x!==botOpenId)&&!m.mentions.includes(botOpenId);
@@ -69,7 +75,8 @@ export function record(space:string,appId:string,m:Inbound,botOpenId:string,owne
  const implicit=!m.system&&!addressed&&!m.isPrivate&&m.senderId!==botOpenId
   &&((!fromOwner&&(forOwner||(inOurThread&&!toOthers)))||(!!names&&names.test(plain)));
  db.prepare(INSERT_MESSAGE).run(
-  id,space,appId,m.chatId,m.messageId,m.senderId,m.senderName,m.senderType,m.text.slice(0,MAX_STORED_TEXT),JSON.stringify(m.mentions),
+  id,space,appId,m.chatId,m.messageId,m.senderId,m.senderName,m.senderType,
+  fromOwner && m.isPrivate && ['question','ask'].includes(repliedTo?.kind) ? '【本人私信答复】' : m.text.slice(0,MAX_STORED_TEXT),JSON.stringify(m.mentions),
   m.replyTo||null,m.threadId||null,m.created,m.source,addressed?1:0,forOwner?1:0,implicit?1:0,
  );
  registerChat(appId,space,m.chatId,{kind:m.isPrivate?'p2p':undefined,last_message:m.created});
@@ -87,6 +94,7 @@ const CONTEXT_THREAD_MAX=6000;
 const RECENT_SQL='SELECT * FROM chat_messages WHERE app_id=? AND chat_id=? AND created<=? AND created>? ORDER BY created DESC LIMIT ?';
 const THREAD_SQL='SELECT * FROM (SELECT * FROM chat_messages WHERE app_id=? AND chat_id=? AND thread_id=? ORDER BY created DESC LIMIT 29) '
  +'UNION SELECT * FROM (SELECT * FROM chat_messages WHERE app_id=? AND chat_id=? AND thread_id=? ORDER BY created LIMIT 1) ORDER BY created';
+const THREAD_INC_SQL='SELECT * FROM chat_messages WHERE app_id=? AND chat_id=? AND thread_id=? AND created<=? AND created>? ORDER BY created DESC LIMIT 29';
 
 // One message as the model sees it: time, (topic,) sender name and open_id, text.
 function contextLine(r:any,tag=false){
@@ -101,8 +109,12 @@ function contextLine(r:any,tag=false){
 export function chatContext(appId:string,chatId:string,beforeIso:string,threadId?:string|null,sinceIso?:string|null){
  const limit=collabSettings().contextMessages;
  const rows=(db.prepare(RECENT_SQL).all(appId,chatId,beforeIso,sinceIso||'',limit) as any[]).reverse();
- // The topic's first message plus its latest replies (a long topic used to show only its first 30).
- const thread=threadId?(db.prepare(THREAD_SQL).all(appId,chatId,threadId,appId,chatId,threadId) as any[]):[];
+ // Warm continuation turns attach only incremental new thread replies; fresh sessions include root + latest 29.
+ const thread=threadId
+  ?(sinceIso
+   ?(db.prepare(THREAD_INC_SQL).all(appId,chatId,threadId,beforeIso,sinceIso) as any[]).reverse()
+   :(db.prepare(THREAD_SQL).all(appId,chatId,threadId,appId,chatId,threadId) as any[]))
+  :[];
  // In the whole-chat view, replies from different topics interleave; the tag says which topic each belongs to.
  let text=rows.map(r=>contextLine(r,true)).join('\n');
  if(text.length>CONTEXT_RECENT_MAX)text='…\n'+text.slice(-CONTEXT_RECENT_MAX);
@@ -116,13 +128,36 @@ export function chatContext(appId:string,chatId:string,beforeIso:string,threadId
 }
 // One session per chat (per topic thread when there is one); after a quiet gap a new message starts a fresh episode.
 export function sessionBase(space:string,origin:any){
- if(!origin?.chatId)return '';
+ if(!origin?.chatId||(origin.implicit&&!origin.escalated))return '';
  const thread=origin.threadId?[origin.threadId]:[];
  const parts=[space,origin.platform,origin.appId,origin.chatId,!!origin.isPrivate,!!origin.globalGroup,...thread];
  return hash(JSON.stringify(parts)).slice(0,24);
 }
-const THREAD_SESSION_SQL="SELECT t.session_key k FROM chat_messages m JOIN outbox o ON o.platform_message_id=m.message_id "
- +"JOIN tasks t ON t.id=o.task_id WHERE m.thread_id=? AND t.space_id=? AND t.session_key IS NOT NULL ORDER BY m.created LIMIT 1";
+// A public quote identifies the message, not who may continue a worker or its private branch.
+// An approval is good for one request, so even its original sender cannot extend it.
+export function canContinueChat(source: any, target: any): boolean {
+ if (!source || !target || source.space_id !== target.space_id || source.mode !== target.mode || source.mode === 'distill') return false;
+ const a = taskOrigin(source), b = taskOrigin(target);
+ if (!a.appId || !a.chatId || !a.senderId || !a.platform || sourceOf(a) !== 'chat' || sourceOf(b) !== 'chat') return false;
+ if (a.ownerApproved || b.ownerApproved || a.approvedOperation || b.approvedOperation || a.test || b.test) return false;
+ if (a.ownerAnswerId || b.ownerAnswerId || a.answeredByOwner || b.answeredByOwner) return false;
+ if (source.session_key?.startsWith('listen-') || target.session_key?.startsWith('listen-')) return false;
+ return a.chatId === b.chatId && a.appId === b.appId && a.platform === b.platform && a.senderId === b.senderId
+  && !!a.isPrivate === !!b.isPrivate && !!a.globalGroup === !!b.globalGroup && !!a.isOwner === !!b.isOwner
+  && (a.senderType === 'app') === (b.senderType === 'app')
+  && taskAuthority(source) === taskAuthority(target);
+}
+const THREAD_SESSION_SQL=`SELECT t.session_key k FROM chat_messages m JOIN outbox o ON o.platform_message_id=m.message_id
+ JOIN tasks t ON t.id=o.task_id WHERE m.thread_id=? AND m.app_id=? AND m.chat_id=? AND t.space_id=?
+ AND t.mode!='distill' AND t.session_key IS NOT NULL AND t.session_key NOT GLOB 'listen-*'
+ AND json_extract(t.origin,'$.appId')=m.app_id AND json_extract(t.origin,'$.chatId')=m.chat_id
+ AND json_extract(t.origin,'$.platform')=? AND json_extract(t.origin,'$.senderId')=?
+ AND NOT coalesce(json_extract(t.origin,'$.implicit'),0) AND NOT coalesce(json_extract(t.origin,'$.escalated'),0)
+ AND NOT coalesce(json_extract(t.origin,'$.ownerApproved'),0)
+ AND NOT coalesce(json_extract(t.origin,'$.answeredByOwner'),0) AND json_extract(t.origin,'$.approvedOperation') IS NULL
+ AND NOT EXISTS(SELECT 1 FROM tasks history WHERE history.session_key=t.session_key AND history.space_id=t.space_id
+  AND coalesce(history.taint,'[]') NOT IN ('','[]'))
+ ORDER BY m.created LIMIT 1`;
 
 const CACHE_WARM_MS=60*60e3;
 export const COLD_KEEP_TOKENS=60000;
@@ -134,10 +169,13 @@ function coldAndBig(last:any){
  return context>COLD_KEEP_TOKENS;
 }
 export const sessionKeyFor=(space:string,origin:any,fallback:string)=>{
+ // Overheard rounds run in an isolated lightweight session so they stay on the cheap listen model,
+ // never serialize behind main-chat tasks, and never disturb the main conversation's prompt cache.
+ if(origin?.implicit&&!origin?.escalated)return 'listen-'+String(fallback||'').slice(0,12);
  const base=sessionBase(space,origin);
 
- if(origin?.threadId){
-  const r:any=db.prepare(THREAD_SESSION_SQL).get(origin.threadId,space);
+ if(origin?.threadId&&origin.senderId){
+  const r:any=db.prepare(THREAD_SESSION_SQL).get(origin.threadId,origin.appId,origin.chatId,space,origin.platform,origin.senderId);
   if(r?.k){
    const g=base?sessionGeneration(base):0;
    return g?`${r.k}-r${g}`:r.k;
@@ -153,3 +191,15 @@ export const sessionKeyFor=(space:string,origin:any,fallback:string)=>{
  return key();
 };
 export const local=(iso:string)=>localTime(iso);
+
+/** A quote or transfer may target a fork only in the chat's current generation. */
+export function currentChatBranch(task: any): boolean {
+ const key = task?.session_key;
+ if (!key) return false;
+ const origin = taskOrigin(task);
+ const current = sessionKeyFor(task.space_id, origin, task.id);
+ if (key !== current && !key.startsWith(current + '~')) return false;
+ if (origin.isOwner && origin.isPrivate) return true;
+ return !db.prepare(`SELECT 1 FROM tasks WHERE space_id=? AND session_key IN (?,?)
+  AND coalesce(taint,'[]') NOT IN ('','[]') LIMIT 1`).get(task.space_id, key, current);
+}

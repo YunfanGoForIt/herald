@@ -8,9 +8,9 @@
 // (Channel.preload): Feishu by message resource keys, QQ by URLs on the message, WeChat by media keys.
 import {existsSync, readdirSync} from 'node:fs';
 import {join} from 'node:path';
-import {db} from '../store.ts';
+import {db, root} from '../store.ts';
 import {channelOf} from '../channel.ts';
-import {sessionHome} from '../container/files.ts';
+import {readFileIn, sessionHome, writeFileIn} from '../container/files.ts';
 
 db.exec('CREATE TABLE IF NOT EXISTS task_attachments(task_id TEXT NOT NULL,message_id TEXT NOT NULL,key TEXT NOT NULL,kind TEXT NOT NULL,name TEXT,path TEXT,earlier INTEGER NOT NULL DEFAULT 0,created TEXT NOT NULL,PRIMARY KEY(task_id,key)); CREATE INDEX IF NOT EXISTS task_attachments_message ON task_attachments(message_id)');
 export const EARLIER_MS=10*60e3;
@@ -32,9 +32,32 @@ export function earlierMessages(t:any,row:any){
   .all(row.app_id,row.chat_id,row.sender_id,row.message_id,row.created,since,...(thread?[thread]:[]),t.id,t.id) as any[];
 }
 
+export const MAX_WEB_IMAGE_BYTES = 8 * 1024 * 1024;
+export const SAFE_UPLOAD_FILE_RE = /^[a-f0-9-]+\.(png|jpg|jpeg|webp|gif)$/;
+export const webUploadDir = (spaceId: string) => join(root, 'spaces', spaceId, 'web-uploads');
+export const webUploadUrl = (spaceId: string, file: string) => `/api/chat/uploads/${encodeURIComponent(spaceId)}/${file}`;
+
+// Stage only the referenced files in the session, including after a fork or retry. Never use
+// an absolute host path from the task record as a source or mount the whole upload directory.
+function preloadWebImages(spaceId: string, images: {url: string}[], home: string): string[] {
+ const dir = webUploadDir(spaceId);
+ return images.map(image => {
+  const file = String(image.url).split('/').pop() || '';
+  if (!SAFE_UPLOAD_FILE_RE.test(file) || image.url !== webUploadUrl(spaceId, file)) {
+   throw new Error('图片不属于本次对话的空间');
+  }
+  const rel = `downloads/${file}`;
+  writeFileIn(home, rel, readFileIn([dir], join(dir, file), MAX_WEB_IMAGE_BYTES));
+  return `/session/${rel}`;
+ });
+}
+
 /** Downloads the request's attachments through its channel (Channel.preload); returns the images (handed to the
  *  harness as images). */
 export async function preloadAttachments(t:any,origin:any,home:string):Promise<string[]>{
+ if ((origin.platform === 'dashboard' || origin.platform === 'web') && origin.webImages?.length) {
+  return preloadWebImages(t.space_id, origin.webImages, home);
+ }
  return (await channelOf(origin.platform)?.preload?.(t,origin,home))||[];
 }
 /** The 【附件】 note for a task's prompt: files that came with the request, and what was sent just before it. */

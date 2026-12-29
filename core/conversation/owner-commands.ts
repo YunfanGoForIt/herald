@@ -1,12 +1,11 @@
 // The owner's side of a chat: token and usage reports, trivial messages (greetings and acks get a reaction, not a
-// run), owner commands (/状态, /成员办事, /新会话, /批准 …) and deciding a waiting request (decide).
+// run), owner commands (/状态, /新会话, /批准 …) and deciding a waiting request (decide).
 // Part of the collab facade (collab.ts).
 import {channelOf} from '../channel.ts';
 import {db, getSetting, event, now, collabSettings, rotateSession} from '../store.ts';
 import {allHarnesses, harnessDown, harnessOf, harnessOrder, limitedUntil, mainHarness} from '../harness.ts';
 import {statusLines} from '../extensions.ts';
 import {AGENT, OWNER, profile, localTime} from '../profile.mjs';
-import {setMemberWork} from '../access/index.ts';
 import {DAY_MS, sessionBase} from './chats.ts';
 import {enqueue, esc} from './outbound.ts';
 import {cacheHitRate, cacheReadOf, cacheWriteOf, realAnthropicCostUsd} from '../usage-model.ts';
@@ -132,13 +131,6 @@ function statusReport(){
   `看板：${dashboard}`,
  ].join('\n');
 }
-function memberWorkCommand(arg:string,ctx:{space:string,origin:any}){
- const on=!/^(关|off|关闭|停)/.test(arg);
- const chat=/本群|群/.test(arg)&&ctx.origin.chatId;
- setMemberWork(chat?'chat':'space',chat?ctx.origin.chatId:ctx.space,on);
- if(on)return `已开启：${chat?'本群':'这个公司所有群'}的成员找 ${AGENT} 办事会直接做（飞书文档、表格、消息等），不再逐条等你批准；代码推送、付费资源和对外提交仍需你批准。关闭：/成员办事 关`;
- return `已关闭${chat?'本群':'这个公司'}的成员办事授权，成员的修改类请求重新需要你批准。`;
-}
 function decisionCommand(head:string,arg:string,space:string){
  const t=findPending(space,arg);
  if(!t)return arg?'没有找到对应的待批准请求。':'当前没有唯一的待批准请求，请附上任务 ID 前几位。';
@@ -150,7 +142,6 @@ export function ownerCommand(command:string,ctx:{space:string,origin:any,session
  const [head,...rest]=command.trim().split(/\s+/);
  const arg=rest.join(' ');
  if(['/状态','/用量','/usage','/status'].includes(head))return statusReport();
- if(head==='/成员办事')return memberWorkCommand(arg,ctx);
  if(head==='/新会话'||head==='/reset'){
   rotateSession(ctx.sessionBase);
   return '已为此会话开启新上下文；历史记录与资料保留，可按需检索。';
@@ -167,10 +158,19 @@ function findPending(space:string,prefix:string){
 // The scheduler registers itself so an approved task starts at once.
 let approvedHook:(()=>void)|null=null;
 export function onApproved(fn:()=>void){approvedHook=fn;}
+/** The owner's explicit approval applies to this request only. Legacy paused requests
+ * without a grant need this same transition, never a generic resume. */
+export function approveRequest(id: string, approvedBy: string) {
+ const ts = now();
+ const changed = db.prepare(`UPDATE tasks SET status='queued',approved=?,updated=?,error='',
+  origin=json_set(origin,'$.ownerApproved',json('true'),'$.approvedBy',?,'$.delegated',json('false'))
+  WHERE id=? AND (status='awaiting_approval' OR (status IN ('paused','blocked') AND approved IS NULL))`)
+  .run(ts, ts, approvedBy, id);
+ if (!changed.changes) throw Object.assign(new Error('任务不再等待批准'), {statusCode: 409});
+}
 export function decide(t:any,approve:boolean){
  if(approve){
-  // ownerApproved: he approved this very request (not a standing member-work grant), so it may write out like his own work.
-  db.prepare("UPDATE tasks SET status='queued',approved=?,origin=json_set(origin,'$.ownerApproved',json('true'),'$.delegated',json('false')),updated=? WHERE id=?").run(now(),now(),t.id);
+  approveRequest(t.id, 'owner');
   event('approval','本人已批准任务',t.space_id,t.id);
   approvedHook?.();
  }else{

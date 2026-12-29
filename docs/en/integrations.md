@@ -364,7 +364,7 @@ The signed bytes must be exactly the bytes sent: serialise first, sign that stri
 
 ### Running it locally
 
-Start a local service with the extension loaded (`HERALD_EXTENSIONS=<path>/extensions/acme`, with a `core` symlink two levels up; see [extensions.md](extensions.md#24-writing-the-extension-outside-the-kernel-tree)). Then:
+Start a local service with the extension loaded (`HERALD_EXTENSIONS=<path>/extensions/acme`, using `@herald/sdk`; see [extensions.md](extensions.md#24-writing-the-extension-outside-the-kernel-tree)). Then:
 
 **1. An owner CLI key** (only in a temporary data directory; on a real deployment the owner gets his key with `herald login`):
 

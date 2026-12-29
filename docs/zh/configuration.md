@@ -72,6 +72,8 @@ GitHub 令牌是文件：`<数据目录>/secrets/github-token`（细粒度，个
 | `network.intranetRepair` | `[]` | 可选的修复命令（argv 数组，在主机上运行），检查失败时先试一次，例如把 VPN 客户端重新打开的脚本；它输出的最后一行写进事件。为空则只提醒。 |
 | `network.ownerWrite` | `false` | 主人写入出口，默认关闭；见下文。 |
 
+Herald 0.2.0 将内网探测迁移到随附的 `intranet` 扩展。配置了代理和 GitLab 主机后默认生效。如果使用 `extensions` 白名单，请加入 `"intranet"`。
+
 `deploy/egress/run.sh` 从 profile 读出 `intranetHosts`、`intranetProxy`、`companyHosts`、`ownerWrite`，以 `INTRANET_HOSTS`、`INTRANET_PROXY`、`COMPANY_HOSTS`、`OWNER_WRITE` 传给代理容器（同名环境变量可以覆盖）。改完要重新运行它。
 
 #### 主人写入出口

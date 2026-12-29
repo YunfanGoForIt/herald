@@ -1,0 +1,48 @@
+import {actorForUserId} from './actor.ts';
+import {requireSpaceAccess} from './guard.ts';
+import {db} from '../store.ts';
+import {ownerPrivateSeat} from '../access/who.ts';
+
+/** A worker token outlives the HTTP request and may span a scheduled wake.
+ * Recheck the applicant's current account and space membership on each use. */
+export function requireWebTaskAccess(task: any, origin: any) {
+ const actor = origin.userId && actorForUserId(origin.userId);
+ if (!actor || !task.approved || origin.isOwner || origin.webThread === 'main') {
+  throw Object.assign(new Error('网页任务未获批准或账号权限已变更'), {statusCode: 403});
+ }
+ return requireSpaceAccess({actor}, task.space_id, 'write');
+}
+
+/** Apply alongside the caller's existing space / CLI predicates. The two indexed
+ * branches cover Web tasks and owner dashboard threads, including older rows. */
+export function webHistoryFilter(task: any, column: 'id' | 'task_id') {
+ const origin = JSON.parse(task?.origin || '{}');
+ if (origin.platform === 'web') {
+  const own = `space_id=? AND json_extract(origin,'$.platform')='web' AND json_extract(origin,'$.ownerAnswerId') IS NULL
+    AND json_extract(origin,'$.userId')=? AND coalesce(json_extract(origin,'$.webThread'),'')!='main'`;
+  return {
+   sql: column === 'id' ? own : `task_id IN (SELECT id FROM tasks WHERE ${own})`,
+   params: [task.space_id, origin.userId],
+  };
+ }
+ if (ownerPrivateSeat(task)) return {sql: '1', params: []};
+ if (column === 'id') {
+  return {sql: `json_extract(origin,'$.webThread') IS NULL AND coalesce(json_extract(origin,'$.platform'),'')!='web'
+   AND json_extract(origin,'$.ownerAnswerId') IS NULL
+   AND NOT (coalesce(json_extract(origin,'$.answeredByOwner'),0) AND prompt LIKE '本人回复了你此前提出的问题。%')`, params: []};
+ }
+ return {
+  sql: `task_id NOT IN (
+   SELECT id FROM tasks WHERE json_extract(origin,'$.webThread') IS NOT NULL
+   UNION ALL SELECT id FROM tasks WHERE json_extract(origin,'$.platform')='web'
+   UNION ALL SELECT id FROM tasks WHERE json_extract(origin,'$.answeredByOwner')=1
+    AND (json_extract(origin,'$.ownerAnswerId') IS NOT NULL OR prompt LIKE '本人回复了你此前提出的问题。%')
+  )`,
+  params: [],
+ };
+}
+
+export function webTaskVisible(task: any, taskId: string): boolean {
+ const filter = webHistoryFilter(task, 'id');
+ return !!db.prepare(`SELECT 1 FROM tasks WHERE id=? AND ${filter.sql}`).get(taskId, ...filter.params);
+}

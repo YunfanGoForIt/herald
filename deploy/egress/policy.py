@@ -17,6 +17,7 @@
   Internal addresses stay refused, intranet hosts keep the read-only rule, and every write is logged.
   Without a valid credential this instance behaves exactly like the read-only one.
 """
+from collections import OrderedDict
 import base64
 import hashlib
 import hmac
@@ -68,6 +69,7 @@ READ = {"GET", "HEAD", "OPTIONS"}
 # The write-capable instance (EGRESS_MODE=rw, behind proxy auth that only the Herald server knows) is used by
 # server-mediated tools; it may write to intranet and company hosts only.
 WRITE_OK = os.environ.get("EGRESS_MODE") == "rw"
+TASK_PREFIX = os.environ.get("HERALD_INSTANCE") or "herald"
 OWNER_MODE = os.environ.get("EGRESS_MODE") == "owner"
 GRANTS = os.environ.get("EGRESS_GRANTS", "/grants/grants.json")
 
@@ -75,12 +77,29 @@ GRANTS = os.environ.get("EGRESS_GRANTS", "/grants/grants.json")
 METADATA = {"100.100.100.200", "169.254.169.254", "metadata.google.internal", "metadata"}
 
 
+GIT_UPLOAD_PACK_MAX_BYTES = 65536
+IP_CACHE_TTL = 20
+IP_CACHE_MAX = 500
+
+
 def internal_ip(value: str) -> bool:
+    raw = str(value or "").split("%", 1)[0].strip("[]")
     try:
-        ip = ipaddress.ip_address(value)
+        ip = ipaddress.ip_address(raw)
     except ValueError:
         return False
-    return ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified or str(ip) in METADATA or ip in ipaddress.ip_network("100.64.0.0/10")
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_multicast
+        or ip.is_unspecified
+        or str(ip) in METADATA
+        or ip in ipaddress.ip_network("100.64.0.0/10")
+    )
 
 
 def allowed(host: str) -> bool:
@@ -92,13 +111,36 @@ def allowed(host: str) -> bool:
     if internal_ip(host):
         return False
     try:
-        return not any(internal_ip(info[4][0]) for info in socket.getaddrinfo(host, None))
+        infos = socket.getaddrinfo(host, None)
+        if not infos:
+            return False
+        return not any(internal_ip(info[4][0]) for info in infos)
     except OSError:
-        return True
+        return False
+
+
+def valid_git_upload_pack(req) -> bool:
+    if req.method != "POST" or not req.path.split("?")[0].endswith("/git-upload-pack"):
+        return False
+    ctype = (req.headers.get("Content-Type") or req.headers.get("content-type") or "").lower().strip()
+    if not ctype.startswith("application/x-git-upload-pack-request"):
+        return False
+    cl = req.headers.get("Content-Length") or req.headers.get("content-length")
+    if cl is not None:
+        try:
+            n = int(cl)
+        except ValueError:
+            return False
+        if n < 0 or n > GIT_UPLOAD_PACK_MAX_BYTES:
+            return False
+    raw = getattr(req, "raw_content", None)
+    if raw is not None and len(raw) > GIT_UPLOAD_PACK_MAX_BYTES:
+        return False
+    return True
 
 
 _grants = {"mtime": None, "data": {}}
-_ips = {}
+_ips: "OrderedDict[str, tuple[str | None, float]]" = OrderedDict()
 _conns = {}
 
 
@@ -117,18 +159,30 @@ def grants() -> dict:
     return _grants["data"]
 
 
+def _prune_ip_cache(now: float) -> None:
+    expired = [k for k, (_, ts) in _ips.items() if now - ts >= IP_CACHE_TTL]
+    for k in expired:
+        _ips.pop(k, None)
+    while len(_ips) >= IP_CACHE_MAX:
+        _ips.popitem(last=False)
+
+
 def container_ip(name: str):
-    """The address of a task container on the Docker network (cached 20 s); None when it does not resolve."""
-    if not re.fullmatch(r"herald-[\w-]+", name or ""):
+    """The address of a task container on the Docker network (cached 20 s, bounded); None when it does not resolve."""
+    if not re.fullmatch(re.escape(TASK_PREFIX) + r"-[\w-]+", name or ""):
         return None
+    now = time.time()
     hit = _ips.get(name)
-    if hit and time.time() - hit[1] < 20:
+    if hit and now - hit[1] < IP_CACHE_TTL:
+        _ips.move_to_end(name)
         return hit[0]
     try:
         ip = socket.gethostbyname(name)
     except OSError:
         ip = None
-    _ips[name] = (ip, time.time())
+    _prune_ip_cache(now)
+    _ips[name] = (ip, now)
+    _ips.move_to_end(name)
     return ip
 
 
@@ -159,6 +213,31 @@ def deny(flow: http.HTTPFlow, why: str) -> None:
 
 
 class Egress:
+    def _peer_blocked(self, flow: http.HTTPFlow) -> bool:
+        server = getattr(flow, "server_conn", None)
+        if not server or getattr(server, "via", None):
+            return False
+        if known(flow.request.pretty_host.lower()):
+            return False
+        peer = getattr(server, "peername", None)
+        if peer and peer[0] and internal_ip(peer[0]):
+            return True
+        return False
+
+    def server_connect(self, data) -> None:
+        server = data.server
+        if INTRANET_PROXY and server.via == INTRANET_PROXY:
+            return
+        addr = server.address
+        if not addr or not addr[0]:
+            return
+        host = str(addr[0])
+        if known(host.lower()):
+            return
+        if not allowed(host):
+            server.error = "Herald egress: internal address"
+            ctx.log.info(f"deny server_connect {host} (internal address or dns failure)")
+
     def http_connect(self, flow: http.HTTPFlow) -> None:
         if not allowed(flow.request.host):
             return deny(flow, "internal address")
@@ -172,16 +251,18 @@ class Egress:
 
     def requestheaders(self, flow: http.HTTPFlow) -> None:
         req = flow.request
-        if not allowed(req.pretty_host):
+        if not allowed(req.pretty_host) or self._peer_blocked(flow):
             return deny(flow, "internal address")
         # Plain-HTTP requests carry the credential themselves; HTTPS ones were vouched for at CONNECT.
         task = _conns.get(flow.client_conn.id) or owner_grant(flow)
-        if task and task not in grants():  # the task ended while this connection stayed open
-            _conns.pop(flow.client_conn.id, None)
-            task = None
+        if task:  # the task ended or its grant expired while this connection stayed open
+            g = grants().get(task)
+            if not isinstance(g, dict) or g.get("expires", 0) / 1000 <= time.time():
+                _conns.pop(flow.client_conn.id, None)
+                task = None
         req.headers.pop("Proxy-Authorization", None)
         intranet = known(req.pretty_host.lower())
-        git_fetch = req.method == "POST" and req.path.split("?")[0].endswith("/git-upload-pack")
+        git_fetch = valid_git_upload_pack(req)
         if req.method in {"POST", "DELETE"} and mcp_endpoint(req.pretty_host, req.path):
             git_fetch = True  # same treatment: a declared write that the deployment approved
         if task and not intranet:
@@ -194,6 +275,20 @@ class Egress:
                         + ". To be allowed: the owner grants it (owner_config action=grant op=add what=[\"write:web\"], this chat, the askers); his own work requests can already write.")
         if INTRANET_PROXY and INTRANET and INTRANET.search(req.pretty_host.lower()):
             flow.server_conn.via = INTRANET_PROXY
+
+    def request(self, flow: http.HTTPFlow) -> None:
+        req = flow.request
+        if self._peer_blocked(flow):
+            return deny(flow, "internal address")
+        if flow.metadata.get("owner_task") or (WRITE_OK and known(req.pretty_host.lower())):
+            return
+        if req.method == "POST" and req.path.split("?")[0].endswith("/git-upload-pack") and not mcp_endpoint(req.pretty_host, req.path):
+            if not valid_git_upload_pack(req):
+                return deny(flow, "invalid git-upload-pack request (content-type or body size limit)")
+
+    def responseheaders(self, flow: http.HTTPFlow) -> None:
+        if self._peer_blocked(flow):
+            return deny(flow, "internal address")
 
     def websocket_start(self, flow: http.HTTPFlow) -> None:
         if flow.metadata.get("owner_task"):

@@ -50,12 +50,13 @@ function ensureRunning(task: any) {
 
 async function waitForDecision(task: any, tool: string, fp: string, summary: string, waitMs: number, opts: ApprovalOptions) {
  ensureRunning(task);
+ expireOperationApprovals();
  const granted = opts.op && !opts.anyTask ? grantedApproval(task, tool, opts.op, fp, summary) : null;
  if (granted) return granted;
  let row: any = opts.anyTask
   ? db.prepare("SELECT * FROM op_approvals WHERE tool=? AND fingerprint=? AND (status IN ('pending','approved') OR (status='rejected' AND task_id=?)) ORDER BY created DESC LIMIT 1").get(tool, fp, task.id)
   : db.prepare("SELECT * FROM op_approvals WHERE task_id=? AND tool=? AND fingerprint=? AND status IN ('pending','approved','rejected') ORDER BY created DESC LIMIT 1").get(task.id, tool, fp)
-   || sessionApproval(task, tool, fp);
+   || continuationApproval(task, tool, fp);
  if (!row) {
   // One open request per task and tool: the same delete re-asked with other flags must not flood the owner with requests.
   const open: any = db.prepare("SELECT id,summary FROM op_approvals WHERE task_id=? AND tool=? AND status='pending' AND created>=? ORDER BY created DESC LIMIT 1").get(task.id, tool, new Date(Date.now() - 6 * 3600e3).toISOString());
@@ -73,7 +74,8 @@ async function waitForDecision(task: any, tool: string, fp: string, summary: str
   row = db.prepare('SELECT * FROM op_approvals WHERE id=?').get(row.id);
  }
  if (row?.status === 'approved') {
-  const claim = db.prepare("UPDATE op_approvals SET status='used' WHERE id=? AND status='approved'").run(row.id);
+  const claim = db.prepare("UPDATE op_approvals SET status='used' WHERE id=? AND status='approved' AND created>?")
+   .run(row.id, approvalCutoff());
   if (claim.changes) return row.id as string;
   throw fail('这项批准已处理，请查看操作记录', 409);
  }
@@ -92,12 +94,14 @@ function grantedApproval(task: any, tool: string, op: string, fp: string, summar
  return id;
 }
 
-/** An approval granted to an earlier task of the same conversation: its asker had ended, so a later turn (the follow-up
- *  started on approval, or the owner's go-ahead) performs that same operation, so an approval is never left unrun. */
-function sessionApproval(task: any, tool: string, fp: string) {
- if (!task.session_key) return null;
+// Group sessions can contain multiple applicants. Only the designated continuation
+// may consume the original task's approval. Forks and unrelated messages cannot inherit it.
+function continuationApproval(task: any, tool: string, fp: string) {
+ const ref = JSON.parse(task.origin || '{}').approvedOperation;
+ if (!ref || ref.continuation !== task.id || !ref.id || !ref.task_id) return null;
  return db.prepare(`SELECT a.* FROM op_approvals a JOIN tasks t ON t.id=a.task_id
-  WHERE t.session_key=? AND a.tool=? AND a.fingerprint=? AND a.status='approved' ORDER BY a.created DESC LIMIT 1`).get(task.session_key, tool, fp);
+  WHERE a.id=? AND a.task_id=? AND t.space_id=? AND a.tool=? AND a.fingerprint=? AND a.status='approved'`)
+  .get(ref.id, ref.task_id, task.space_id, tool, fp);
 }
 
 const ENDED = ['complete', 'failed', 'blocked'];
@@ -106,10 +110,22 @@ let followUp: (row: any, task: any) => void = () => {};
 export function onApprovedAfterEnd(f: (row: any, task: any) => void) { followUp = f; }
 
 const APPROVAL_TTL_MS = 2 * 86400e3;
+const approvalCutoff = (ttl = APPROVAL_TTL_MS) => new Date(Date.now() - ttl).toISOString();
+
+/** A completed run can still be continued on approval. Only a missing or stopped
+ * task invalidates its pending operations before the shared deadline. */
+export function expireOperationApprovals(ttl = APPROVAL_TTL_MS) {
+ return Number(db.prepare(`UPDATE op_approvals SET status='expired',decided=?,note='审批超期或原任务已停止'
+  WHERE status IN ('pending','approved') AND (
+   created<=? OR NOT EXISTS (
+    SELECT 1 FROM tasks t WHERE t.id=op_approvals.task_id AND t.status NOT IN ('cancelled','paused')
+   )
+  )`).run(now(), approvalCutoff(ttl)).changes);
+}
 
 export function expireApprovals() {
- const before = new Date(Date.now() - APPROVAL_TTL_MS).toISOString();
- const ops = db.prepare("UPDATE op_approvals SET status='closed',decided=?,note='两天无人答复，自动作废' WHERE status IN ('pending','approved') AND created<?").run(now(), before).changes;
+ const before = approvalCutoff();
+ const ops = expireOperationApprovals();
  const requests = db.prepare("UPDATE tasks SET status='cancelled',error='两天没等到批准，自动作废',updated=? WHERE status='awaiting_approval' AND created<? "
   + "AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.task_id=tasks.id AND o.kind='approval')").run(now(), before).changes;
  return Number(ops) + Number(requests);
@@ -121,6 +137,7 @@ export function pendingApprovals() {
 
 /** The owner's decision on one request (id = the short code). */
 export function decideApproval(id: string, approve: boolean, note?: string) {
+ expireOperationApprovals();
  const row: any = db.prepare('SELECT * FROM op_approvals WHERE id=?').get(String(id).trim().toLowerCase());
  if (!row) throw fail('没有这个待批准操作', 404);
  if (row.status !== 'pending') throw fail(`这项操作已经${row.status === 'approved' || row.status === 'used' ? '批准' : '处理'}过了`, 409);

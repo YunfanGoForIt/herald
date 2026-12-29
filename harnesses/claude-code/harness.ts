@@ -4,13 +4,14 @@
 //
 // Entry points: the default export (the harness definition), claudeStatus (login/install/account state) and usageReset
 // (when a usage-limit message says the limit resets).
+import {instanceShmDir, loginUnitArgs} from '../../core/sdk-base.ts';
 import {existsSync, readFileSync, readlinkSync, writeFileSync} from 'node:fs';
 import {basename, join} from 'node:path';
 import {execFile, spawn} from 'node:child_process';
 import {promisify} from 'node:util';
 import {z} from 'zod';
 import {CLAUDE_BIN} from './bin.ts';
-import {brokerURL, credential, db, defineHarness, localTime, monthStart, profileEnv, root, tokenStats, tzOffset} from '../../core/sdk.ts';
+import {brokerURL, credential, db, defineHarness, localTime, monthStart, profileEnv, requireRole, root, tokenStats, tzOffset} from '../../core/sdk.ts';
 
 const exec = promisify(execFile);
 const DRIVER = join(import.meta.dirname, 'driver.mjs');
@@ -76,6 +77,7 @@ const harness = defineHarness({
   // Every role uses the work model unless the deployment (profile.models.defaults) or the owner's setting says otherwise.
   defaults: {work: 'claude-opus-5-5'},
   suggestions: ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']},
+ mcpTransports: ['stdio', 'http', 'sse'],
  launch: {where: 'host', driver: DRIVER},
  driverMarker: 'claude-code/driver.mjs',
  ready() {
@@ -132,18 +134,20 @@ const harness = defineHarness({
  },
  // Account login (subscription, never an API key): a helper unit drives `claude auth login`; the owner pastes the code.
  routes(app) {
-  app.post('/api/execution/claude/login', async (_req, reply) => {
+  app.post('/api/execution/claude/login', async (req, reply) => {
+   requireRole(req, ['owner', 'admin']);
    const s = claudeStatus();
    if (s.login?.phase === 'waiting_for_login' || s.login?.phase === 'starting') return s.login;
    if (!s.claudeInstalled) return reply.code(409).send({error: 'Claude Code 尚未安装'});
-   await exec('systemd-run', ['--unit=herald-claude-login', '--collect', '--property=UMask=0077', '--setenv=PATH=/usr/local/bin:/usr/bin:/bin',
+   await exec('systemd-run', [...loginUnitArgs('claude'), '--collect', '--property=UMask=0077', '--setenv=PATH=/usr/local/bin:/usr/bin:/bin',
     `--setenv=HERALD_PROFILE=${profileEnv().HERALD_PROFILE}`, '/usr/local/bin/node', join(import.meta.dirname, 'login.mjs')]);
    return {phase: 'starting'};
   });
   app.post('/api/execution/claude/login-code', async (req, reply) => {
+   requireRole(req, ['owner', 'admin']);
    const p = z.object({code: z.string().trim().min(1).max(4096)}).parse(req.body);
    if (claudeStatus().login?.phase !== 'waiting_for_login') return reply.code(409).send({error: '没有等待登录的 Claude Code 流程'});
-   writeFileSync('/dev/shm/herald-claude-login/code', p.code, {mode: 0o600});
+   writeFileSync(join(instanceShmDir('claude-login'), 'code'), p.code, {mode: 0o600});
    return {ok: true};
   });
  },

@@ -1,18 +1,20 @@
+import {builtinRole} from './tasks/role.ts';
 // Model and effort per task role, and what happens after a failed run (handleFailure): a takeover by the next harness
 // with a hand-over note, or a later retry. Part of the harness facade (harness.ts).
 import {db, credential, getSetting, setSetting, now, event, collabSettings, rotateSession} from './store.ts';
 import {TZ_LABEL, localTime, profile} from './profile.mjs';
 import {takeoverLines} from './extensions.ts';
-import {type Role, harnessLabel, harnessOf} from './harness-registry.ts';
-import {harnessOrder, limitedUntil, noticeOwner, ready, setLimited, takeover} from './harness-state.ts';
+import {type Role, harnessLabel, harnessOf, taskRoleMeta} from './harness-registry.ts';
+import {allowsRole, harnessOrder, limitedUntil, noticeOwner, ready, selectAvailable, setLimited} from './harness-state.ts';
 // ---- models and effort per task role
-const ROLE_EFFORT_DEFAULTS: Partial<Record<Role, string>> = {light: 'low', cli: 'medium', quiet: 'medium'};
-/** Effort per role: work and Q&A from the collaboration settings, the others from roleEfforts. */
+const ROLE_EFFORT_DEFAULTS: Partial<Record<Role, string>> = {listen: 'low', light: 'medium', cli: 'medium', work: 'medium'};
+/** Effort per role: work from the collaboration settings, others from roleEfforts (listen falls back to legacy qaEffort). */
 export function roleEffort(role: Role): string {
  const st: any = collabSettings();
  if (role === 'work') return st.workEffort;
- if (role === 'qa') return st.qaEffort;
- return (getSetting('roleEfforts', {}) || {})[role] || ROLE_EFFORT_DEFAULTS[role]!;
+ const efforts = getSetting('roleEfforts', {}) || {};
+ if (role === 'listen') return efforts.listen || st.qaEffort || ROLE_EFFORT_DEFAULTS.listen!;
+ return efforts[role] || ROLE_EFFORT_DEFAULTS[role] || taskRoleMeta(role)?.defaultEffort || st.workEffort;
 }
 export function setRoleEffort(role: Role, effort: string) {
  setSetting('roleEfforts', {...(getSetting('roleEfforts', {}) || {}), [role]: effort});
@@ -24,14 +26,15 @@ function profileModel(id: string, role: Role): string {
 }
 /** The model a harness uses for a role: the harness's own choice, then the owner's setting (per-role harnesses) or the
  *  connection's model, then the deployment's default (profile), then the harness's built-in default. */
-export function harnessModel(id: string, role: Role, space = 'private'): string {
+export function harnessModel(id: string, role: Role, space = 'private', snapshot?: {models: Record<string, string>; connectionModel?: string}): string {
  const h = harnessOf(id);
  if (!h) return '';
  const own = h.model?.(space, role);
  if (own) return own;
+ const perRoleModels = snapshot ? snapshot.models : (getSetting('harnessModels', {})?.[id] || {});
  const chosen = h.models?.perRole
-  ? (getSetting('harnessModels', {}) || {})[id]?.[role]
-  : h.connection && credential('private', h.connection.kind)?.model;
+  ? (perRoleModels[role] || (role === 'listen' ? (perRoleModels.quiet || perRoleModels.qa) : undefined))
+  : (snapshot ? snapshot.connectionModel : h.connection && credential('private', h.connection.kind)?.model);
  return chosen || profileModel(id, role) || h.models?.defaults?.[role] || h.models?.defaults?.work || '';
 }
 export function setHarnessModel(id: string, role: Role, model: string) {
@@ -84,17 +87,22 @@ ${said.length ? `它最后说的话：\n${said.slice(-3).map(c => '> ' + c).join
 ${goal}`;
 }
 /** The harness ready soonest among those (other than `cur`) that are only over their usage limit, if any. */
-function firstBack(cur: string) {
+function firstBack(cur: string, role?: Role) {
  return harnessOrder()
-  .filter(id => id !== cur && ready(id) && limitedUntil(id))
+  .filter(id => id !== cur && allowsRole(id, role) && limitedUntil(id) && ready(id))
   .sort((a, b) => Date.parse(limitedUntil(a)!) - Date.parse(limitedUntil(b)!))[0];
+}
+/** Use the same candidate selection as the initial launch, excluding the failed harness. */
+export function selectTakeover(task: any, cur: string, role?: Role): string | null {
+ return selectAvailable(task, role, cur);
 }
 /** Decides what happens to a task whose run failed. Returns a description of what was done, or null (the caller blocks it). */
 export function handleFailure(t: any, err: string, lastSaid: string): string | null {
  const cur = t.executor, h = harnessOf(cur);
  let failOrigin: any = {};
  try { failOrigin = JSON.parse(t.origin || '{}'); } catch {}
- const failRole: Role | undefined = failOrigin.cli ? 'cli' : undefined;
+ const lastRun = t.session_key && getSetting('sessionRuns', {})?.[t.session_key];
+ const failRole: Role = lastRun?.role || builtinRole(t, failOrigin);
  const requeue = (to: string, error: string, pin = false) => {
   // A failover pin holds for the run it was made for only (executorAuto; the scheduler drops it when it claims the task).
   const sql = `UPDATE tasks SET status='queued',executor=?,${pin ? "origin=json_set(origin,'$.executor',?,'$.executorAuto',json('true'))," : ''}prompt=?,error=?,next_wake=NULL,updated=? WHERE id=?`;
@@ -106,7 +114,7 @@ export function handleFailure(t: any, err: string, lastSaid: string): string | n
  if (auth) {
   const first = !limitedUntil(cur), until = new Date(Date.now() + AUTH_PAUSE_MS).toISOString();
   setLimited(cur, until);
-  const next = takeover(cur, failRole);
+  const next = selectTakeover(t, cur, failRole);
   if (first) {
    event('error', `${label(cur)} 账号不可用（${auth}），暂停使用 ${Math.round(AUTH_PAUSE_MS / 60e3)} 分钟`, t.space_id, t.id);
    // Only notify the owner when no other harness can take over — silent failover avoids 30-min DM spam.
@@ -126,9 +134,9 @@ export function handleFailure(t: any, err: string, lastSaid: string): string | n
  const reset = h?.limitReset?.(err, lastSaid) || null;
  if (reset) {
   setLimited(cur, reset);
-  const next = takeover(cur, failRole);
+  const next = selectTakeover(t, cur, failRole);
   if (next) {
-   requeue(next, `${label(cur)} 用量额度已用完（${TZ_LABEL} ${hhmm(reset)} 重置），改由 ${label(next)} 执行`);
+   requeue(next, `${label(cur)} 用量额度已用完（${TZ_LABEL} ${hhmm(reset)} 重置），改由 ${label(next)} 执行`, true);
    event('progress', `${label(cur)} 用量额度已用完，改由 ${label(next)} 执行`, t.space_id, t.id);
    return 'takeover';
   }
@@ -151,7 +159,7 @@ export function handleFailure(t: any, err: string, lastSaid: string): string | n
   return 'retry-fresh-session';
  }
  if (outage && !/^【执行器故障转/.test(String(t.error || ''))) {
-  const next = takeover(cur, failRole);
+  const next = selectTakeover(t, cur, failRole);
   if (next) {
    requeue(next, `【执行器故障转 ${label(next)}】${label(cur)} 的模型服务出错，改由 ${label(next)} 执行`, true);
    event('progress', `${label(cur)} 的模型服务出错，改由 ${label(next)} 执行`, t.space_id, t.id);
@@ -160,15 +168,15 @@ export function handleFailure(t: any, err: string, lastSaid: string): string | n
  }
  // The model's own safeguards refused this turn (e.g. a false positive on SSH/rsync work): another harness takes it.
  if (h?.refused?.(err)) {
-  const next = takeover(cur, failRole);
+  const next = selectTakeover(t, cur, failRole);
   if (next) {
-   requeue(next, `${label(cur)} 的安全审查误拦了这条，改由 ${label(next)} 执行`);
+   requeue(next, `${label(cur)} 的安全审查误拦了这条，改由 ${label(next)} 执行`, true);
    event('progress', `安全审查误拦，改由 ${label(next)} 执行`, t.space_id, t.id);
    return 'takeover';
   }
  }
  if (outage) {
-  const back = firstBack(cur);
+  const back = firstBack(cur, failRole);
   if (back) {
    const at = limitedUntil(back)!;
    db.prepare("UPDATE tasks SET status='scheduled',executor=?,origin=json_set(origin,'$.executor',?,'$.executorAuto',json('true')),error=?,next_wake=?,updated=? WHERE id=?")

@@ -91,14 +91,39 @@ broker 只存令牌的 SHA-256（`worker_tokens` 表），据此找到任务，�
 
 ### 2.4 在内核目录之外开发
 
-`index.ts` 用相对路径 `../../core/sdk.ts` 引用 SDK。在自己的仓库里开发时，把扩展放在 `<仓库>/extensions/<名字>/`，再建一个符号链接 `<仓库>/core -> <内核>/core`。Node 按真实路径解析模块，所以扩展和服务用的是同一份 `core/sdk.ts`（同一个数据库连接、同一套注册表）。做类型检查时还要把内核的 `channels`、`prompts`、`node_modules` 也链接过来，然后跑和 `scripts/check` 一样的 `tsc`：
+独立仓库可以直接开发全栈扩展。使用 Node 26，在已经安装依赖的 Herald 根目录执行以下命令。
 
 ```sh
-node_modules/.bin/tsc --noEmit --allowImportingTsExtensions --module nodenext --moduleResolution nodenext \
-  --target es2022 --lib es2023 --skipLibCheck --types node extensions/<名字>/*.ts 2>&1 | grep 'error TS' | grep -v TS7016
+node scripts/sdk.mjs init ../team-portal
+node scripts/sdk.mjs check ../team-portal
+export HERALD_EXTENSIONS="$(cd ../team-portal && pwd)"
+pnpm exec vite build
+pnpm start
 ```
 
-这样的文件夹用 `HERALD_EXTENSIONS=<仓库>/extensions/<名字>` 加载（第 15 节）。不要把它符号链接进内核的 `extensions/`：加载器会跳过符号链接。
+生成的项目提供一个团队门户页面、`GET /api/team-portal/summary` 和名为 `summary` 的服务。登录后访问 `/#/team-portal`，页面只统计当前账号能读的空间。例子会随模块启动，适合在独立开发实例试用。服务端使用 `@herald/sdk`，网页使用 `@herald/sdk/web`。运行时和 Vite 解析到当前宿主，同一个进程只有一套数据库、角色和扩展注册表。保留旧的 `#herald/sdk`、`@herald/web-sdk` 和仓库内相对路径。
+
+`check` 在宿主上校验清单、版本范围、入口语法和 TypeScript。它不执行扩展。若在独立仓库使用编辑器或单独做类型检查，到自动生成的扩展目录执行 `pnpm install`。生成的依赖指向本地压缩包。包内只有类型声明和包元数据，运行时由宿主提供。已有项目先运行 `node scripts/sdk.mjs pack ../team-portal/vendor` 生成本地声明包，再到扩展目录用 `pnpm add -D ./vendor/herald-sdk-0.2.0.tgz`。升级宿主后重新打包和检查。编译扩展时将 SDK 和 React 标记为外部依赖。
+
+`HERALD_EXTENSIONS` 接受扩展目录或只包含可信扩展的父目录，同一个值用于构建和启动。服务端按 `index.ts`、`index.mjs`、`index.js` 的顺序寻找入口。前端支持 `web/index.tsx`、`.jsx`、`.mjs` 和 `.js`。修改前端需要重新构建。扩展与控制服务同进程运行，只加载受信代码。
+
+**扩展的职责与权限**
+
+1. 将品牌、侧栏、导航、设置、登录页和业务页面放进 `defineWebExtension`。通过 `useExtensionState<T>(name)` 获取当前用户的状态，服务端在 `stateForActor(actor)` 中按权限过滤。全局 `state()` 仅供拥有完整空间权限的管理角色使用。
+2. 通过 `requireRole`、`requireSpaceAccess`、`requireTaskAccess` 守住接口，通过 `taskVisibility(actor, alias)` 筛选任务列表。模型角色由 `routeTask` 和 `selectHarness` 决定，权限由 `taskAuthority`、`can` 和 `must` 判断。原来依赖成员开关的逻辑改为判断当前任务是否为委托工作。
+3. 用 `onTaskEvent` 处理状态变更，用 `start({signal})` 绑定可取消资源。迁移方法必须同步，失败时该版本事务回滚。登录扩展先自行校验上游身份，再用 `startIdentitySession` 登录已绑定的本地账号。绑定由所有者在已登录的 POST 请求里完成，身份按提供方和租户区分。
+4. 将团队特有的技能评审或目录服务留在自己的扩展中。提供方通过 `services` 暴露有版本的契约，消费方按需查找并传入已验证身份。业务模块可独立升级，缺失或版本不兼容时 `getService` 返回 undefined，`requireService` 返回 503 错误。接口类型由两个扩展共享。
+
+```ts
+import {requireService, type Actor} from '@herald/sdk';
+
+interface Summary { summary(actor: Actor): {spaces: number} }
+export function visibleCount(actor: Actor) {
+  return requireService<Summary>('team-portal', 'summary', '^1.0.0').summary(actor).spaces;
+}
+```
+
+完整的跨仓库加载、接口权限和 Vite 构建示例见 `tests/external-sdk.test.mjs`。生命周期、身份和热替换用例见 `tests/sdk-backend.test.mjs`。
 
 ## 3. 目录结构
 
@@ -195,6 +220,32 @@ export default defineExtension({ /* 下面的字段全部可选 */ });
 
 `Worker` 是 broker 对调用者的描述：`{task_id, space_id, task, ...}`，其中 `w.task` 是 `tasks` 表的整行（`id`、`space_id`、`mode`、`approved`、JSON 字符串形式的 `origin`、`executor`、`session_key`、`taint` 等）。
 
+### 任务路由、事件与团队权限
+
+在扩展入口注册工作类型，并为它指定默认思考强度。调度器会把选定的类型传给执行器和模型选择逻辑。用户指定的执行器和已有路由优先。旁听、知识整理和访客命令行保留内置分类。
+
+```ts
+import {defineExtension, registerTaskRole} from '../../core/sdk.ts';
+
+registerTaskRole('triage', {label: '分诊', defaultEffort: 'low'});
+export default defineExtension({
+  routeTask: task => task.title?.startsWith('[triage]') ? {role: 'triage'} : null,
+  selectHarness: (_task, role, candidates) =>
+    role === 'triage' && candidates.includes('local') ? 'local' : null,
+  authorize: (actor, action) =>
+    actor.role === 'guest' && action === 'usage.read' ? false : null,
+  onEvent(ev) {
+    if (ev.type === 'task.completed') console.info(ev.type, ev.taskId);
+  },
+});
+```
+
+- `selectHarness` 在初选与故障接手时只收到当前可用且允许该类型的候选项，返回 `null` 表示沿用默认顺序。
+- `onEvent` 可订阅 `task.queued`、`task.running`、`task.completed`、`task.scheduled` 和 `task.blocked` 等状态。通知含 `taskId`、`spaceId`、`ts` 和任务状态摘要。通知在进程内分发，重启后不会重放。扩展也能用 `emitCoreEvent` 发布自定义事件。
+- `authorize(actor, action, resource)` 是同步检查。内核权限始终生效。任一扩展返回 `false` 或抛错都会拒绝请求，返回 `null` 表示交给其余规则。看板检查包括 `role.check`、`space.read`、`space.write`，任务检查使用 `can` 或 `must` 收到的能力名。扩展自己的任务接口应调用 `requireTaskAccess(req, task, 'read')` 或 `'write'`。
+- 全局 `state()` 仅供可见全部空间的 owner 和 admin 使用。通过 `stateForActor(actor)` 显式开放给其他用户，包括被授权规则限制空间的管理员。查询时按 `actor.spaces` 过滤，并按需再限制任务归属。未实现该方法时，受限用户的 `state.extensions` 会省略这个扩展。
+- 登录页使用服务端启用的扩展。配置 `authProviders` 后，至少一个提供者的 `enabled()` 返回真才显示该扩展的登录组件。仅提供登录界面的扩展可在服务端声明 `loginUi: true`。
+
 ### 6.1 身份
 
 | 字段 | 类型 | 含义 |
@@ -270,7 +321,8 @@ export default defineExtension({ /* 下面的字段全部可选 */ });
 | 字段 | 签名 | 含义 |
 |---|---|---|
 | `connectors` | `Record<string, ConnectorDef>` | 场景「连接」页上的卡片。`ConnectorDef = {label, scenes?, order?, status(space)}`。`scenes`：场景种类（`private`、`company`、`guest`、`shared`）、场景 id，或 `'all'`；默认 `['private']`。`order`：`'first'`（排在内核卡片前）或 `'last'`。`status(space)` 返回 `{configured, enabled, status: 'ok' \| 'needs_action' \| 'off', detail, required?, …}`。卡片正文是同 id 的看板部件（第 9 节）。 |
-| `state` | `() => any` | 放进 `/api/state` 的 `state.extensions[<name>]`，给自己的看板部件用。没有 `state` 或它抛异常时为 `null`。 |
+| `state` | `() => any` | 供不受空间限制的管理角色使用的全局数据。 |
+| `stateForActor` | `(actor: Actor) => unknown` | 按可见空间和用户过滤，供受限用户以及无 `state()` 的扩展使用。 |
 | `status` | `() => string[]` | 聊天命令 `/状态` 的附加行，也用在自装扩展的列表里。抛异常时忽略。 |
 
 `state()` 和 `status()` 的结果会到浏览器，不要放密钥。
@@ -447,9 +499,9 @@ export default { connectors: { acme: AcmeCard } } satisfies ExtensionWeb;
 | `system: ComponentType` | 「系统」页，服务信息旁边。 |
 | `task: ComponentType<{taskId: string}>` | 任务详情里、时间线之后（例如扩展为这个任务保存的文件）。 |
 
-- 构建时（`pnpm build`）由 `import.meta.glob('../extensions/*/web/index.tsx')` 收集。只打包内核 `extensions/` 里的文件夹；经 `HERALD_EXTENSIONS` 加载的和自装的扩展没有看板部件。
+- `pnpm build` 收集内核内的扩展，以及构建环境的 `HERALD_EXTENSIONS` 和 `HERALD_PLUGIN_DIRS` 指定的外部扩展。新增看板部件后需要重新构建。
 - 只显示服务端报告已加载的扩展（`state.extensions` 里有它）。
-- 服务端数据：`useApp().state.extensions?.<name>`（你的 `state()`）。调用自己的路由：`request(path, method?, body?)`，`path` 相对 `/api`。
+- 服务端数据：`useApp().state.extensions?.<name>`（`state()` 或 `stateForActor(actor)`）。调用自己的路由：`request(path, method?, body?)`，`path` 相对 `/api`。
 - 只从 `web/sdk.ts` 引用：`api`、`request`、`useApp`、`useAsync`、`Button`、`useBusy`、`Field`、`Checkbox`、`SecretField`、`secretSaved`、`Badge`、`Card`、`Empty`、`Loading`、`ErrorNote`、`Note`、`Stat`、`Dialog`、`Tabs`、`Facts`、`Section`、`ConnectorCard`、`lines`、`RevokeButton`、`brand`、`formatTime`、类型 `ExtensionWeb` 和看板数据的类型。`scripts/check` 拒绝看板部件引用 `web/` 的其他模块或服务端代码，也拒绝服务端代码引用 `web/`。
 
 ## 10. 命令行部件：`cli.mjs` 与 `cli.owner.mjs`
@@ -559,7 +611,7 @@ commands.acme = {
 | SDK 引用 `../../core/sdk.ts` | 直接解析到内核 | 上两级要有 `core` 链接（`/opt/acme-herald/core -> <内核>/core`） |
 | `profile.extensions` | 生效（是列表时只加载列出的） | 不生效：总是加载 |
 | `optIn: true` | 要在 `profile.extensions` 里点名 | 算已点名 |
-| `web/index.tsx` | `pnpm build` 时打包 | 不打包 |
+| `web/index.tsx` | `pnpm build` 时打包 | 构建时设置相应目录就会打包 |
 | `scripts/check` | 检查文件夹里每个 `*.ts` 的类型、`cli.mjs` 和 `cli.owner.mjs` 的语法、只经 SDK | 不检查：自己跑 `tsc`（2.4） |
 | `cli.mjs`、`skills/`、`library/` | 生效 | 生效 |
 | npm 包 | 内核的 `node_modules`（不属于 SDK） | 只有自己目录里的 `node_modules` |

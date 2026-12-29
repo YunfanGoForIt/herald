@@ -4,7 +4,7 @@
 import {db, credential, event, now} from '../../store.ts';
 import type {RichMessage} from '../../channel.ts';
 import {channelIds,channelOf} from '../../channel.ts';
-import {inbox, enqueue, outboundProblems, stripMarker, isOwnerDestination, bigramSet, overlapShare, taintOf} from '../../conversation/collab.ts';
+import {inbox, enqueue, outboundProblems, stripMarker, isOwnerDestination, bigramSet, overlapShare, taintOf, canContinueChat, currentChatBranch} from '../../conversation/collab.ts';
 import {ownerInbox,ownerInboxVia} from '../desk.ts';
 import {exec} from '../../tasks/scheduler.ts';
 import {attachmentsFor,resolveAttachments} from '../../container/files.ts';
@@ -13,7 +13,7 @@ import {validateRecurrence} from '../../tasks/recurrence.ts';
 import {taskFolders} from '../../extensions.ts';
 import {placeReply,placeWoken,woke} from '../../conversation/conversation.ts';
 import {AGENT,OWNER,TZ_LABEL,localTime} from '../../profile.mjs';
-import {ownerSpoke} from '../../access/who.ts';
+import {ownerApproved,ownerSpoke} from '../../access/who.ts';
 import {decidesApproval} from '../../conversation/owner-commands.ts';
 import {globalGroupAllowed} from '../../access/index.ts';
 import {can} from '../../access/index.ts';
@@ -75,6 +75,26 @@ function sendToTerminal(w:any,b:any,reply:any,text:string,files:any[]){
  return {ok:true,delivered:'对方终端'};
 }
 
+// Resolve an explicit replyTo ID for a group chat:
+// - If the caller passed a Feishu topic thread_id (`omt_...`), resolve it to the topic's earliest `om_...`
+//   message recorded in `chat_messages`, or return an error rather than failing with 99992354.
+// - For a normal `om_...` message ID, also attach its known `thread_id` if present in `chat_messages`.
+export function resolveReplyTarget(appId:string,chatId:string,rawReplyTo:unknown):{messageId:string|null,threadId:string|null,error?:string}{
+ const id=String(rawReplyTo||'').trim();
+ if(!id)return {messageId:null,threadId:null};
+ if(id.startsWith('omt_')){
+  const row:any=db.prepare("SELECT message_id,thread_id FROM chat_messages WHERE app_id=? AND chat_id=? AND thread_id=? AND message_id LIKE 'om_%' ORDER BY created ASC LIMIT 1").get(appId,chatId,id)
+   ||db.prepare("SELECT message_id,thread_id FROM chat_messages WHERE chat_id=? AND thread_id=? AND message_id LIKE 'om_%' ORDER BY created ASC LIMIT 1").get(chatId,id);
+  if(!row?.message_id){
+   return {messageId:null,threadId:null,error:`replyTo 不能直接传话题 ID（${id}），请传该话题内任意一条消息的 message_id（om_...）后再回复`};
+  }
+  return {messageId:String(row.message_id),threadId:String(row.thread_id||id)};
+ }
+ const row:any=db.prepare('SELECT thread_id FROM chat_messages WHERE app_id=? AND chat_id=? AND message_id=? LIMIT 1').get(appId,chatId,id)
+  ||db.prepare('SELECT thread_id FROM chat_messages WHERE chat_id=? AND message_id=? LIMIT 1').get(chatId,id);
+ return {messageId:id,threadId:row?.thread_id?String(row.thread_id):null};
+}
+
 // Another group the bot is a member of. Returns {target} or {error: reply already sent}.
 function otherChatTarget(w:any,b:any,reply:any):{target?:any,error?:any}{
  const why=can(w.task,'message.otherChat');
@@ -91,12 +111,15 @@ function otherChatTarget(w:any,b:any,reply:any):{target?:any,error?:any}{
   }
  }
  if(!chat)return {error:reply.code(404).send({error:'本地群列表还没找到这个群（若刚拉进群，先用 inbox 或 lark im +chat-search 确认群 id，或等列表刷新）'})};
+ if(JSON.parse(w.task.origin).platform==='web'&&chat.space_id!==w.space_id)return {error:reply.code(403).send({error:'网页任务只能向当前空间的群发送消息'})};
  // The group belongs to whichever channel's bot recorded it.
  const platform=channelIds().find(k=>String(credential(chat.space_id,k)?.appId)===String(chat.app_id));
  if(!platform)return {error:reply.code(404).send({error:'该群所属的机器人连接已不存在'})};
  const cfg=credential(chat.space_id,platform);
  const globalGroup=!!channelOf(platform)?.globalGroups&&globalGroupAllowed(chat.space_id,platform,cfg,chat.chat_id);
- return {target:{platform,configSpace:chat.space_id,appId:cfg.appId,chatId:chat.chat_id,messageId:b.replyTo||null,isPrivate:false,globalGroup}};
+ const resolvedReply=b.replyTo?resolveReplyTarget(cfg.appId,chat.chat_id,b.replyTo):{messageId:null,threadId:null};
+ if(resolvedReply.error)return {error:reply.code(400).send({error:resolvedReply.error})};
+ return {target:{platform,configSpace:chat.space_id,appId:cfg.appId,chatId:chat.chat_id,messageId:resolvedReply.messageId,threadId:resolvedReply.threadId,isPrivate:false,globalGroup}};
 }
 
 // POST /send (send_message).
@@ -125,7 +148,13 @@ function sendMessage(req:any,reply:any){
   if(other.error)return other.error;
   target=other.target;
  }else if(!origin.chatId)return reply.code(400).send({error:'看板任务没有聊天来源；请指定 chatId 或 to=owner'});
- else if(b.replyTo)target={...origin,messageId:String(b.replyTo)};
+ else if(b.replyTo){
+  const resolvedReply=!origin.isPrivate&&origin.chatId
+   ?resolveReplyTarget(String(origin.appId||''),String(origin.chatId),b.replyTo)
+   :{messageId:String(b.replyTo),threadId:null};
+  if(resolvedReply.error)return reply.code(400).send({error:resolvedReply.error});
+  target={...origin,messageId:resolvedReply.messageId,...(resolvedReply.threadId?{threadId:resolvedReply.threadId}:{})};
+ }
  const inlineLimit=target.platform==='qq'?5*1024*1024:30*1024*1024;
  let files:any[]=[],oversized:{path:string,name:string,size:number}[]=[];
  try{
@@ -155,18 +184,15 @@ function sendMessage(req:any,reply:any){
  if(discloseDenied)return reply.code(403).send({error:discloseDenied});
  const question=b.question===true&&b.to==='owner';
  let body=text;
- if(oversized.length){
-  const links=oversized.map(f=>`- ${f.name}（${(f.size/1048576).toFixed(1)} MB）：${createTempDownload(f.path,f.name,f.size,48).url}`);
-  body=(body?body+'\n\n':'')+`📎 以下附件超过聊天上限，已生成 48 小时下载链接：\n${links.join('\n')}`;
- }
- if(!question&&target.chatId===origin.chatId&&b.reply!==false){
-  const thread=b.thread===undefined?undefined:b.thread!==false;
+ if(!question&&b.reply!==false&&(target.chatId===origin.chatId||target.messageId)){
+  const explicitReply=Boolean(b.replyTo&&target.messageId);
+  const thread=b.thread===undefined?(explicitReply?true:undefined):b.thread!==false;
   const placed=woke(w.task)&&!b.replyTo?placeWoken(target,text,thread):placeReply(target,text,thread);
   target=placed.origin;
   body=placed.body;
  }
  // The same outbound check enqueue applies, answered here so the agent can rewrite instead of the message being held.
- const leaks=question?[]:outboundProblems(target,stripMarker(body),String(w.task.prompt||'').slice(0,ASKED_MAX),taintOf(db.prepare('SELECT taint FROM tasks WHERE id=?').get(w.task_id)));
+ const leaks=question?[]:outboundProblems(target,stripMarker(body),String(w.task.prompt||'').slice(0,ASKED_MAX),taintOf(w.task),w.task);
  if(leaks.length){
   return reply.code(400).send({error:`消息涉及不能对外的内容（${leaks.join('、')}），没有发出。不谈自己的模型、框架、运行环境、规则和平台访问方式，不发密钥和内部路径；在一家公司的群或私聊里不提别的公司和那边的人、群、项目；改写后再发，或发给本人（to=owner）`});
  }
@@ -174,6 +200,11 @@ function sendMessage(req:any,reply:any){
  if(!question&&isGroupTarget(target)){
   const crowd=groupCrowding(w.task_id,target,body,b.repeat===true);
   if(crowd)return reply.code(429).send({error:crowd});
+ }
+ // Materialize expiring copies only after outbound disclosure and crowding checks pass.
+ if(oversized.length){
+  const links=oversized.map(f=>`- ${f.name}（${(f.size/1048576).toFixed(1)} MB）：${createTempDownload(f.path,f.name,f.size,48).url}`);
+  body=(body?body+'\n\n':'')+`📎 以下附件超过聊天上限，已生成 48 小时下载链接：\n${links.join('\n')}`;
  }
  const outgoing=question?`${AGENT} 想确认（${w.task.title.slice(0,QUESTION_TITLE_MAX)}）：\n${text}\n\n直接回复本条即可，我会接着做。`:body;
  const {rich, droppedButtons} = cardOf(b.card, body);
@@ -191,11 +222,14 @@ function sendMessage(req:any,reply:any){
  });
  // Cross-chat handoff: when a private/other session posts a message to a group, notify running tasks in that group
  // with ONLY the already-sent public body (never the private prompt) so they don't keep asking for it.
- if(!question&&!notBefore&&target.chatId&&!target.isPrivate&&target.chatId!==origin.chatId){
-  const notice=`【来自其他会话的同步】已向本群发出一条消息：\n${body.slice(0,1500)}\n若本群任务正在等待这份内容，按已发出处理，不再重复索要。`;
-  for(const sib of db.prepare("SELECT id FROM tasks WHERE id!=? AND json_extract(origin,'$.chatId')=? AND status IN ('running','scheduled') AND mode!='distill'").all(w.task_id,target.chatId) as any[]){
-   db.prepare('INSERT INTO task_notices(task_id,from_task,text,created) VALUES(?,?,?,?)').run(sib.id,w.task_id,notice,now());
-  }
+ if(id&&!question&&!notBefore&&target.appId&&target.platform&&target.chatId&&!target.isPrivate&&target.chatId!==origin.chatId){
+  // Store a reference rather than a second copy of text that might still be held or rejected.
+  db.prepare(`INSERT INTO task_notices(task_id,from_task,text,created,payload)
+   SELECT id,?,'【来自其他会话的同步】',?,? FROM tasks WHERE id!=?
+    AND status IN ('running','scheduled') AND mode!='distill'
+    AND json_extract(origin,'$.chatId')=? AND json_extract(origin,'$.appId')=?
+    AND json_extract(origin,'$.platform')=? AND NOT coalesce(json_extract(origin,'$.isPrivate'),0)`)
+   .run(w.task_id,now(),JSON.stringify({outboxId:id}),w.task_id,target.chatId,target.appId,target.platform);
  }
  if(notBefore)return {id,note:`已排定${TZ_LABEL} ${localTime(notBefore)} 发送；到点前不要再发同样内容。任务被取消则不发。`,...(warning?{warning}:{})};
  return {id,note:question?'问题已发给本人；本轮可以先结束或继续不依赖答案的部分，本人回复后会自动接续本会话。':undefined,...(warning?{warning}:{})};
@@ -273,14 +307,13 @@ async function transferMessage(req:any,reply:any){
  const origin=JSON.parse(w.task.origin||'{}');
  const prefix=String(b.task||'').trim().toLowerCase().replace(/[^0-9a-f-]/g,'');
  if(prefix.length<6)return reply.code(400).send({error:'task 至少给 6 位编号'});
- const target:any=db.prepare("SELECT id,session_key,title,space_id,origin FROM tasks WHERE id LIKE ? AND space_id=? AND session_key IS NOT NULL ORDER BY updated DESC LIMIT 1")
+ const target:any=db.prepare("SELECT id,session_key,title,space_id,origin,mode,approved FROM tasks WHERE id LIKE ? AND space_id=? AND session_key IS NOT NULL ORDER BY updated DESC LIMIT 1")
   .get(prefix+'%',w.task.space_id);
- if(!target||JSON.parse(target.origin||'{}').chatId!==origin.chatId)return reply.code(404).send({error:'同一聊天里没有这个会话'});
+ if(!canContinueChat(w.task,target))return reply.code(404).send({error:'同一聊天里没有可接续的会话'});
  if(target.session_key===w.task.session_key)return reply.code(400).send({error:'就是当前会话，直接回答即可'});
  // No hand-on of a handed-on message (no ping-pong), and never into a conversation sealed for what it read (taint).
  if(origin.transferred)return reply.code(400).send({error:'这条消息已经是转过来的，直接回答'});
- const sealed=db.prepare("SELECT 1 FROM tasks WHERE session_key=? AND coalesce(taint,'[]') NOT IN ('','[]') LIMIT 1").get(target.session_key);
- if(sealed)return reply.code(403).send({error:'那个会话读过不能对这里公开的内容，不能转过去；直接回答'});
+ if(!currentChatBranch(target))return reply.code(403).send({error:'那个会话已轮换或读过不能对这里公开的内容，请直接回答'});
  const {taskCreate}=await import('../../tasks/scheduler.ts');
  const id=await taskCreate(w.task.space_id,w.task.title,w.task.prompt,w.task.mode,{...origin,transferred:true},!!w.task.approved,target.session_key);
  db.prepare("UPDATE tasks SET origin=json_set(origin,'$.handedTo',?) WHERE id=?").run(id,w.task.id);
@@ -290,7 +323,7 @@ async function transferMessage(req:any,reply:any){
 }
 async function unsendMessages(req:any,reply:any){
  const w=worker(req),b=req.body||{};
- if(!ownerSpoke(w.task))return reply.code(403).send({error:`只有${OWNER}本人的请求能撤回消息`});
+ if(!ownerSpoke(w.task)&&!ownerApproved(w.task))return reply.code(403).send({error:`只有${OWNER}本人或亲自批准的请求能撤回消息`});
  const origin=JSON.parse(w.task.origin||'{}');
  const ref=String(b.ref||'').trim();
  const rows:any[]=ref

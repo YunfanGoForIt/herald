@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { History, Pencil, Plus, Search } from 'lucide-react';
 import { api } from '../api';
-import { useApp } from '../context';
+import { useApp, canWrite } from '../context';
 import { formatTime, relativeTime } from '../format';
 import { useAsync } from '../hooks';
 import type { DocumentFull, DocumentRow } from '../types';
@@ -37,8 +37,8 @@ export default function Knowledge({ initialSpace }: { initialSpace?: string }) {
     <>
       <PageHeader
         title="知识库"
-        subtitle={`各场景的长期资料。${brand.agent} 和你都可以编辑，每次保存都留有版本。`}
-        actions={<Button onClick={() => setCreating(true)}><Plus size={15} />新建资料</Button>}
+        subtitle={`各场景的长期资料。你可以查看 ${brand.agent} 保存的内容和历史版本。`}
+        actions={spaces.some(s => canWrite(state, s.id)) && <Button onClick={() => setCreating(true)}><Plus size={15} />新建资料</Button>}
       />
       <Card>
         <div className="toolbar">
@@ -89,7 +89,7 @@ export default function Knowledge({ initialSpace }: { initialSpace?: string }) {
 }
 
 function DocumentDialog({ id, onClose }: { id: string; onClose: () => void }) {
-  const { spaceName } = useApp();
+  const { state, spaceName } = useApp();
   const { data: doc, error, reload } = useAsync(() => api.document(id), [id]);
   const [editing, setEditing] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
@@ -107,7 +107,7 @@ function DocumentDialog({ id, onClose }: { id: string; onClose: () => void }) {
             <span className="muted small">v{doc.version} · {formatTime(doc.updated)} · {doc.path || doc.source}</span>
             <div className="button-row">
               <Button small variant="secondary" onClick={() => setShowHistory(!showHistory)}><History size={14} />历史</Button>
-              <Button small onClick={() => setEditing(true)}><Pencil size={14} />编辑</Button>
+              {canWrite(state, doc.space_id) && <Button small onClick={() => setEditing(true)}><Pencil size={14} />编辑</Button>}
             </div>
           </div>
           {showHistory && <DocumentHistory doc={doc} onRestored={reload} />}
@@ -119,7 +119,7 @@ function DocumentDialog({ id, onClose }: { id: string; onClose: () => void }) {
 }
 
 function DocumentHistory({ doc, onRestored }: { doc: DocumentFull; onRestored: () => void }) {
-  const { run } = useApp();
+  const { state, run } = useApp();
   const { data, error } = useAsync(() => api.documentHistory(doc.id), [doc.id, doc.version]);
   if (error) return <ErrorNote>{error}</ErrorNote>;
   if (!data) return <Loading />;
@@ -129,7 +129,7 @@ function DocumentHistory({ doc, onRestored }: { doc: DocumentFull; onRestored: (
         <details key={v.version}>
           <summary>
             <span>v{v.version} · {formatTime(v.created)}</span>
-            {v.version !== doc.version && (
+            {v.version !== doc.version && canWrite(state, doc.space_id) && (
               <button
                 type="button"
                 className="link"
@@ -150,7 +150,7 @@ function DocumentHistory({ doc, onRestored }: { doc: DocumentFull; onRestored: (
 }
 
 function DocumentEditor({ doc, initialSpace, onClose }: { doc?: DocumentFull; initialSpace?: string; onClose: () => void }) {
-  const { spaces, run } = useApp();
+  const { state, spaces, run } = useApp();
   const [busy, wrap] = useBusy();
   return (
     <Dialog title={doc ? '编辑资料' : '新建资料'} onClose={onClose} wide>
@@ -173,7 +173,7 @@ function DocumentEditor({ doc, initialSpace, onClose }: { doc?: DocumentFull; in
         {!doc && (
           <Field label="场景">
             <select name="spaceId" defaultValue={initialSpace}>
-              {spaces.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+              {spaces.filter(s => canWrite(state, s.id)).map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
             </select>
           </Field>
         )}

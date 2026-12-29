@@ -9,7 +9,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {db, root} from '../store.ts';
 import {CLI_KEY_RE} from '../profile.mjs';
 import {OWNER, profile} from '../profile.mjs';
-import {ownerSeat, ownerSpoke} from '../access/index.ts';
+import {isDashboardOwner, ownerSeat, ownerSpoke} from '../access/index.ts';
 import {opsSectionList, sectionOf, taskDetails} from '../extensions.ts';
 
 const exec = promisify(execFile);
@@ -36,13 +36,13 @@ export function redact(s: string) {
 function ownerOnly(t: any) {
  let o: any = {};
  try { o = JSON.parse(t?.origin || '{}'); } catch {}
- if (!ownerSeat(o) && o.platform !== 'dashboard' && !ownerSpoke(t)) {
+ if (!ownerSeat(o) && !isDashboardOwner(o) && !ownerSpoke(t)) {
   throw fail(`运维信息（日志、任务队列、服务状态、数据库）只在${OWNER}本人发起的请求里可查`);
  }
 }
 
-// Tables that hold sealed credentials or keys: never readable, even sealed.
-const SECRET_TABLES = /\b(credentials|credential_leases|cli_keys|worker_tokens|sessions|admin)\b/i;
+// Tables that hold sealed credentials, keys, or temp download tokens: never readable, even sealed.
+const SECRET_TABLES = /\b(credentials|credential_leases|cli_keys|worker_tokens|sessions|admin|temp_downloads|users|user_identities)\b/i;
 let ro: DatabaseSync | null = null;
 function readonlyDb() { return ro ||= new DatabaseSync(join(root, 'control', 'herald.sqlite'), {readOnly: true}); }
 
@@ -54,7 +54,7 @@ export async function opsTool(w: any, b: any) {
   const args = ['-u', String(b.unit || 'herald'), '--no-pager', '-o', 'short-iso', '-n', String(num(b.lines, 300, 5000))];
   if (!/^(herald|docker|ssh|sshd)$/.test(String(b.unit || 'herald'))) throw fail('unit 只能是 herald、docker、ssh', 400);
   for (const k of ['since', 'until']) if (b[k]) { if (!TIME.test(String(b[k]))) throw fail(`${k} 格式如 "2026-11-05 10:00" 或 "-2h"`, 400); args.push('--' + k, String(b[k])); }
-  if (b.grep) { if (String(b.grep).length > 200) throw fail('grep 太长', 400); args.push('--grep', String(b.grep), '--case-sensitive=false'); }
+  if (b.grep) { if (String(b.grep).length > 200) throw fail('grep 太长', 400); args.push(`--grep=${String(b.grep)}`, '--case-sensitive=false'); }
   const r = await exec('journalctl', args, {maxBuffer: 32 * 1024 * 1024, timeout: 30000}).catch((e: any) => ({stdout: e.stdout || '', stderr: e.stderr || String(e.message)}));
   return {lines: cut(redact(String(r.stdout)), 200000), note: r.stdout ? undefined : String((r as any).stderr || '没有匹配的日志').slice(0, 300),
    hint: '服务日志只记连接、反应和异常；每个任务的经过用 action=task 看'};
@@ -104,10 +104,16 @@ export async function opsTool(w: any, b: any) {
  }
 
  if (action === 'sql') {
-  const q = String(b.query || '').trim();
-  if (!/^(select|with|pragma\s+table_info)\b/i.test(q) || /;\s*\S/.test(q)) throw fail('只接受一条只读 SELECT / WITH / PRAGMA table_info 语句', 400);
+  const q = String(b.query || '').trim().replace(/;+\s*$/, '');
+  if (!/^(select|with|pragma\s+table_info)\b/i.test(q) || /;\s*\S/.test(q) || q.includes(';')) throw fail('只接受一条只读 SELECT / WITH / PRAGMA table_info 语句', 400);
   if (SECRET_TABLES.test(q)) throw fail('凭据、密钥、会话相关的表不可读', 403);
-  let rows: any[]; try { rows = readonlyDb().prepare(q).all().slice(0, num(b.limit, 200, 2000)); } catch (e: any) { throw fail('SQL 错误：' + e.message + '（表结构用 PRAGMA table_info(<表>) 查）', 400); }
+  const limit = num(b.limit, 200, 2000);
+  let rows: any[];
+  try {
+   rows = /^(select|with)\b/i.test(q)
+    ? readonlyDb().prepare(`SELECT * FROM (${q}) LIMIT ?`).all(limit)
+    : readonlyDb().prepare(q).all().slice(0, limit);
+  } catch (e: any) { throw fail('SQL 错误：' + e.message + '（表结构用 PRAGMA table_info(<表>) 查）', 400); }
   const clean = (rows as any[]).map(r => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, typeof v === 'string' ? redact(v) : v])));
   const text = JSON.stringify(clean);
   return text.length <= 300000 ? {count: clean.length, rows: clean} : {count: clean.length, truncated: true, rows: text.slice(0, 300000)};

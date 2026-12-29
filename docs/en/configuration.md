@@ -72,6 +72,8 @@ GitHub tokens are files: `<data>/secrets/github-token` (fine-grained, personal) 
 | `network.intranetRepair` | `[]` | Optional command (argv array, run on the host) tried once when the check fails, e.g. a script that switches a VPN client back on; its last output line goes into the event. Empty: only warn. |
 | `network.ownerWrite` | `false` | Opt-in owner-write egress; see below. |
 
+Herald 0.2.0 moves these checks into the bundled `intranet` extension. They run when both a proxy and a GitLab host are configured. If you maintain an `extensions` allowlist, include `"intranet"`.
+
 `deploy/egress/run.sh` reads `intranetHosts`, `intranetProxy`, `companyHosts` and `ownerWrite` from the profile and passes them to the proxy containers as `INTRANET_HOSTS`, `INTRANET_PROXY`, `COMPANY_HOSTS`, `OWNER_WRITE` (environment variables of the same names override them). Re-run it after a change.
 
 #### Owner-write egress

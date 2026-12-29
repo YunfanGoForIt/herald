@@ -1,6 +1,6 @@
 // Dashboard routes of the feishu channel — Feishu: the owner's user authorization for the bot's CLI (device flow).
 // Dashboard API: Scenes and their connections: Feishu/QQ/WeChat/GitLab configuration, the dashboard sign-in app, WeChat QR login, QQ binding, Feishu user authorization.
-import {db, credential, saveCredential, event, sceneWith, enqueue, ownerInbox, ownerDestination, OWNER} from '../../core/sdk.ts';
+import {db, credential, saveCredential, event, sceneWith, enqueue, ownerInbox, ownerDestination, OWNER, requireRole} from '../../core/sdk.ts';
 import {runLark} from './lark.ts';
 
 import type {FastifyInstance} from 'fastify';
@@ -90,6 +90,7 @@ function startAutoPoll(space: string, code: string, expires: number) {
 export function feishuRoutes(app: FastifyInstance) {
 // Feishu user authorization for the bot's CLI (device flow): start → owner scans → auto-poll or finish verifies it is the owner.
 app.post('/api/lark/:space/auth/start', async (req: any, reply) => {
+ requireRole(req, ['owner', 'admin']);
  const space = sceneWith(req, 'feishu');
  // Ask only for scopes the app already has, so the consent page never lists permissions the tenant admin has not approved.
  const appScopes = deepArray(await runLark(space, ['auth', 'scopes', '--json']), 'userScopes');
@@ -107,6 +108,7 @@ app.post('/api/lark/:space/auth/start', async (req: any, reply) => {
 });
 
 app.post('/api/lark/:space/auth/finish', async (req: any, reply) => {
+ requireRole(req, ['owner', 'admin']);
  const space = sceneWith(req, 'feishu');
  const auth = credential(space, 'feishu_auth');
  if (!auth || auth.expires < Date.now()) { stopPoller(space); return reply.code(409).send({error: '授权已过期，请重新开始'}); }
@@ -123,6 +125,7 @@ app.post('/api/lark/:space/auth/finish', async (req: any, reply) => {
 });
 
 app.post('/api/lark/:space/auth/status', async (req: any) => {
+ requireRole(req, ['owner', 'admin']);
  const r = await runLark(sceneWith(req, 'feishu'), ['auth', 'status', '--json', '--verify']);
  const user = extractLarkUserIdentity(r);
  return {

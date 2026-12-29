@@ -11,8 +11,8 @@ import {opsTool} from '../broker/ops.ts';
 import {OWNER} from '../profile.mjs';
 import {disclosable, globalGroupAllowed, isSupervisor, ownerReleased, ownerSeat} from '../access/index.ts';
 const connections=new Map<string,any>();
-// deliverOutbox polls by status every 3 s; inbound replies look up Herald's sent messages by platform id.
-db.exec('CREATE INDEX IF NOT EXISTS outbox_status ON outbox(status,created); CREATE INDEX IF NOT EXISTS outbox_platform_message ON outbox(platform_message_id)');
+// inbound replies look up Herald's sent messages by platform id. (outbox_status index lives in core/db/schema.ts.)
+db.exec('CREATE INDEX IF NOT EXISTS outbox_platform_message ON outbox(platform_message_id)');
 // down: the connection could not start (start() threw); the card shows it as needing action until a start succeeds.
 function status(space:string,kind:string,message:string,down=false){const c=getSetting('connections',{});c[space+':'+kind]={message,updated:now(),...(down?{down:true}:{})};setSetting('connections',c);event(down?'error':'connection',message,space);}
 // Connections: every configured bot of every channel (channels/<id>/channel.ts) is started here; messages go to the

@@ -16,14 +16,14 @@ import {ownerDesk} from '../desk.ts';
 import {ownToolCall, ownToolList} from '../owntools.ts';
 import {CONTAINER_PATH, exec} from '../../tasks/scheduler.ts';
 import {extensionCall, toolManifest, searchProvider, ownerActionOf, ownerActionList, containerExtras} from '../../extensions.ts';
-import {delegatedTask, ownerSpoke, setMemberWork, grantWrite, grantCovers} from '../../access/index.ts';
+import {delegatedTask, ownerSpoke, grantWrite, grantCovers} from '../../access/index.ts';
 import {can, must, guestCoreTools} from '../../access/index.ts';
 
 import type {FastifyInstance} from 'fastify';
 import {worker, recorded, tracked} from '../context.ts';
 
 // owner_config actions served by ownerDesk (desk.ts).
-const DESK_ACTIONS = ['pending', 'task', 'answer', 'friend', 'executor', 'extension', 'secret', 'op', 'grant', 'settings', 'wakes', 'self_code'];
+const DESK_ACTIONS = ['pending', 'task', 'answer', 'friend', 'executor', 'extension', 'secret', 'mcp', 'op', 'grant', 'settings', 'wakes', 'self_code'];
 const OWNER_RULES_KEPT = 120;
 /** A new rule reaches the tasks already under way in its scope with their next tool result: a task's rules are fixed
  *  when its run starts, and otherwise a running task keeps doing what a new rule just forbade. */
@@ -132,12 +132,6 @@ export function toolsRoutes(broker: FastifyInstance) {
   };
   const scopeOf = (x: string) => x === 'all' ? 'all' : x === 'chat' ? chatScope() : space;
 
-  if (b.action === 'member_work') {
-   const chat = b.scope === 'chat';
-   setMemberWork(chat ? 'chat' : 'space', chat ? chatScope() : space, b.on !== false);
-   event('auth', `成员办事授权已${b.on!==false?'开启':'关闭'}：${chat?'群 '+o.chatId:space}`, space, w.task_id);
-   return {ok: true, scope: chat ? 'chat' : 'company', space, on: b.on !== false};
-  }
   if (b.action === 'rule_add') {
    const text = String(b.text || '').trim().slice(0, 600);
    if (!text) return reply.code(400).send({error: '规则内容为空'});
@@ -166,7 +160,6 @@ export function toolsRoutes(broker: FastifyInstance) {
   if (b.action === 'list') {
    return {
     rules: getSetting('ownerRules', []) || [],
-    memberWork: getSetting('memberWork', {}) || {},
     pending: db.prepare(PENDING_APPROVALS_SQL).all(),
    };
   }
@@ -192,7 +185,7 @@ export function toolsRoutes(broker: FastifyInstance) {
     return reply.code(e.statusCode || 400).send({error: e.message});
    }
   }
-  const actions = ['member_work', 'rule_add', 'rule_remove', 'list', 'approve', ...DESK_ACTIONS, ...ownerActionList().map(a => a.name)];
+  const actions = ['rule_add', 'rule_remove', 'list', 'approve', ...DESK_ACTIONS, ...ownerActionList().map(a => a.name)];
   return reply.code(400).send({error: 'action 只能是 ' + actions.join(' / ')});
  });
 
@@ -215,13 +208,14 @@ export function toolsRoutes(broker: FastifyInstance) {
   if (badCommand || !Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > SHELL_MAX_SECONDS) {
    return reply.code(400).send({error: '命令参数无效'});
   }
-  saveCheckpoint(w.task_id, 'claude-code', 'tool/call', command);
+  const executor = String(w.task?.executor || 'claude-code');
+  saveCheckpoint(w.task_id, executor, 'tool/call', command);
   let result = await runInContainer(w.task, command, timeoutSeconds);
   // The task's own token never goes back to the model (redacted before cutting, so no half token survives a cut).
   const token = String(req.headers.authorization?.replace(/^Bearer /, ''));
   result = JSON.parse(JSON.stringify(result).split(token).join('[redacted]'));
   result = {...result, stdout: headAndTail(result.stdout), stderr: headAndTail(result.stderr)};
-  saveCheckpoint(w.task_id, 'claude-code', 'tool/result', JSON.stringify(result));
+  saveCheckpoint(w.task_id, executor, 'tool/result', JSON.stringify(result));
   return result;
  });
 
@@ -237,7 +231,7 @@ export function toolsRoutes(broker: FastifyInstance) {
   // A tool Herald wrote for itself: runs in this task's container, with what the task already may do (owntools.ts).
   const own = ownToolCall(w.task, b);
   if (own) {
-   saveCheckpoint(w.task_id, 'claude-code', 'tool/call', own.command);
+   saveCheckpoint(w.task_id, String(w.task?.executor || 'claude-code'), 'tool/call', own.command);
    const token = String(req.headers.authorization?.replace(/^Bearer /, ''));
    const r = JSON.parse(JSON.stringify(await runInContainer(w.task, own.command, own.timeoutSeconds)).split(token).join('[redacted]'));
    return {...r, stdout: headAndTail(r.stdout), stderr: headAndTail(r.stderr)};

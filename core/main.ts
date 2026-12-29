@@ -6,8 +6,11 @@ import {connectionsRoutes} from './api/connections.ts';
 import {collabRoutes} from './api/collab.ts';
 import {tasksRoutes} from './api/tasks.ts';
 import {secretRoutes} from './broker/secrets.ts';
+import {mcpRoutes} from './api/mcp.ts';
 import {documentsRoutes, saveDocument} from './api/documents.ts';
 import {healthRoutes} from './api/health.ts';
+import {chatRoutes} from './api/chat.ts';
+import {usersRoutes} from './api/users.ts';
 import {observe, pruneAccessLogs, requestId} from './observe.ts';
 import {backupRoutes} from './api/backup.ts';
 import Fastify from 'fastify';
@@ -16,22 +19,23 @@ import staticFiles from '@fastify/static';
 import rateLimit from '@fastify/rate-limit';
 import {readFileSync, readdirSync, existsSync, rmSync} from 'node:fs';
 import {join, resolve} from 'node:path';
-import {watchIntranet} from './intranet.ts';
 import {z} from 'zod';
-import {root, credential, saveCredential, seal, setSetting, event} from './store.ts';
+import {db, root, INSTANCE_TAG, credential, saveCredential, seal, setSetting, event} from './store.ts';
 import {authRoutes, authenticated} from './api/auth.ts';
 import {startRuntime, stopBroker} from './broker/runtime.ts';
 import {maintenance, recoverTasks} from './tasks/scheduler.ts';
 import {retireInactiveCliWork} from './tasks/cli-account.ts';
 import {startConnectors} from './conversation/connectors.ts';
+import {flushInbound} from './conversation/inbound.ts';
 import {flushSelfDeployNotices} from './broker/self-code.ts';
 import {loadHarnesses, mountHarnessRoutes} from './harness.ts';
 import {artifactRoutes} from './api/artifacts.ts';
-import {kbSync} from './knowledge/kb.ts';
+import {kbSyncAsync} from './knowledge/kb.ts';
 import {startGitForwarder} from './tools/gitremote.ts';
 import {cliRoutes} from '../channels/cli/server.ts';
-import {profile} from './profile.mjs';
-import {loadExtensions, mountRoutes, mountHooks, startExtensions, HOOK_PREFIX} from './extensions.ts';
+import {profile, HERALD_PORT} from './profile.mjs';
+import {mountAuthProviders} from './extension-auth.ts';
+import {loadExtensions, mountRoutes, mountHooks, startExtensions, stopExtensions, HOOK_PREFIX} from './extensions.ts';
 
 
 // ---------------------------------------------------------------------------------------------
@@ -40,7 +44,7 @@ import {loadExtensions, mountRoutes, mountHooks, startExtensions, HOOK_PREFIX} f
 
 // The service listens on 127.0.0.1 behind the reverse proxy (deploy/Caddyfile): trust its X-Forwarded-For so the
 // client address (rate limits, the request log) is the real one, not the proxy's.
-const app = Fastify({logger: false, bodyLimit: 2 * 1024 * 1024, trustProxy: '127.0.0.1', forceCloseConnections: true, genReqId: requestId});
+const app = Fastify({logger: false, bodyLimit: 2 * 1024 * 1024, trustProxy: '127.0.0.1', genReqId: requestId});
 observe(app, 'web');
 setInterval(() => void pruneAccessLogs(), 12 * 3600e3).unref();
 void pruneAccessLogs();
@@ -59,7 +63,7 @@ function routePath(req: any): string {
 const isHook = (req: any) => routePath(req).startsWith(HOOK_PREFIX);
 await app.register(rateLimit, {global: true, max: 300, timeWindow: '1 minute', allowList: isHook});
 
-const allowedHosts = ['127.0.0.1:18760', 'localhost:18760', ...(process.env.HERALD_HOSTS || '').split(',').filter(Boolean)];
+const allowedHosts = [`127.0.0.1:${HERALD_PORT}`, `localhost:${HERALD_PORT}`, ...(process.env.HERALD_HOSTS || process.env.HERALD_HOSTS || '').split(',').filter(Boolean)];
 
 app.addHook('onRequest', async (req, reply) => {
  reply.header('X-Content-Type-Options', 'nosniff').header('X-Frame-Options', 'DENY')
@@ -98,6 +102,8 @@ await loadChannels();
 await loadExtensions();
 await loadHarnesses();
 await authRoutes(app);
+mountAuthProviders(app);
+await usersRoutes(app);
 healthRoutes(app);
 // The dashboard's own errors (web/main.tsx), behind the login like every /api/ route; a few per minute at most.
 app.post('/api/client-log', {config: {rateLimit: {max: 10, timeWindow: '1 minute'}}}, async (req: any) => {
@@ -110,6 +116,7 @@ artifactRoutes(app);
 
 // Dashboard API, one module per domain (core/api/).
 stateRoutes(app);
+chatRoutes(app);
 connectionsRoutes(app);
 // Channels' own dashboard routes (declared by channels/<id>/channel.ts).
 mountChannelRoutes(app);
@@ -117,6 +124,7 @@ collabRoutes(app);
 tasksRoutes(app);
 harnessRoutes(app);
 secretRoutes(app);
+mcpRoutes(app);
 documentsRoutes(app);
 backupRoutes(app);
 // ---------------------------------------------------------------------------------------------
@@ -132,15 +140,22 @@ app.setNotFoundHandler((req, reply) =>
  req.url.startsWith('/api/') ? reply.code(404).send({error: '接口不存在'}) : reply.sendFile('index.html'));
 
 // Credential scratch dirs belong to this process (extensions sweep their own); any left from a previous run (crash or restart mid-call) are removed.
+const shmPrefix = INSTANCE_TAG ? `herald-${INSTANCE_TAG}-` : 'herald-';
+const shmRe = new RegExp(`^${shmPrefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(lark|gitlab)-[A-Za-z0-9]{6}$`);
 for (const d of existsSync('/dev/shm') ? readdirSync('/dev/shm') : []) {
- if (/^herald-(lark|gitlab)-/.test(d)) rmSync(join('/dev/shm', d), {recursive: true, force: true});
+ if (shmRe.test(d)) rmSync(join('/dev/shm', d), {recursive: true, force: true});
 }
 const staging = join(root, 'control', 'staging');
 if (existsSync(staging)) {
  for (const d of readdirSync(staging).filter(x => x.startsWith('cli-'))) rmSync(join(staging, d), {recursive: true, force: true});
 }
 
-await app.listen({host: '127.0.0.1', port: 18760});
+const dashboardURL = await app.listen({host: '127.0.0.1', port: HERALD_PORT});
+if (HERALD_PORT === 0) {
+ const {host, port} = new URL(dashboardURL);
+ allowedHosts.push(host, 'localhost:' + port);
+ process.send?.({dashboardURL});
+}
 
 // A connection change staged for the next start (control/pending-credentials.json, mode 600): merged into the saved
 // credential before any task runs, the old value kept as setting credentialBackup:<space>:<kind>, the file removed.
@@ -163,11 +178,12 @@ await app.listen({host: '127.0.0.1', port: 18760});
 }
 
 // A library that refuses to sync (missing scope, Git trouble) must not keep the whole service from starting.
-try { kbSync(); } catch (e: any) { console.error('[kbSync]', e?.message); event('error', '知识库同步失败：' + String(e?.message).slice(0, 200)); }
-setInterval(() => {
+try { await kbSyncAsync(); } catch (e: any) { console.error('[kbSync]', e?.message); event('error', '知识库同步失败：' + String(e?.message).slice(0, 200)); }
+const kbSyncTimer = setInterval(() => {
  if (maintenance) return; // The next pass can re-index after the ongoing file backup.
- try { kbSync(); } catch (e: any) { event('error', '知识库同步失败：' + String(e?.message).slice(0, 200)); }
-}, 600000).unref();
+ void kbSyncAsync().catch((e: any) => { event('error', '知识库同步失败：' + String(e?.message).slice(0, 200)); });
+}, 600000);
+kbSyncTimer.unref();
 startGitForwarder();
 await startRuntime(saveDocument);
 await recoverTasks();
@@ -175,14 +191,38 @@ await retireInactiveCliWork();
 await startConnectors();
 await startExtensions();
 try { flushSelfDeployNotices(); } catch (e: any) { event('error', '自部署上线回执发送失败：' + String(e?.message || e).slice(0, 200)); }
-// An intranet VPN can drop (or come up disconnected after a reboot): checked every few minutes, repaired if configured.
-watchIntranet();
 event('system', `${profile.agent.name} 控制服务已启动`);
 
-process.on('SIGTERM', async () => {
- // Running tasks outlive this process (KillMode=process); their in-flight broker calls get up to 25 s to finish.
- setTimeout(() => process.exit(0), 25000).unref();
- app.server.closeAllConnections();
- await Promise.allSettled([app.close(), stopBroker()]);
- process.exit(0);
+process.on('unhandledRejection', (reason: any) => {
+ const msg = String(reason?.stack || reason?.message || reason).slice(0, 600);
+ console.error('[unhandledRejection]', msg);
+ try { event('error', '[unhandledRejection] ' + msg); } catch {}
 });
+process.on('uncaughtException', (err: any) => {
+ const msg = String(err?.stack || err?.message || err).slice(0, 600);
+ console.error('[uncaughtException]', msg);
+ try { event('error', '[uncaughtException] ' + msg); } catch {}
+});
+
+let shuttingDown = false;
+async function gracefulShutdown(signal: string) {
+ if (shuttingDown) return;
+ shuttingDown = true;
+ clearInterval(kbSyncTimer);
+ console.error(`[shutdown] received ${signal}, draining in-flight requests (up to 5s)...`);
+ const hardTimer = setTimeout(() => {
+  try { app.server.closeAllConnections(); } catch {}
+  try { db.close(); } catch {}
+  process.exit(0);
+ }, 5000);
+ hardTimer.unref();
+ try {
+  await Promise.allSettled([flushInbound(), stopExtensions(), app.close(), stopBroker()]);
+ } finally {
+  clearTimeout(hardTimer);
+  try { db.close(); } catch {}
+  process.exit(0);
+ }
+}
+process.on('SIGTERM', () => { void gracefulShutdown('SIGTERM'); });
+process.on('SIGINT', () => { void gracefulShutdown('SIGINT'); });

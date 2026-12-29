@@ -13,13 +13,13 @@ import {join} from 'node:path';
 import {randomUUID,createHash} from 'node:crypto';
 import {restoreAccount,saveAccount,restoreClaudeSession,saveClaudeSession,claudeEnv,storedCredentials,credentialsExpiry} from './vault.ts';
 import {CLAUDE_BIN} from './bin.ts';
-import {AGENT, lineDiff, profileEnv, root, systemFor, updateNote} from '../../core/sdk-base.ts';
+import {AGENT, containerMcpCommand, instanceShmDir, lineDiff, profileEnv, root, systemFor, updateNote} from '../../core/sdk-base.ts';
 import {notes} from './notes.mjs';
 const exec=promisify(execFile);
 let raw='';
 for await(const b of process.stdin)raw+=b;
 const task=JSON.parse(raw);
-const config=mkdtempSync('/dev/shm/herald-claude-run-');
+const config=mkdtempSync(instanceShmDir('claude-run-'));
 writeFileSync(config+'.pid',String(process.pid),{mode:0o600});
 const cwd=join(root,'control','claude-workspaces',String(task.sessionKey).split('~')[0]);
 mkdirSync(cwd,{recursive:true,mode:0o700});
@@ -175,9 +175,8 @@ const authStatus=async()=>{
 function deploymentMcp(){
  const list=task.container?task.mcpServers||[]:[];
  return Object.fromEntries(list.map(m=>{
-  if(m.url)return [m.name,{type:'http',url:m.url,headers:m.headers||{}}];
-  const envArgs=Object.entries(m.env||{}).flatMap(([k,v])=>['-e',`${k}=${v}`]);
-  return [m.name,{command:'docker',args:['exec','-i',...envArgs,task.container,m.command,...(m.args||[])]}];
+  if(m.url)return [m.name,{type:m.transport==='sse'?'sse':'http',url:m.url,headers:m.headers||{}}];
+  return [m.name, containerMcpCommand(task.container, m)];
  }));
 }
 /** Claude Code's command line for this round. */
@@ -185,7 +184,9 @@ function cliArgs({allow,mcpPath,settings,promptPath,old,sessionId,fork}){
  const session=old?['--resume',sessionId,...(fork?['--fork-session']:[])]:['--session-id',sessionId];
  return [
   '--model',task.model||'claude-opus-5-5','--restricted','-p','--output-format','stream-json','--verbose',
-  '--tools',task.memoryDir?'WebSearch,WebFetch,Agent,Read,Write,Edit':'WebSearch,WebFetch,Agent','--allowedTools',allow.join(','),'--permission-mode','dontAsk','--permission-prompts','none',
+  // Keep --tools fixed across modes so switching qa/work or memory settings never invalidates the prompt cache;
+  // --allowedTools + dontAsk still enforce strict write isolation.
+  '--tools','WebSearch,WebFetch,Agent,Read,Write,Edit','--allowedTools',allow.join(','),'--permission-mode','dontAsk','--permission-prompts','none',
   '--strict-mcp-config','--mcp-config',mcpPath,'--settings',settings,'--setting-sources','',
   ...(task.compact?[]:['--disable-slash-commands']),
   '--no-chrome','--system-prompt-file',promptPath,
@@ -232,7 +233,7 @@ try{
   args:[new URL('../../mcp/server.mjs',import.meta.url).pathname],
   env:{HERALD_MCP_CONFIG:JSON.stringify({broker:task.broker,token:task.token}),...profileEnv()},
  };
- writeFileSync(mcpPath,JSON.stringify({mcpServers:{herald:heraldMcp,...own}}));
+ writeFileSync(mcpPath,JSON.stringify({mcpServers:{herald:heraldMcp,...own}}),{mode:0o600});
  const settings=join(config,'herald-settings.json');
  if(task.memoryDir){
   mkdirSync(task.memoryDir,{recursive:true,mode:0o770});

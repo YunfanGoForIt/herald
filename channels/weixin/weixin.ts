@@ -4,6 +4,8 @@
 // account; it only does direct chats, and by default only the person who scanned can talk to it (the owner).
 // The protocol is not publicly documented and may change; bot_agent says honestly that this is Herald.
 import {createCipheriv, createDecipheriv, createHash, randomBytes, randomInt, randomUUID} from 'node:crypto';
+import {lookup as dnsLookup} from 'node:dns/promises';
+import {isIP} from 'node:net';
 import {credential, saveCredential, getSetting, setSetting, event, now, record, registerChat, AGENT, OWNER, type Inbound} from '../../core/sdk.ts';
 const API='https://ilinkai.weixin.qq.com',CDN='https://novac2c.cdn.weixin.qq.com/c2c';
 const CHANNEL_VERSION='2.4.10',CLIENT_VERSION=String((2<<16)|(4<<8)|10),BASE_INFO={channel_version:CHANNEL_VERSION,bot_agent:'Herald/1.0 (iLink bot channel)'};
@@ -39,7 +41,10 @@ export async function weixinLoginStart(space:string,onDone:()=>Promise<void>){
    const st=String(d.status||'wait');
    if(st==='scaned')l.phase='scanned';
    else if(st==='need_verifycode'){l.phase='need_verify';l.verify=undefined;}
-   else if(st==='scaned_but_redirect'&&d.redirect_host)l.base=`https://${d.redirect_host}`;
+   else if(st==='scaned_but_redirect'&&d.redirect_host){
+    try{const rh=await assertSafeHttpsHost(`https://${String(d.redirect_host).trim()}`);if(rh.pathname==='/'&&!rh.search&&!rh.hash)l.base=`https://${rh.host}`;}
+    catch{l.phase='failed';l.error='登录重定向地址不安全';break;}
+   }
    else if(st==='expired'||st==='verify_code_blocked'){if(++l.refreshes>3){l.phase='failed';l.error='二维码多次过期，请重新发起';break;}try{await newQr(l);}catch(e:any){l.phase='failed';l.error=String(e.message);break;}}
    else if(st==='binded_redirect'){l.phase='confirmed';await onDone();break;}
    else if(st==='confirmed'){
@@ -130,12 +135,77 @@ function mediaKey(f:any):Buffer|null{
  if(f.aeskey&&/^[0-9a-f]{32}$/i.test(f.aeskey))return Buffer.from(f.aeskey,'hex');
  const b=f.media?.aes_key?Buffer.from(String(f.media.aes_key),'base64'):null;if(!b)return null;
  if(b.length===16)return b;const s=b.toString('ascii');return /^[0-9a-f]{32}$/i.test(s)?Buffer.from(s,'hex'):null;}
+function isBlockedIp(addr:string):boolean{
+ const clean=addr.split('%',1)[0].replace(/^\[|\]$/g,'').toLowerCase();
+ const kind=isIP(clean);
+ if(kind===4){
+  const [a,b,c]=clean.split('.').map(Number);
+  return a===0||a===10||a===127||a>=224||(a===169&&b===254)||(a===172&&b>=16&&b<=31)||(a===192&&b===168)||(a===100&&b>=64&&b<=127)||(a===198&&(b===18||b===19))||(a===192&&b===0&&(c===0||c===2));
+ }
+ if(kind===6){
+  if(clean==='::'||clean==='::1')return true;
+  const v4dot=clean.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+  if(v4dot)return isBlockedIp(v4dot[1]);
+  const v4hex=clean.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  if(v4hex){const hi=parseInt(v4hex[1],16),lo=parseInt(v4hex[2],16);return isBlockedIp(`${hi>>8}.${hi&255}.${lo>>8}.${lo&255}`);}
+  if(/^f[cd]/.test(clean)||/^fe[89ab]/.test(clean)||/^ff/.test(clean))return true;
+  return false;
+ }
+ return true;
+}
+async function assertSafeHttpsHost(rawUrl:string):Promise<URL>{
+ const u=new URL(rawUrl);
+ if(u.protocol!=='https:'||u.username||u.password)throw new Error('仅允许无凭据的 https 地址');
+ const host=u.hostname.replace(/^\[|\]$/g,'').toLowerCase().replace(/\.$/,'');
+ if(!host||host==='localhost'||host.endsWith('.internal')||host.endsWith('.local')||host==='metadata.google.internal')throw new Error('禁止访问内网地址');
+ if(isIP(host)){if(isBlockedIp(host))throw new Error('禁止访问内网地址');}
+ else{
+  const addrs=await dnsLookup(host,{all:true,verbatim:true});
+  if(!addrs.length||addrs.some(a=>isBlockedIp(a.address)))throw new Error('禁止访问内网地址');
+ }
+ return u;
+}
+async function readBodyWithLimit(r:Response,maxBytes:number):Promise<Buffer>{
+ if(!r.body)return Buffer.alloc(0);
+ const reader=r.body.getReader();
+ const chunks:Uint8Array[]=[];
+ let total=0;
+ try{
+  for(;;){
+   const {done,value}=await reader.read();
+   if(done)break;
+   if(!value)continue;
+   total+=value.byteLength;
+   if(total>maxBytes){await reader.cancel().catch(()=>{});throw new Error('文件超过 30MB');}
+   chunks.push(value);
+  }
+ }finally{reader.releaseLock();}
+ return Buffer.concat(chunks,total);
+}
+async function safeHttpsFetch(rawUrl:string,timeoutMs:number,maxRedirects=3):Promise<Response>{
+ let cur=rawUrl;
+ for(let hop=0;hop<=maxRedirects;hop++){
+  const u=await assertSafeHttpsHost(cur);
+  const r=await fetch(u.toString(),{signal:AbortSignal.timeout(timeoutMs),redirect:'manual'});
+  if(r.status>=300&&r.status<400){
+   await r.body?.cancel().catch(()=>{});
+   const loc=r.headers.get('location');
+   if(!loc||hop===maxRedirects)throw new Error(`下载重定向过多或缺少目标（HTTP ${r.status}）`);
+   cur=new URL(loc,u).toString();
+   continue;
+  }
+  return r;
+ }
+ throw new Error('下载重定向过多');
+}
 /** Downloads and decrypts an inbound image/file (for the task's /session/downloads). */
 export async function weixinDownload(f:any):Promise<Buffer>{
  const url=f.media?.full_url||`${CDN}/download?encrypted_query_param=${encodeURIComponent(f.media?.encrypt_query_param||'')}`;
- const r=await fetch(url,{signal:AbortSignal.timeout(60000),redirect:'follow'});if(!r.ok)throw new Error(`下载失败 HTTP ${r.status}`);
- const len=Number(r.headers.get('content-length')||0);if(len>MAX_DOWNLOAD)throw new Error('文件超过 30MB');
- const data=Buffer.from(await r.arrayBuffer());if(data.length>MAX_DOWNLOAD)throw new Error('文件超过 30MB');
+ const r=await safeHttpsFetch(url,60000,3);
+ if(!r.ok){await r.body?.cancel().catch(()=>{});throw new Error(`下载失败 HTTP ${r.status}`);}
+ const len=Number(r.headers.get('content-length')||0);
+ if(len>MAX_DOWNLOAD){await r.body?.cancel().catch(()=>{});throw new Error('文件超过 30MB');}
+ const data=await readBodyWithLimit(r,MAX_DOWNLOAD);
  const key=mediaKey(f);if(!key)return data;const d=ecb(key,false);return Buffer.concat([d.update(data),d.final()]);}
 async function upload(c:any,to:string,name:string,data:Buffer){
  const isImage=/\.(png|jpe?g|gif|webp|bmp)$/i.test(name),isVideo=/\.(mp4|mov)$/i.test(name),mediaType=isImage?1:isVideo?2:3;
@@ -143,7 +213,8 @@ async function upload(c:any,to:string,name:string,data:Buffer){
  const u=await post(c.baseUrl||API,'ilink/bot/getuploadurl',{filekey,media_type:mediaType,to_user_id:to,rawsize:data.length,rawfilemd5:createHash('md5').update(data).digest('hex'),filesize:cipher.length,no_need_thumb:true,aeskey:key.toString('hex')},c.token);
  if(failed(u))throw new Error('取上传地址失败：'+errText(u));
  const target=u.upload_full_url||`${CDN}/upload?encrypted_query_param=${encodeURIComponent(u.upload_param||'')}&filekey=${filekey}`;
- let param='';for(let i=0;i<3&&!param;i++){const r=await fetch(target,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:cipher,signal:AbortSignal.timeout(120000)});
+ await assertSafeHttpsHost(target);
+ let param='';for(let i=0;i<3&&!param;i++){const r=await fetch(target,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:cipher,redirect:'error',signal:AbortSignal.timeout(120000)});
   if(r.status>=400&&r.status<500)throw new Error(`上传被拒：${r.headers.get('x-error-message')||r.status}`);if(r.ok)param=r.headers.get('x-encrypted-param')||'';}
  if(!param)throw new Error('上传没有返回下载参数');
  const media={encrypt_query_param:param,aes_key:Buffer.from(key.toString('hex'),'ascii').toString('base64'),encrypt_type:1};

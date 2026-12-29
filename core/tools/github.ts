@@ -1,3 +1,4 @@
+import {authorizedWork} from '../access/authority.ts';
 // GitHub REST API with the owner's tokens: the fine-grained one (secrets/github-token) for the personal repositories of
 // profile.github.account, an optional classic one (secrets/github-token-org) for the organisations he belongs to (see tokenFor).
 // The token never leaves this process: the agent names a path, the broker adds the header.
@@ -15,11 +16,11 @@
 // - repositories Herald created itself (setting githubCreatedRepos) are its own to set up: settings, default branch,
 //   CI files and Pages need no approval; only making one public asks the owner.
 import {readFileSync,existsSync} from 'node:fs';
-import {join} from 'node:path';
+import {join,posix} from 'node:path';
 import {root, getSetting, setSetting, event} from '../store.ts';
 import {requireApproval,fingerprint,clip} from '../access/approvals.ts';
 import {profile,AGENT,OWNER} from '../profile.mjs';
-import {ownerApproved,ownerSpoke,memberWork,taskAudience,taskOrigin} from '../access/index.ts';
+import {ownerApproved,ownerSpoke,taskAudience,taskOrigin} from '../access/index.ts';
 import {enqueue} from '../conversation/collab.ts';
 import {ownerInbox} from '../broker/desk.ts';
 
@@ -62,6 +63,22 @@ const repoOf=(path:string)=>(path.match(/^\/repos\/([\w.-]+\/[\w.-]+)/)?.[1]||''
 const goesPublic=(data:any)=>data?.private===false||data?.visibility==='public'||data?.visibility==='internal';
 const PROTECTED=/^(main|master|develop|release.*|prod.*|production|stable|gh-pages)$/i;
 const fail=(m:string,c=403)=>Object.assign(new Error(m),{statusCode:c});
+const ENCODED_TRAVERSAL=/%(?:2e|2f|5c)/i;
+/** Validates and normalizes an API path before policy checks (exported for tests). */
+export function normalizeApiPath(raw:string):string{
+ const p=String(raw||'');
+ if(!p.startsWith('/')||p.length>500||p.includes('?')||p.includes('\0')||p.includes('\\')||p.includes('..')||ENCODED_TRAVERSAL.test(p)){
+  throw Object.assign(new Error('path 为 /repos/<owner>/<仓库>/... 形式的 API 路径，禁止编码绕过或路径穿越，查询参数放 query'),{statusCode:400});
+ }
+ let decoded:string;
+ try{decoded=decodeURIComponent(p);}catch{throw Object.assign(new Error('path URL 编码无效'),{statusCode:400});}
+ if(decoded.includes('\0')||decoded.includes('\\')||decoded.includes('..')||decoded.includes('?')){
+  throw Object.assign(new Error('path 包含非法路径段'),{statusCode:400});
+ }
+ const norm=posix.normalize(decoded);
+ if(!norm.startsWith('/')||norm.includes('..'))throw Object.assign(new Error('path 规范化后非法'),{statusCode:400});
+ return norm;
+}
 
 // Adding people: invitations to an organisation, a team or a
 // repository, each with the owner's approval of that one operation; never an owner/admin/maintain role, never removal.
@@ -118,23 +135,23 @@ async function gh(token:string,method:string,url:string,data?:any){
  return {status:r.status,body,link:r.headers.get('link')||undefined};
 }
 
-// An organisation's private repositories are readable to its company's members wherever the owner turned member work on
-// (profile.github.orgSpaces: {<org>: [space ids]}), in Q&A too; the owner's personal account stays his alone.
+// An organisation's private repositories are readable to its company's members
+// (profile.github.orgSpaces: {<org>: [space ids]}); the owner's personal account stays his alone.
 const ORG_SPACES:Record<string,string[]>=Object.fromEntries(Object.entries((profile.github as any).orgSpaces||{}).map(([k,v])=>[k.toLowerCase(),(v as string[])]));
 function memberReadable(t:any,org:string){
  const spaces=ORG_SPACES[org.toLowerCase()];
- return !!spaces?.includes(t.space_id)&&taskAudience(t)==='member'&&memberWork(t.space_id,taskOrigin(t).chatId);
+ return !!spaces?.includes(t.space_id)&&taskAudience(t)==='member';
 }
 export async function githubTool(w:any,b:any){
  if(!existsSync(TOKEN))throw Object.assign(new Error('GitHub 令牌未配置'),{statusCode:409});
- const action=String(b.action||'get'),path=String(b.path||'');
+ const action=String(b.action||'get');
  if(!['get','post','patch','put'].includes(action))throw fail(action==='delete'?`${AGENT} 不做任何 GitHub 删除操作（代码里写死），需要删除请${OWNER}自己操作`:'action 只能是 get、post、patch、put',action==='delete'?403:400);
- if(!path.startsWith('/')||path.includes('..')||path.length>500||path.includes('?'))throw Object.assign(new Error('path 为 /repos/<owner>/<仓库>/... 形式的 API 路径，查询参数放 query'),{statusCode:400});
+ const path=normalizeApiPath(b.path);
  const owner=ownerSpoke(w.task)||ownerApproved(w.task),write=action!=='get',token=tokenFor(path),data=b.data&&typeof b.data==='object'?b.data:{};
  const no=never(action,path,data);if(no)throw fail(no);
  if(write){
-  if(!owner)throw fail(`GitHub 写操作（${OWNER}的账号）只接受${OWNER}本人的请求`);
-  if(w.task.mode!=='work'||!w.task.approved)throw fail('GitHub 写操作只在已授权工作中执行');
+  if(!owner)throw fail(`GitHub 写操作（${OWNER}的账号）只接受${OWNER}本人或亲自批准的请求`);
+  if(!authorizedWork(w.task))throw fail('GitHub 写操作只在已授权工作中执行');
   const asked=sensitiveWrite(action,path,data);
   // A repository Herald created: its settings (PATCH /repos/:o/:r, default branch, homepage …) are writable too.
   const ownSettings=ownRepos().has(repoOf(path))&&new RegExp('^'+R+'$').test(path);
@@ -152,7 +169,7 @@ export async function githubTool(w:any,b:any){
   const m=path.match(/^\/repos\/([\w.-]+)\/([\w.-]+)(\/|$)/);
   if(!m)throw fail(`非${OWNER}本人的请求只能读公开仓库（/repos/<owner>/<repo>/...）`);
   const meta=await gh(token,'GET',`${API}/repos/${m[1]}/${m[2]}`);
-  if(meta.status!==200||meta.body?.private&&!memberReadable(w.task,m[1]))throw fail(`该仓库不公开：私有仓库只在${OWNER}本人的请求、或开启了成员办事的公司里读它自己组织的仓库`);
+  if(meta.status!==200||meta.body?.private&&!memberReadable(w.task,m[1]))throw fail(`该仓库不公开：私有仓库只在${OWNER}本人的请求、或该公司自己组织的仓库中可读`);
  }
  const query=b.query&&typeof b.query==='object'?'?'+new URLSearchParams(Object.entries(b.query).map(([k,v])=>[k,String(v)])).toString():'';
  try{

@@ -8,6 +8,7 @@
 //   Herald nudges the chamber (cryo send) whenever a long-term wake is set.
 // - safety net: a long-term task the chamber has not woken 10 minutes after its time (or while the daemon is down) is
 //   started by the in-process scheduler, with an event saying so.
+import {instance} from '../instance.ts';
 import {db, root, now, event, setSetting} from '../store.ts';
 import {AGENT as AGENT_NAME, TZ, localTime} from '../profile.mjs';
 import {execFile} from 'node:child_process';
@@ -20,7 +21,7 @@ export const LONG_MS = 30 * 60e3, GRACE_MS = 10 * 60e3;
 export const CHAMBER = join(root, 'chambers', 'longterm');
 const CRYO = '/usr/local/bin/cryo';
 const AGENT = '/usr/local/bin/node ' + resolve('core/tasks/longwake-agent.mjs');
-const TOML = `# Herald long-term wakes (core/tasks/longwake.ts)\nagent = "${AGENT}"\nmax_session_duration = 300\nwatch_dirs = ["messages/inbox"]\n`;
+const TOML = `# Herald long-term wakes (core/tasks/longwake.ts) at ${instance.brokerURL}\nagent = "${AGENT}"\nmax_session_duration = 300\nwatch_dirs = ["messages/inbox"]\n`;
 const PLAN = `# ${AGENT_NAME} 长期唤醒\n\n这个舱只做一件事：替 ${AGENT_NAME} 记住 30 分钟以后才要继续的任务，到点叫醒它们。\nTODO 由 longwake-agent.mjs 按 ${AGENT_NAME} 数据库自动同步（文字以「Herald 唤醒」开头），不要手工改。\n`;
 const env = () => ({...process.env, HOME: root, TZ, CRYO_NO_SERVICE: '1'});
 

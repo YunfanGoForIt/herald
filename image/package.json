@@ -4,6 +4,8 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@larksuite/cli": "1.0.101"
+    "@earendil-works/pi-coding-agent": "1.12.0",
+    "@larksuite/cli": "1.0.101",
+    "opencode-ai": "1.19.6"
   }
 }

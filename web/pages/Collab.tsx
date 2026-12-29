@@ -162,7 +162,6 @@ function CollabSettingsForm({ settings: s, onSaved }: { settings: CollabSettings
           compactMinutes: n('compactMinutes'),
           compactMinTokens: n('compactMinK') * 1000,
           maxOutputTokens: n('maxOutputTokens'),
-          qaEffort: String(f.get('qaEffort')),
           workEffort: String(f.get('workEffort')),
           ackEmoji: String(f.get('ackEmoji') || 'GLANCE'),
           aliases: String(f.get('aliases') || '').split(/[,，\n]/).map(x => x.trim()).filter(Boolean),
@@ -206,9 +205,6 @@ function CollabSettingsForm({ settings: s, onSaved }: { settings: CollabSettings
 
       <h3 className="form-section">模型</h3>
       <div className="form-grid">
-        <Field label="问答思考强度">
-          <select name="qaEffort" defaultValue={s.qaEffort}>{EFFORTS.map(x => <option key={x}>{x}</option>)}</select>
-        </Field>
         <Field label="工作思考强度">
           <select name="workEffort" defaultValue={s.workEffort}>{EFFORTS.map(x => <option key={x}>{x}</option>)}</select>
         </Field>

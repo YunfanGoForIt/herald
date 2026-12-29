@@ -1,19 +1,57 @@
-import { useId } from 'react';
+import { useEffect, useState } from 'react';
 import { brand } from '../brand';
 
-/** Herald's mark: a tick (the name's origin) on the brand blue. The same drawing is the favicon (index.html). */
-export function Logo({ size = 32 }: { size?: number }) {
-  const id = useId().replace(/:/g, '');
+/** Circular agent avatar with optional live status dot and warm monogram fallback. */
+export function AgentAvatar({
+  size = 34,
+  src,
+  name,
+  className = '',
+  online,
+}: {
+  size?: number;
+  src?: string;
+  name?: string;
+  className?: string;
+  online?: boolean;
+}) {
+  const url = src !== undefined ? src : brand.avatarUrl;
+  const label = name || brand.agent || 'A';
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => { setFailed(false); }, [url]);
+
+  const initial = Array.from(label.trim())[0]?.toUpperCase() || 'A';
+  const fontSize = Math.max(12, Math.round(size * 0.42));
+
   return (
-    <svg className="logo" width={size} height={size} viewBox="0 0 32 32" role="img" aria-label={brand.agent}>
-      <defs>
-        <linearGradient id={`lg${id}`} x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="#4a7ff0" />
-          <stop offset="1" stopColor="#2347a8" />
-        </linearGradient>
-      </defs>
-      <rect x="1" y="1" width="30" height="30" rx="9" fill={`url(#lg${id})`} />
-      <path d="M9.4 16.4l4.6 4.6 8.8-9.6" fill="none" stroke="#fff" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
+    <span
+      className={`agent-avatar ${className}`.trim()}
+      style={{ width: size, height: size }}
+      aria-label={label}
+    >
+      {url && !failed ? (
+        <img
+          src={url}
+          alt={label}
+          width={size}
+          height={size}
+          decoding="async"
+          onError={() => setFailed(true)}
+        />
+      ) : (
+        <span className="agent-avatar-fallback" style={{ fontSize }} aria-hidden="true">
+          {initial}
+        </span>
+      )}
+      {online !== undefined && (
+        <span className={`agent-avatar-dot ${online ? 'is-on' : ''}`} aria-hidden="true" />
+      )}
+    </span>
   );
+}
+
+/** Backwards-compatible brand mark wrapper used on Sidebar and Login. */
+export function Logo({ size = 32, src, name }: { size?: number; src?: string; name?: string }) {
+  return <AgentAvatar size={size} src={src} name={name} />;
 }

@@ -11,7 +11,7 @@ import {spawn} from 'node:child_process';
 import {Readable} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
 
-const VERSION = '0.1.8', RELEASED = '2026-12-29';
+const VERSION = '0.2.0', RELEASED = '2026-12-30';
 // The release date's time zone: the server writes its own offset here when it serves this file (cliText).
 const RELEASE_ZONE = 'UTC+8';
 const VERSION_LABEL = `${VERSION} (released ${RELEASED}, ${RELEASE_ZONE})`;
@@ -91,8 +91,8 @@ function helpText(role) {
   .map(([title, l]) => `${title.toUpperCase()}\n${l.map(([k, c]) => `  ${k.padEnd(w)}${summaryOf(c)}`).join('\n')}`).join('\n\n');
  const topics = Object.entries(helpTopics).filter(([, t]) => rank(tier) >= rank(t.tier || 'visitor'));
  const ex = rank(tier) >= 1 ? [
-  'herald ask "帮我看看这个报错" -f error.log',
-  ...cliExtras.examples] : ['herald ask "帮我看看这个报错" -f error.log', 'herald ask -c "再详细一点"', 'herald status'];
+  'herald ask "Explain this error and suggest a fix" -f error.log',
+  ...cliExtras.examples] : ['herald ask "Explain this error and suggest a fix" -f error.log', 'herald ask -c "Go into more detail"', 'herald status'];
  return [
   `herald ${VERSION_LABEL} — ask Herald${rank(tier) >= 1 ? cliExtras.taglines.map(x => ', ' + x).join('') : ' questions'}`,
   signedIn ? `Account: ${cfg.name ? cfg.name + ' · ' : ''}${TIER_NAME[tier]} (${tierCan(tier)}) — details: herald whoami` : 'Not signed in: run herald login. Signed-in accounts see every command they can use.',
@@ -126,22 +126,42 @@ function suggest(word) {
 // HTTP
 // ---------------------------------------------------------------------------------------------
 
-async function api(path, {method = 'GET', body, raw = false, auth = true, tries: retries, throws = false, headers: extraHeaders, allow304 = false, returnMeta = false} = {}) {
+async function api(path, {method = 'GET', body, raw = false, auth = true, tries: retries, throws = false, headers: extraHeaders, allow304 = false, returnMeta = false, timeoutMs, deadline = Infinity} = {}) {
  const bail = throws ? (m, code, fromHerald = false) => { throw Object.assign(new Error(m), {code, fromHerald}); } : die;
  const headers = {'accept-language': 'en', ...extraHeaders};
  if (auth) { if (!cfg.key) die('Not signed in: run herald login'); headers.authorization = `Bearer ${cfg.key}`; }
  if (body !== undefined) headers['content-type'] = 'application/json';
- let r;
- // Brief network hiccups (and service restarts) are retried; POSTs (ask) are tried once.
+ const defaultTimeout = raw ? 0 : /^\/api\/cli\/ask(?:[/?]|$)/.test(path) ? 180000 : 60000;
+ const effectiveTimeout = timeoutMs ?? defaultTimeout;
+ const expired = () => { throw Object.assign(new Error('Request timed out'), {code: 124}); };
+ let r, signal;
+ // Brief network hiccups (and service restarts) are retried; POSTs (ask) are tried once unless caller passes tries.
  const tries = retries || (method === 'POST' ? 1 : 5);
  for (let i = 1; ; i++) {
-  try { r = await fetch(server() + path, {method, headers, redirect: 'error', body: body === undefined ? undefined : JSON.stringify(body)}); if (r.status !== 502 && r.status !== 503 || i >= tries) break; }
-  catch (e) { if (i >= tries) bail(`Cannot reach Herald (${server()}): ${e.cause?.code || e.message}`); }
-  await sleep(2000 * i);
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) expired();
+  let retryWait = 2000 * i;
+  try {
+   const wait = Math.ceil(Math.min(remaining, effectiveTimeout || Infinity));
+   signal = Number.isFinite(wait) ? AbortSignal.timeout(wait) : undefined;
+   r = await fetch(server() + path, {method, headers, redirect: 'error', signal, body: body === undefined ? undefined : JSON.stringify(body)});
+   if (![429, 502, 503, 504].includes(r.status) || i >= tries) break;
+   if (r.status === 429) {
+    const ra = Number(r.headers?.get?.('retry-after'));
+    if (Number.isFinite(ra) && ra > 0) retryWait = Math.min(30000, Math.round(ra * 1000));
+   }
+  } catch (e) {
+   if (deadline !== Infinity && (Date.now() >= deadline || (signal?.aborted && remaining <= effectiveTimeout))) expired();
+   if (i >= tries) bail(`Cannot reach Herald (${server()}): ${e.cause?.code || e.name || e.message}`);
+  }
+  await sleep(Math.max(0, Math.min(retryWait, deadline - Date.now())));
  }
  if (allow304 && r.status === 304) return returnMeta ? {status: 304, data: null, etag: r.headers?.get?.('etag') || null} : null;
  if (raw && r.ok) return r;
- const text = await r.text();
+ const text = await r.text().catch(e => {
+  if (deadline !== Infinity && signal?.aborted) expired();
+  bail('Could not read the response: ' + e.message);
+ });
  // A non-JSON body is a page from the gateway in front of Herald (Cloudflare), not Herald's answer: say so instead of
  // printing HTML, and warn that a submit may still have gone through.
  let data, json = true; try { data = JSON.parse(text); } catch { json = false; data = {error: /^\s*</.test(text) ? `HTTP ${r.status} from the gateway in front of Herald (no answer from Herald itself)${method === 'POST' ? '. The request may still have gone through: check herald status before sending it again' : ''}` : text.slice(0, 300)}; }
@@ -185,37 +205,91 @@ const readStdin = async () => { if (process.stdin.isTTY) return ''; let s = ''; 
 const human = n => n >= 1024 ** 3 ? (n / 1024 ** 3).toFixed(2) + ' GB' : n >= 1024 ** 2 ? (n / 1024 ** 2).toFixed(1) + ' MB' : n >= 1024 ? (n / 1024).toFixed(0) + ' KB' : n + ' B';
 const sha256Of = p => new Promise((res, rej) => { const h = createHash('sha256'); createReadStream(p).on('data', d => h.update(d)).on('end', () => res(h.digest('hex'))).on('error', rej); });
 const CHUNK = 8 * 1024 * 1024;
+async function runPool(items, concurrency, fn) {
+ const results = new Array(items.length);
+ let next = 0;
+ await Promise.all(Array.from({length: Math.min(Math.max(1, concurrency), items.length)}, async () => {
+  while (next < items.length) {
+   const idx = next++;
+   results[idx] = await fn(items[idx], idx);
+  }
+ }));
+ return results;
+}
 /** Resumable upload of one local file to a workspace path; verified end to end by SHA-256. No Herald run is involved. */
-async function upload(local, remote, target) {
- const size = statSync(local).size, q = `path=${encodeURIComponent(remote)}${target ? `&${target.key}=${encodeURIComponent(target.id)}` : ''}`, tty = process.stderr.isTTY;
- let {partial} = await api(`/api/cli/upload?${q}`);
- if (partial > size) partial = 0;
- const fd = openSync(local, 'r'), buf = Buffer.alloc(CHUNK), started = Date.now(); let offset = partial, result = null;
+async function upload(local, remote, target, {quiet = false, space} = {}) {
+ const size = statSync(local).size, q = `path=${encodeURIComponent(remote)}${space ? `&space=${encodeURIComponent(space)}` : ''}${target ? `&${target.key}=${encodeURIComponent(target.id)}` : ''}`, tty = !quiet && process.stderr.isTTY;
+ // Small single-chunk files skip the preflight GET and fall back to partial lookup only on 409.
+ const resumeOffset = async () => {
+  const {partial} = await api(`/api/cli/upload?${q}`);
+  if (!Number.isSafeInteger(partial) || partial < 0) die('Invalid resume offset from the server');
+  if (partial > size) die(`The unfinished upload for ${remote} is larger than the local file. Choose a new destination or remove the stale partial file first.`);
+  return partial;
+ };
+ let partial = size > CHUNK ? await resumeOffset() : 0;
+ const fd = openSync(local, 'r'), buf = Buffer.alloc(Math.min(CHUNK, Math.max(1, size))), started = Date.now();
+ let offset = partial, result = null, hash = partial === 0 ? createHash('sha256') : null;
+ let highWater = offset, conflicts = 0;
  try {
   do {
    const n = readSync(fd, buf, 0, Math.min(CHUNK, size - offset), offset);
+   if (!n && offset < size) die(`File changed while uploading: ${local}. Retry with a stable file.`);
+   const slice = buf.subarray(0, n);
+   let fellBack = false;
    for (let i = 1; ; i++) {
     let r, d;
-    try { r = await fetch(`${server()}/api/cli/upload?${q}&offset=${offset}&total=${size}`, {method: 'PUT', redirect: 'error', headers: {authorization: `Bearer ${cfg.key}`, 'content-type': 'application/octet-stream'}, body: buf.subarray(0, n)}); d = await r.json().catch(() => ({})); }
+    try { r = await fetch(`${server()}/api/cli/upload?${q}&offset=${offset}&total=${size}`, {method: 'PUT', redirect: 'error', headers: {authorization: `Bearer ${cfg.key}`, 'content-type': 'application/octet-stream'}, body: slice}); d = await r.json().catch(() => ({})); }
     catch (e) { if (i >= 6) die(`Upload interrupted (${e.cause?.code || e.message}); run the same command again to resume`); await sleep(2000 * i); continue; }
     if (r.ok) { result = d; break; }
-    if (r.status === 409) { offset = (await api(`/api/cli/upload?${q}`)).partial; break; }
+    if (r.status === 409) {
+     offset = await resumeOffset();
+     if (offset > highWater) { highWater = offset; conflicts = 0; }
+     else if (++conflicts >= 3) die(`Upload made no progress for ${remote}. Stop other uploads to this path and retry.`);
+     partial = offset;
+     hash = null;
+     fellBack = true;
+     break;
+    }
     if (r.status >= 500 && r.status !== 507 && i < 6) { await sleep(2000 * i); continue; }
     die(`Herald: ${d.error || r.status}`);
    }
-   if (result?.partial !== undefined) offset = result.partial; else if (result?.sha256) offset = size;
+   if (fellBack) continue;
+   if (hash) hash.update(slice);
+   if (result?.sha256) offset = size;
+   else {
+    if (!n || result?.partial !== offset + n) die(`Invalid upload acknowledgement for ${remote}. Retry to resume.`);
+    offset = result.partial;
+    if (offset > highWater) { highWater = offset; conflicts = 0; }
+   }
    if (tty) process.stderr.write(`\r\x1b[K${basename(local)}  ${human(offset)} / ${human(size)}  ${Math.round(offset / Math.max(1, size) * 100)}%  ${human((offset - partial) / Math.max(1, (Date.now() - started) / 1000))}/s`);
-  } while (offset < size || (size === 0 && !result?.sha256));
+   // An equal-length .part still needs an empty PUT to publish it and return the digest.
+  } while (!result?.sha256);
  } finally { closeSync(fd); if (tty) process.stderr.write('\r\x1b[K'); }
- const local256 = await sha256Of(local);
+ const local256 = hash ? hash.digest('hex') : await sha256Of(local);
  if (result?.sha256 !== local256) die(`Checksum mismatch for ${local} (local ${local256}, server ${result?.sha256}); run again to re-upload`);
  return {path: result.path, size, sha256: local256, resumed: partial > 0};
 }
 /** Local files and folders → [local, remote] pairs (folders recursively, hidden entries skipped). */
-function expand(list, dir) {
- const out = [];
- const walk = (p, rel) => { const st = statSync(p); if (st.isDirectory()) { for (const e of readdirSync(p)) if (!e.startsWith('.')) walk(join(p, e), `${rel}/${e}`); } else if (st.isFile()) out.push([p, `${dir}/${rel}`.replace(/\/+/g, '/')]); };
- for (const p of list) { if (!existsSync(p)) die(`Not found: ${p}`); walk(p, basename(realpathSync(p))); }
+function expand(list, dir, limit = Infinity) {
+ const out = [], destinations = new Set();
+ const walk = (p, rel) => {
+  const st = statSync(p);
+  if (st.isDirectory()) {
+   for (const e of readdirSync(p)) if (!e.startsWith('.')) walk(join(p, e), `${rel}/${e}`);
+  } else if (st.isFile()) {
+   if (out.length >= limit) die(`At most ${limit} attachments per request. Split them or send an archive.`);
+   const dest = `${dir}/${rel}`.replace(/\/+/g, '/');
+   if (destinations.has(dest)) die(`Duplicate upload destination: ${rel}. Rename one file or attach its parent folder.`);
+   destinations.add(dest);
+   out.push([p, dest]);
+  }
+ };
+ for (const p of list) {
+  if (!existsSync(p)) die(`Not found: ${p}`);
+  const before = out.length;
+  walk(p, basename(realpathSync(p)));
+  if (out.length === before) die(`No uploadable files in ${p}`);
+ }
  return out;
 }
 const open = url => { const cmd = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'cmd' : 'xdg-open';
@@ -224,32 +298,53 @@ const short = id => String(id).slice(0, 8);
 const when = iso => { const d = new Date(iso), p = n => String(n).padStart(2, '0'); return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; };
 const STATUS = {queued: 'queued', scheduled: 'scheduled', running: 'running', complete: 'done', blocked: 'failed', cancelled: 'cancelled', awaiting_approval: 'awaiting approval', paused: 'paused'};
 
-async function follow(id, {quiet = false, timeoutMs = 0} = {}) {
+const FOLLOW_STEPS = [1500, 2500, 4000, 6000];
+async function follow(id, {quiet = false, timeoutMs = 0, json = false} = {}) {
  const started = Date.now();
- let last = '', dots = 0;
+ let last = '', dots = 0, step = 0;
  const tty = process.stderr.isTTY;
  process.on('SIGINT', () => { if (tty) process.stderr.write('\n'); console.error(`Request ${short(id)} is still running on the server. Check later with herald status ${short(id)}, or stop it with herald cancel ${short(id)}`); process.exit(130); });
- let seen = 0;
+ const deadline = timeoutMs > 0 ? started + timeoutMs : Infinity;
+ let seen = 0, t;
  for (;;) {
-  const t = await api(`/api/cli/tasks/${id}`);
-  // Progress Herald sent while working (and what it said before waiting for a job), each printed once.
-  for (const m of t.messages || []) if (m.id > seen) { seen = m.id; if (tty) process.stderr.write('\r\x1b[K'); console.log(`[${when(m.at)}] ${m.text}\n`); last = ''; }
-  if (['complete', 'blocked', 'cancelled'].includes(t.status)) {
-   if (tty && !quiet) process.stderr.write('\r\x1b[K');
-   if (t.status === 'complete') console.log(t.result || '(Herald returned no content)');
-   else console.log(`[${STATUS[t.status]}] ${t.error || ''}`.trim() + (t.status === 'blocked' ? `\nTo try again with the same context: herald ask -c "<what to do>"` : ''));
-   return t.status === 'complete' ? 0 : 1;
-  }
-  if (timeoutMs > 0 && Date.now() - started >= timeoutMs) {
-   if (tty && !quiet) process.stderr.write('\r\x1b[K');
-   console.error(`Timed out waiting after ${Math.round(timeoutMs / 1000)}s; request ${short(id)} is still running on the server. Check later: herald status ${short(id)}`);
+  try {
+   t = await api(`/api/cli/tasks/${encodeURIComponent(id)}`, {deadline});
+  } catch (err) {
+   if (err.code !== 124) throw err;
+   if (json) console.log(JSON.stringify(t || {id, status: 'unknown', timedOut: true}, null, 2));
+   else console.error(`Timed out waiting for ${id}. Check later: herald status ${id}`);
    return 124;
   }
+  const finished = ['complete', 'blocked', 'cancelled', 'paused'].includes(t.status);
+  if (json && (!timeoutMs || finished)) {
+   console.log(JSON.stringify(t, null, 2));
+   return !timeoutMs || t.status === 'complete' ? 0 : 1;
+  }
+  // Progress Herald sent while working (and what it said before waiting for a job), each printed once.
+  let gotMessage = false;
+  for (const m of t.messages || []) if (m.id > seen) {
+   seen = m.id;
+   gotMessage = true;
+   if (json) continue;
+   if (tty) process.stderr.write('\r\x1b[K');
+   console.log(`[${when(m.at)}] ${m.text}\n`);
+   last = '';
+  }
+  if (finished) {
+   if (tty && !quiet) process.stderr.write('\r\x1b[K');
+   if (t.status === 'complete') console.log(t.result || '(Herald returned no content)');
+   else if (t.status === 'paused') console.log(`[paused] Check later: herald status ${t.id} or stop it: herald cancel ${t.id}`);
+   else console.log(`[${STATUS[t.status]}] ${t.error || ''}`.trim() + (t.status === 'blocked' ? `\nTo try again with the same context: herald ask -c ${t.id} "<what to do>"` : ''));
+   return t.status === 'complete' ? 0 : 1;
+  }
+  const remaining = Math.max(0, deadline - Date.now());
   if (tty && !quiet) {
    const s = `${STATUS[t.status] || t.status}${t.nextWake ? ` (next check by ${when(t.nextWake)})` : ''} ${Math.round((Date.now() - started) / 1000)}s ${'.'.repeat(dots++ % 4)}`;
    if (s !== last) process.stderr.write('\r\x1b[K' + s); last = s;
   }
-  await sleep(3000);
+  if (gotMessage) step = 0;
+  const delay = t.status === 'scheduled' ? 10000 : FOLLOW_STEPS[Math.min(step++, FOLLOW_STEPS.length - 1)];
+  await sleep(Math.min(delay, remaining));
  }
 }
 
@@ -326,7 +421,7 @@ commands.login = {tier: 'visitor', group: 'account', summary: 'Sign in with Feis
  open(s.url);
  for (let i = 0; i < 200; i++) {
   await sleep(3000);
-  const p = await api(`/api/cli/login/poll?code=${encodeURIComponent(s.code)}`, {auth: false});
+  const p = await api(`/api/cli/login/poll?code=${encodeURIComponent(s.code)}${s.pollSecret ? `&poll=${encodeURIComponent(s.pollSecret)}` : ''}`, {auth: false});
   if (p.status === 'done') return signIn(p.key);
   if (p.status === 'waiting') die(`${p.name}: ${p.message}`, 2);
   if (p.status === 'denied' || p.status === 'expired') die(p.message || 'Sign-in expired; try again');
@@ -349,7 +444,8 @@ commands.whoami = {tier: 'visitor', group: 'account', summary: 'Your account: ti
   ['Sign-in', [me.feishu ? 'Feishu' : null, me.keyPrefix ? `key ${me.keyPrefix}…` : null].filter(Boolean).join(' · ') || '-'],
   ['Requests', `${me.usedToday} of ${me.daily} today${me.active != null ? ` · ${me.active}${me.maxActive ? ` of ${me.maxActive}` : ''} in progress` : ''}`]];
  const extra = {};
- for (const f of whoamiParts) { try { for (const [k, v] of await f(me, tier)) { if (k === null) Object.assign(extra, v); else rows.push([k, v]); } } catch {} }
+ const partResults = await Promise.all(whoamiParts.map(async f => { try { return await f(me, tier); } catch { return []; } }));
+ for (const list of partResults) for (const [k, v] of list) { if (k === null) Object.assign(extra, v); else rows.push([k, v]); }
  if (me.workspace) rows.push([tier === 'visitor' ? 'Attachments' : 'Workspace', `${human(me.workspace.used)} of ${human(me.workspace.cap)}${me.workspace.fileCap ? ` (up to ${human(me.workspace.fileCap)} per file)` : ''}`]);
  rows.push(['Server', server()], ['CLI', VERSION_LABEL]);
  if (json) { console.log(JSON.stringify({...me, tier, ...extra, server: server(), cli: VERSION, cliReleased: RELEASED}, null, 2)); return; }
@@ -363,18 +459,18 @@ commands.ask = {tier: 'visitor', group: 'ask', summary: 'Send a request and wait
  'Sends one request and waits for the answer. Herald answers it once and does not keep tracking it.',
  'The request can also come from stdin, or add - to append stdin to it.', '',
  'Options:',
- '  -f, --file <path>       attach a file or folder (repeatable); uploaded before the request is sent',
+ '  -f, --file <path>       attach files or folders (50 files total, unique destination paths)',
  ...only(t, 'visitor', '                          up to 50 MB per file and 1 GB in total'),
  ...at(t, 'friend', '                          small files only; for big data give a download link or a path on your server'),
  '  -c, --continue [id]     continue your previous request (or the given task id)',
  '  -t, --timeout <sec>     stop waiting after <sec> seconds and print the task id (exit 124; task keeps running)',
  '  --no-wait               return at once; read the answer later with herald status <id>',
  // --note: kept with the request; an extension that reads it says when to give one.
- ...(cliExtras.askHelp.length ? cliExtras.askHelp.flatMap(f => f(t)) : at(t, 'friend', '  --note "<说明>"          a note kept with the request')),
+ ...(cliExtras.askHelp.length ? cliExtras.askHelp.flatMap(f => f(t)) : at(t, 'friend', '  --note "<task note>"    a short note describing the task (kept with the request)')),
  ...at(t, 'owner', '  --space <scene>         run it in another scene (default: private)',
   '  --executor <name>       run it on that executor (its id, e.g. claude-code) instead of the main one',
   '  --test                  a test: runs normally, but nothing from it goes into the knowledge library'),
- '', 'Examples:', '  herald ask "总结这篇论文的方法" -f paper.pdf', '  herald ask -c "再详细一点"', '  git diff | herald ask "帮我 review 这段改动" -'], run: async rest => {
+ '', 'Examples:', '  herald ask "Summarize the method in this paper" -f paper.pdf', '  herald ask -c "Go into more detail"', '  git diff | herald ask "Review this change" -'], run: async rest => {
  const isTaskId = v => (/^[0-9a-f]{6,36}$/i.test(v) && /[0-9]/.test(v)) || /^[0-9a-f]{8}$|^[0-9a-f]{8}-[0-9a-f-]{4,27}$/i.test(v);
  const o = parse(rest, {
   file: {names: ['-f', '--file'], multi: true},
@@ -399,59 +495,78 @@ commands.ask = {tier: 'visitor', group: 'ask', summary: 'Send a request and wait
  const contId = typeof o.cont === 'string' ? o.cont : o.cont ? cfg.lastTask : undefined;
  if (o.cont && !contId) die('No previous request to continue (or pass -c <task id>)');
  const tag = new Date().toISOString().replace(/\D/g, '').slice(2, 12) + '-' + Math.random().toString(16).slice(2, 6);
- const uploaded = [];
- for (const [local, remote] of expand(o.file || [], `inbox/${tag}`)) { const u = await upload(local, remote); uploaded.push(u.path); console.error(`Uploaded ${u.path} (${human(u.size)}, sha256 ${u.sha256.slice(0, 12)}…)`); }
- const r = await api('/api/cli/ask', {method: 'POST', body: {prompt, uploaded, continue: contId, space: o.space, executor: o.executor, note: o.note, test: o.test || undefined}});
+ const pairs = expand(o.file || [], `inbox/${tag}`, 50);
+ let uploadSpace, previous = contId;
+ if (pairs.length && (contId || o.space !== undefined || o.executor !== undefined)) {
+  const plan = await api('/api/cli/ask/prepare', {method: 'POST', body: {continue: contId, space: o.space, executor: o.executor}});
+  if (cfg.role === 'owner') uploadSpace = plan.space;
+  previous = plan.previousId;
+ }
+ const uploaded = await runPool(pairs, 4, async ([local, remote]) => {
+  const u = await upload(local, remote, null, {quiet: pairs.length > 1, space: uploadSpace});
+  console.error(`Uploaded ${u.path} (${human(u.size)}, sha256 ${u.sha256.slice(0, 12)}…)`);
+  return u.path;
+ });
+ const r = await api('/api/cli/ask', {method: 'POST', body: {prompt, uploaded, uploadSpace, continue: previous, space: o.space, executor: o.executor, note: o.note, test: o.test || undefined}});
  cfg.lastTask = r.id; save(cfg);
  if (o.nowait) { console.log(`Submitted: ${short(r.id)} (check with herald status ${short(r.id)})`); return; }
- process.exit(await follow(r.id, {timeoutMs}));
+ process.exitCode = await follow(r.id, {timeoutMs});
 }};
 commands.status = {tier: 'visitor', group: 'ask', summary: 'Your recent requests, or the answer to one', detail: () => [
- 'Usage: herald status [id]', '', '  herald status        your recent requests with their state',
- '  herald status <id>   wait for and print the answer to one request'], run: async rest => {
- const o = parse(rest, {timeout: {names: ['-t', '--timeout']}}, {strict: true, hint: 'status'});
+ 'Usage: herald status [id] [--json] [-t <sec>]', '', '  herald status        your recent requests with their state',
+ '  herald status <id>   wait for and print the answer to one request',
+ '  --json               print one JSON snapshot of the list or a single request, including its progress',
+ '  --json -t <sec>      with an id, wait for completion or timeout and print one JSON snapshot'], run: async rest => {
+ const o = parse(rest, {timeout: {names: ['-t', '--timeout']}, json: {names: ['--json'], bool: true}}, {strict: true, hint: 'status'});
  let timeoutMs = 0;
  if (o.timeout !== undefined) {
   const secs = Number(o.timeout);
   if (!Number.isFinite(secs) || secs <= 0) die('Invalid --timeout: give a positive number of seconds', 2);
   timeoutMs = secs * 1000;
  }
- if (o._[0]) process.exit(await follow(o._[0], {quiet: true, timeoutMs}));
+ if (o._[0]) {
+  process.exitCode = await follow(o._[0], {quiet: true, timeoutMs, json: o.json});
+  return;
+ }
  const list = await api('/api/cli/tasks');
+ if (o.json) { console.log(JSON.stringify(list, null, 2)); return; }
  if (!list.length) { console.log('No requests yet'); return; }
  for (const t of list) console.log(`${short(t.id)}  ${when(t.created)}  ${(STATUS[t.status] || t.status).padEnd(9)}  ${t.title.replace(/^命令行：/, '').slice(0, 60)}`);
  return;
 }};
 commands.cancel = {tier: 'visitor', group: 'ask', summary: 'Stop a request you no longer need', detail: t => [
- 'Usage: herald cancel <id>', '', 'Stops the request.', ...cliExtras.cancelHelp.flatMap(f => f(t))], run: async rest => { if (!rest[0]) die('Usage: herald cancel <id>'); const r = await api(`/api/cli/tasks/${rest[0]}/cancel`, {method: 'POST', body: {}}); console.log(STATUS[r.status] || r.status); }};
+ 'Usage: herald cancel <id>', '', 'Stops the request.', ...cliExtras.cancelHelp.flatMap(f => f(t))], run: async rest => { if (!rest[0]) die('Usage: herald cancel <id>'); const r = await api(`/api/cli/tasks/${encodeURIComponent(rest[0])}/cancel`, {method: 'POST', body: {}}); console.log(STATUS[r.status] || r.status); }};
 
 const FILES_HELP = t => [
  'Usage: herald files | put | get | rm ...', '',
  'Your workspace on the Herald server: uploads, and results Herald left for you. For small files only.', '',
- '  herald files [dir]                           list (default: the top)',
- '  herald put <file|folder>... [-d dir]         upload (default dir: uploads; up to 500 MB per file); resumable, SHA-256 checked',
+ '  herald files [dir] [--json]                  list (default: the top)',
+ '  herald put <file|folder>... [-d dir] [-j N]  upload (default dir: uploads; up to 500 MB per file); resumable, SHA-256 checked',
  ...cliExtras.putTargets.map(p => p.help),
  '  herald get <path> [-o local-file] [--sha256] download (resumable: rerun to continue; --sha256 prints checksum)',
  '  herald rm [-r] <path>...                     delete files or folders [destructive]', '',
  ...(cliExtras.filesHelp.length ? cliExtras.filesHelp : ['For large files, provide an accessible download link.'])];
 commands.files = {group: 'files', summary: 'List your workspace (uploads, results from Herald)', detail: FILES_HELP, run: async rest => {
- const o = parse(rest, {}, {strict: true, hint: 'files'});
+ const o = parse(rest, {json: {names: ['--json'], bool: true}}, {strict: true, hint: 'files'});
  const list = await api(`/api/cli/files?path=${encodeURIComponent(o._[0] || '')}`);
  if (!Array.isArray(list)) die('That is a file; download it with herald get');
+ if (o.json) { console.log(JSON.stringify(list, null, 2)); return; }
  if (!list.length) console.log('(empty)');
  for (const f of list) console.log(`${when(f.modified)}  ${f.size == null ? '       -' : String(f.size).padStart(8)}  ${f.name}`);
  return;
 }};
 commands.put = {group: 'files', summary: 'Upload files to your workspace', see: 'files', run: async rest => {
- const o = parse(rest, {dir: {names: ['-d', '--dir']}, ...Object.fromEntries(cliExtras.putTargets.map(p => [p.key, {names: p.names}]))}, {strict: true, hint: 'files'});
- if (!o._.length) die(`Usage: herald put <file-or-folder>... [-d dir]${cliExtras.putTargets.map(p => ' ' + p.usage).join('')}`);
+ const o = parse(rest, {dir: {names: ['-d', '--dir']}, jobs: {names: ['-j', '--jobs']}, ...Object.fromEntries(cliExtras.putTargets.map(p => [p.key, {names: p.names}]))}, {strict: true, hint: 'files'});
+ if (!o._.length) die(`Usage: herald put <file-or-folder>... [-d dir] [-j N]${cliExtras.putTargets.map(p => ' ' + p.usage).join('')}`);
  // An extension's upload target: the destination is an absolute path there.
  const target = cliExtras.putTargets.find(p => o[p.key]);
  const dir = target ? '/' + (o.dir || target.defaultDir).replace(/^\/+|\/+$/g, '') : (o.dir || 'uploads').replace(/^\/?(workspace\/?)?/, '').replace(/\/+$/, '');
- for (const [local, remote] of expand(o._, dir)) {
-  const u = await upload(local, remote, target ? {key: target.key, id: o[target.key]} : null);
-  console.log(`${u.path}  ${human(u.size)}  sha256 ${u.sha256}${u.resumed ? '  (resumed)' : ''}`);
- }
+ const pairs = expand(o._, dir);
+ const jobs = Math.max(1, Math.min(8, Number(o.jobs) || 4));
+ const results = pairs.length > 1
+  ? await runPool(pairs, jobs, ([local, remote]) => upload(local, remote, target ? {key: target.key, id: o[target.key]} : null, {quiet: true}))
+  : await Promise.all(pairs.map(([local, remote]) => upload(local, remote, target ? {key: target.key, id: o[target.key]} : null)));
+ for (const u of results) console.log(`${u.path}  ${human(u.size)}  sha256 ${u.sha256}${u.resumed ? '  (resumed)' : ''}`);
  return;
 }};
 commands.rm = {group: 'files', summary: 'Delete workspace files [destructive]', see: 'files', run: async rest => {
@@ -554,8 +669,8 @@ const ALIASES = {'--version': 'version', '-v': 'version', '--help': 'help', '-h'
 const chosen = cmd === undefined ? 'help' : ALIASES[cmd] || cmd;
 
 async function loadClient() {
- // Login and logout must work even after revocation. Never reuse authenticated code across CLI runs.
- if (!cfg.key || ['login', 'logout', 'version'].includes(chosen)) return;
+ // Login, logout, version and changelog must work without fetching extension scripts.
+ if (!cfg.key || ['login', 'logout', 'version', 'changelog'].includes(chosen)) return;
  const trusted = selected === releaseServer;
  let me;
  let cached = null;
@@ -607,11 +722,12 @@ async function loadClient() {
   save, readStdin, short, when, at, only, join, basename, readFileSync, writeFileSync, existsSync, statSync, mkdirSync,
   createHash, spawn, unlinkSync, createWriteStream, renameSync, Readable, pipeline};
  // Approved deployment extensions run with the same local rights as the installed CLI, in memory for this command.
- for (const script of me.scripts) {
+ const regs = await Promise.all(me.scripts.map(async script => {
   const module = 'export default function register({' + Object.keys(context).join(',') + '}) {\n' + script + '\n}';
   const {default: register} = await import('data:text/javascript;base64,' + Buffer.from(module).toString('base64'));
-  register(context);
- }
+  return register;
+ }));
+ for (const register of regs) register(context);
 }
 if (HELP_DUMP) {
  // The page shows a CLI member's view: their extension scripts, registered as loadClient would, then every help text.

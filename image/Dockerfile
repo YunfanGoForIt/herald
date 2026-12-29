@@ -6,7 +6,7 @@ COPY image/requirements.lock image/requirements.authoring.lock /opt/
 RUN python3 -m venv /opt/python && /usr/local/bin/uv pip install --no-cache --python /opt/python/bin/python -r /opt/requirements.lock -r /opt/requirements.authoring.lock
 WORKDIR /opt/worker
 COPY image/package.json image/package-lock.json ./
-RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
+RUN npm ci --omit=dev --no-audit --no-fund && test -x node_modules/.bin/pi && test -x node_modules/.bin/opencode && npm cache clean --force
 COPY image/authoring.package.json /opt/authoring/package.json
 COPY image/authoring.package-lock.json /opt/authoring/package-lock.json
 RUN cd /opt/authoring && npm ci --ignore-scripts --no-audit --no-fund && npm cache clean --force

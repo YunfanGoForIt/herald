@@ -1,19 +1,22 @@
 #!/bin/bash
 set -euo pipefail
-install -d -m 700 /etc/herald /srv/herald
-if [ ! -f /etc/herald/master.key ]; then
-  umask 077
-  head -c 32 /dev/urandom > /etc/herald/master.key
+. "$(dirname "$0")/instance.sh"
+unit_dir="${HERALD_SYSTEMD_DIR:-/etc/systemd/system}"
+install -d -m 700 "$HERALD_ETC_DIR" "$HERALD_DATA"
+if [ ! -f "$HERALD_KEY" ]; then
+  (umask 077; head -c 32 /dev/urandom > "$HERALD_KEY")
 fi
-# The deployment's personal settings (owner, time zone, public URL…); edit it before starting. See config/README.md.
-if [ ! -f /opt/herald/app/config/profile.json ]; then
-  install -m 644 /opt/herald/app/config/profile.example.json /opt/herald/app/config/profile.json
-  echo "Created /opt/herald/app/config/profile.json from the example: edit it, then: systemctl restart herald"
+if [ ! -f "$HERALD_CONFIG" ]; then
+  install -m 644 "$HERALD_APP_DIR/config/profile.example.json" "$HERALD_CONFIG"
+  echo "Created $HERALD_CONFIG from the example. Edit it, then run systemctl restart $HERALD_SERVICE"
 fi
-# The task networks (no route out; the egress proxy is the only way to the web). See docs/en/getting-started.md.
-docker network inspect herald-internal >/dev/null 2>&1 || docker network create --internal --subnet 172.30.77.0/24 --gateway 172.30.77.1 herald-internal
-docker network inspect herald-guest >/dev/null 2>&1 || docker network create --internal --subnet 172.30.78.0/24 --gateway 172.30.78.1 herald-guest
-install -m 644 /opt/herald/app/deploy/herald.service /etc/systemd/system/herald.service
+# The task networks have no route out. The egress proxy is the only way to the web.
+docker network inspect "$HERALD_NET_INTERNAL" >/dev/null 2>&1 || docker network create --internal --subnet "$HERALD_SUBNET_INTERNAL" --gateway "$HERALD_GW_INTERNAL" "$HERALD_NET_INTERNAL"
+docker network inspect "$HERALD_NET_GUEST" >/dev/null 2>&1 || docker network create --internal --subnet "$HERALD_SUBNET_GUEST" --gateway "$HERALD_GW_GUEST" "$HERALD_NET_GUEST"
+unit=$(node "$instance_dir/instance.mjs" unit)
+printf '%s\n' "$instance_settings" > "$HERALD_ETC_DIR/instance.env"
+printf '%s\n' "$unit" > "$unit_dir/$HERALD_SERVICE.service"
+chmod 644 "$unit_dir/$HERALD_SERVICE.service"
 systemctl daemon-reload
-systemctl enable --now herald
-echo "Dashboard: open it and enter the setup token from /srv/herald/control/setup-token (also in: journalctl -u herald | grep setup)"
+systemctl enable --now "$HERALD_SERVICE"
+echo "Dashboard (port $HERALD_PORT): open it and enter the setup token from $HERALD_DATA/control/setup-token"

@@ -81,6 +81,7 @@ const harness = defineHarness({
   {key: 'cacheWritePrice', label: '缓存写入单价（每百万 token，按计价币种）', type: 'number'},
   {key: 'currency', label: '计价币种（ISO 代码，默认 USD）', placeholder: 'USD'},
  ]},
+ mcpTransports: ['stdio', 'http'],
  launch: {where: 'container', runner: 'run.mjs'},
  ready: () => credential('private', 'codex')?.apiKey ? {ok: true} : {ok: false, reason: '没有配置 Codex 模型连接'},
  status: () => ({codexVersion: codexVersion()}),

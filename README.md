@@ -50,7 +50,7 @@ docker build -t herald-git:1 deploy/git
 pnpm start                                            # = node core/main.ts; dashboard on http://127.0.0.1:18760
 ```
 
-On first start the service writes a one-time setup token to `<HERALD_DATA>/control/setup-token` and prints it to its log. Open the dashboard, enter the token, create the admin account, bind a TOTP authenticator and keep the recovery codes; then connect harnesses and channels.
+On first start the service writes a one-time setup token to `<HERALD_DATA>/control/setup-token`. Open the dashboard, enter the token, create the admin account, bind a TOTP authenticator and keep the recovery codes; then connect harnesses and channels.
 
 To try the dashboard without a server: `VITE_MOCK=1 pnpm exec vite`.
 
@@ -75,7 +75,7 @@ Contributing: [CONTRIBUTING.md](CONTRIBUTING.md). Changes: [CHANGELOG.md](CHANGE
 
 ## Status
 
-Herald **0.1.8** is an early release: interfaces, the SDK and the database schema may change between minor versions. The dashboard and the server's own messages are in Chinese for now; strings have not been extracted for translation yet. The default prompts are in English, and the agent replies in the language set by `language` in `config/profile.json`.
+Herald **0.2.0** is an early release: interfaces, the SDK and the database schema may change between minor versions. The dashboard and the server's own messages are in Chinese for now; strings have not been extracted for translation yet. The default prompts are in English, and the agent replies in the language set by `language` in `config/profile.json`.
 
 ## Security
 

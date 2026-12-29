@@ -184,19 +184,20 @@ export function Stat({ label, value, foot, tone, onClick }: {
 }
 
 /** Centered dialog on desktop, bottom sheet on phones. `side` makes it a right-hand drawer. */
-export function Dialog({ title, onClose, children, side, wide }: {
+export function Dialog({ title, onClose, children, side, wide, hasDraft }: {
   title: ReactNode;
   onClose: () => void;
   children: ReactNode;
   side?: boolean;
   wide?: boolean;
+  hasDraft?: () => boolean;
 }) {
   // Anything typed into the dialog makes a stray backdrop click, Esc or × ask first instead of discarding it.
   const dirty = useRef(false);
   const close = useCallback(() => {
-    if (dirty.current && !window.confirm('放弃还没保存的内容？')) return;
+    if ((hasDraft ? hasDraft() : dirty.current) && !window.confirm('放弃还没保存的内容？')) return;
     onClose();
-  }, [onClose]);
+  }, [onClose, hasDraft]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close();
     window.addEventListener('keydown', onKey);

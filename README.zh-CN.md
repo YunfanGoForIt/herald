@@ -50,7 +50,7 @@ docker build -t herald-git:1 deploy/git
 pnpm start                                            # = node core/main.ts；看板在 http://127.0.0.1:18760
 ```
 
-首次启动时，服务把一次性的初始化令牌写到 `<HERALD_DATA>/control/setup-token`，并打印到日志。打开看板、输入令牌、创建管理员账号、绑定动态验证码（TOTP）并保存恢复码，然后连接执行器和聊天渠道。
+首次启动时，服务把一次性的初始化令牌写到 `<HERALD_DATA>/control/setup-token`。打开看板、输入令牌、创建管理员账号、绑定动态验证码（TOTP）并保存恢复码，然后连接执行器和聊天渠道。
 
 不连服务器、只看看板：`VITE_MOCK=1 pnpm exec vite`。
 
@@ -75,7 +75,7 @@ pnpm start                                            # = node core/main.ts；�
 
 ## 状态
 
-Herald **0.1.8** 仍处于早期：接口、SDK 和数据库结构在小版本之间可能变化。看板和服务端自己的提示信息目前是中文，界面文字还没有抽取出来做翻译。默认提示词是英文，智能体的答复语言取 `config/profile.json` 里的 `language`。
+Herald **0.2.0** 仍处于早期：接口、SDK 和数据库结构在小版本之间可能变化。看板和服务端自己的提示信息目前是中文，界面文字还没有抽取出来做翻译。默认提示词是英文，智能体的答复语言取 `config/profile.json` 里的 `language`。
 
 ## 安全
 

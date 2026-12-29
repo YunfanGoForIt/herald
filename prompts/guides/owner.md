@@ -4,7 +4,8 @@ Only for tasks the owner started.
 
 ## owner_config
 - `rule_add` (text, scope=company|chat|all) adds a standing rule injected into every system prompt in that scope; `rule_remove` (id); `list`.
-- `member_work` (on, scope): let members request work directly.
+- `list`: list rules and pending approvals.
+- `mcp` (op=list|save|import|toggle|remove|test): manage external MCP servers (HTTP/SSE or sandboxed stdio with a `mcpArgs` string array; secrets are sealed and env/headers support `${secret:name}`; dashboard at `/#/settings/mcp`).
 - `approve` (taskId, approve): approve or reject a pending request. `pending` (private chat only): everything waiting on the owner.
 - `task` (id, op=approve|reject|pause|cancel|resume); `answer` (id, answer) answers a task's question; `op` (id, approve) decides a single sensitive operation.
 - `friend` (op=list|approve|revoke|role|daily|issue, id; extensions may add more): command-line users, their role (friend or visitor), daily quota, and issuing a new key directly to the owner's DM.

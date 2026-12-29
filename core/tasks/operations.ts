@@ -1,20 +1,21 @@
 // A recorded write is keyed by its task and arguments. While its initial approval gate is waiting,
 // the broker knows the write has not started. Once granted, a crash leaves the outcome uncertain.
+import {AsyncLocalStorage} from 'node:async_hooks';
 import {db, hash, now} from '../store.ts';
 
-// Only the initial synchronous invocation of the tool can register its pre-write gate. Restoring
-// this immediately keeps concurrent requests and later steps of a multi-operation tool independent.
-let startingOperation: string | null = null;
+// Track the starting operation ID across async boundaries (await) without leaking between concurrent tool calls.
+// Once the pre-write approval gate runs, the store slot is cleared so later steps of a multi-operation tool stay independent.
+type OpCtx = {id: string | null};
+const opStorage = new AsyncLocalStorage<OpCtx>();
 function startOperation(id: string, run: (operationId: string) => Promise<any>) {
- const parent = startingOperation;
- startingOperation = id;
- try { return run(id); } finally { startingOperation = parent; }
+ return opStorage.run({id}, () => run(id));
 }
 
 export async function waitForWriteApproval<T>(approve: () => Promise<T>): Promise<T> {
- const id = startingOperation;
+ const ctx = opStorage.getStore();
+ const id = ctx?.id;
  if (!id) return approve();
- startingOperation = null;
+ ctx.id = null;
  db.prepare("UPDATE operations SET status='awaiting_approval' WHERE id=?").run(id);
  const decision = await approve();
  db.prepare("UPDATE operations SET status='pending' WHERE id=?").run(id);

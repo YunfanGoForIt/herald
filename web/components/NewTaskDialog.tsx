@@ -1,12 +1,12 @@
 import { ArrowRight } from 'lucide-react';
 import { api } from '../api';
-import { useApp } from '../context';
+import { useApp, canWrite } from '../context';
 import { Button, Dialog, Field, useBusy } from './ui';
 
 export function NewTaskDialog({ spaceId, onClose }: { spaceId?: string; onClose: () => void }) {
-  const { spaces, run, openTask } = useApp();
+  const { state, spaces, run, openTask } = useApp();
   const [busy, wrap] = useBusy();
-  const runnable = spaces.filter(s => s.kind !== 'shared');
+  const runnable = spaces.filter(s => s.kind !== 'shared' && canWrite(state, s.id));
   const initial = runnable.some(s => s.id === spaceId) ? spaceId : runnable[0]?.id;
   return (
     <Dialog title="新建任务" onClose={onClose}>
@@ -25,7 +25,7 @@ export function NewTaskDialog({ spaceId, onClose }: { spaceId?: string; onClose:
             let id = '';
             const ok = await run(async () => {
               id = (await api.createTask(body)).id;
-            }, '任务已提交');
+            }, state.actor?.role && state.actor.role !== 'owner' ? '已提交，等待所有者批准' : '任务已提交');
             if (ok) {
               onClose();
               if (id) openTask(id);
@@ -33,6 +33,9 @@ export function NewTaskDialog({ spaceId, onClose }: { spaceId?: string; onClose:
           });
         }}
       >
+        {state.actor && state.actor.role !== 'owner' && (
+          <p className="muted small">提交后由所有者审批。等待期间可以在任务详情中查看状态或取消申请。</p>
+        )}
         <Field label="场景" hint="任务只能读取该场景、共同知识和你授权的资料。">
           <select name="spaceId" defaultValue={initial}>
             {runnable.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}

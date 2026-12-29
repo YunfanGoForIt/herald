@@ -1,6 +1,6 @@
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '../api';
-import { useApp } from '../context';
+import { canWrite, useApp } from '../context';
 import {
   CHECKPOINT_KIND, OUTBOX_KIND, OUTBOX_STATUS, formatTime, parseJson, taskStatus, tokens,
 } from '../format';
@@ -9,20 +9,42 @@ import type { Task } from '../types';
 import { FileBrowser } from './FileBrowser';
 import { Section } from './Section';
 import { loadedExtensions } from '../extensions';
-import { originLabel } from './TaskRow';
+import { originLabel, QuestionCard, taskPermissions } from './TaskRow';
 import { Badge, Button, Dialog, ErrorNote, Facts, Loading, useBusy } from './ui';
+
+function TaskNumber({ id }: { id: string }) {
+  const [label, setLabel] = useState('复制任务号');
+  return (
+    <span className="row wrap">
+      <code>{id}</code>
+      <button className="link" type="button" onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(id);
+          setLabel('已复制');
+        } catch { setLabel('请选中任务号手动复制'); }
+      }}>{label}</button>
+    </span>
+  );
+}
 
 /** Right-hand drawer with everything about one task. Heavy parts load only when expanded. */
 export function TaskDetail({ taskId, onClose }: { taskId: string; onClose: () => void }) {
   const { state, spaceName } = useApp();
+  const answers = useRef<HTMLDivElement>(null);
   const listed = state.tasks.find(t => t.id === taskId);
   // Full record (with the original prompt); also covers tasks older than the state list.
-  const full = useAsync(() => api.task(taskId).catch(() => null), [taskId, listed?.updated]);
-  const task: Task | undefined = listed || full.data || undefined;
-  if (!task) {
+  const pending = state.questions.filter(q => q.task_id === taskId).map(q => q.id).join(',');
+  const full = useAsync(() => api.task(taskId), [taskId, listed?.updated, pending]);
+  const task = full.data;
+  if (full.error || task?.id !== taskId) {
     return (
       <Dialog title="任务" onClose={onClose} side>
-        {full.loading ? <Loading /> : <p className="muted">找不到这项任务。</p>}
+        {full.loading ? <Loading /> : (
+          <>
+            <ErrorNote>{full.error || '找不到这项任务。'}</ErrorNote>
+            <Button small onClick={full.reload}>重试</Button>
+          </>
+        )}
       </Dialog>
     );
   }
@@ -30,6 +52,7 @@ export function TaskDetail({ taskId, onClose }: { taskId: string; onClose: () =>
   const usage = parseJson<any>(task.usage, null);
   const taint = parseJson<string[]>(task.taint, []);
   const facts: [string, ReactNode][] = [
+    ['任务号', <TaskNumber id={task.id} />],
     ['场景', spaceName(task.space_id)],
     ['来源', originLabel(task)],
     ['方式', task.mode === 'qa' ? '只读问答' : task.mode === 'work' ? '授权工作' : task.mode],
@@ -44,12 +67,21 @@ export function TaskDetail({ taskId, onClose }: { taskId: string; onClose: () =>
   }
 
   return (
-    <Dialog title={task.title} onClose={onClose} side>
+    <Dialog title={task.title} onClose={onClose} side
+      hasDraft={() => Array.from(answers.current?.querySelectorAll('textarea') || []).some(el => el.value.trim())}>
       <div className="detail-status">
         <Badge tone={status.tone} dot>{status.label}</Badge>
         <TaskActions task={task} onDone={full.reload} />
       </div>
       <Facts items={facts} />
+      {(!state.actor || state.actor.role === 'owner') && canWrite(state, task.space_id) &&
+        task.questions?.some(q => q.answer === null) && (
+          <div className="attention" ref={answers}>
+            {task.questions.filter(q => q.answer === null).map(q => (
+              <QuestionCard key={q.id} question={q} inDetail onAnswered={full.reload} />
+            ))}
+          </div>
+        )}
       {task.error && <ErrorNote>{task.error}</ErrorNote>}
       <h3 className="section-title">结果</h3>
       <pre className="result">
@@ -60,9 +92,11 @@ export function TaskDetail({ taskId, onClose }: { taskId: string; onClose: () =>
           <pre className="result">{full.data.prompt}</pre>
         </Section>
       )}
-      <Section title="执行记录">
-        <Timeline task={task} />
-      </Section>
+      {(!state.actor || state.actor.role === 'owner') && (
+        <Section title="执行记录">
+          <Timeline task={task} />
+        </Section>
+      )}
       {loadedExtensions(state).map(([name, web]) => web.task ? <web.task key={name} taskId={task.id} /> : null)}
       <Section title="场景文件">
         <FileBrowser space={task.space_id} />
@@ -73,16 +107,18 @@ export function TaskDetail({ taskId, onClose }: { taskId: string; onClose: () =>
 
 // onDone reloads the full record: a task older than the state list would otherwise keep showing its old status.
 function TaskActions({ task, onDone }: { task: Task; onDone: () => void }) {
-  const { run } = useApp();
+  const { run, state } = useApp();
   const [busy, wrap] = useBusy();
+  const { manage, approve, resume } = taskPermissions(state.actor, task);
+  if (!manage) return null;
   const act = (action: 'pause' | 'cancel' | 'approve' | 'resume', msg: string) => {
     if (action === 'cancel' && !window.confirm('取消这项任务？取消后不能继续。')) return;
     void wrap(async () => { await run(() => api.taskAction(task.id, action), msg); onDone(); });
   };
   return (
     <div className="button-row">
-      {task.status === 'awaiting_approval' && <Button small busy={busy} onClick={() => act('approve', '已批准')}>批准执行</Button>}
-      {['blocked', 'paused'].includes(task.status) && <Button small busy={busy} onClick={() => act('resume', '任务已继续')}>继续</Button>}
+      {approve && <Button small busy={busy} onClick={() => act('approve', '已批准')}>批准执行</Button>}
+      {resume && <Button small busy={busy} onClick={() => act('resume', '任务已继续')}>继续</Button>}
       {['queued', 'scheduled', 'running'].includes(task.status) && (
         <Button small variant="secondary" busy={busy} onClick={() => act('pause', '任务已暂停')}>暂停</Button>
       )}
@@ -103,7 +139,7 @@ function Timeline({ task }: { task: Task }) {
     const t = window.setInterval(reload, 5000);
     return () => window.clearInterval(t);
   }, [task.status, task.id, reload]);
-  if (error) return <ErrorNote>{error}</ErrorNote>;
+  if (error) return <><ErrorNote>{error}</ErrorNote><Button small onClick={reload}>重试</Button></>;
   if (!data) return loading ? <Loading /> : null;
   return (
     <>

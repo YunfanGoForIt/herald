@@ -24,7 +24,7 @@ agent.example.com {
         format json
     }
     request_header X-Request-Id {http.request.uuid}
-    reverse_proxy 127.0.0.1:18760 {
+    reverse_proxy 127.0.0.1:{$HERALD_PORT:18760} {
         flush_interval -1
         # The service trusts X-Forwarded-For from 127.0.0.1 only: one value, the client address Caddy decided.
         header_up X-Forwarded-For {client_ip}

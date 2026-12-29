@@ -7,6 +7,7 @@ import {restartConnectors} from '../conversation/connectors.ts';
 import {allChannels, channelOf} from '../channel.ts';
 import {profile} from '../profile.mjs';
 import {isSupervisor} from '../access/index.ts';
+import {requireRole} from '../auth/guard.ts';
 
 import type {FastifyInstance} from 'fastify';
 const fail = (message: string, statusCode: number) => Object.assign(new Error(message), {statusCode});
@@ -18,6 +19,7 @@ export function connectionsRoutes(app: FastifyInstance) {
 
 /** A new company scene with its chat platform. */
 app.post('/api/spaces', async (req) => {
+ requireRole(req, ['owner', 'admin']);
  const p = z.object({name: z.string().trim().min(1).max(60), platform: z.string()}).parse(req.body);
  if (!allChannels().some(c => c.scenes.primary && c.id === p.platform)) throw fail('没有这个平台', 400);
  const id = 'co-' + randomUUID().slice(0, 8);
@@ -54,6 +56,7 @@ function configTarget(req: any): {space: string, kind: ConfigKind, name: string}
 // How this app gets group messages and which recommended scopes it still lacks, with a link that requests them all.
 
 app.get('/api/config/:space/:kind', async (req: any) => {
+ requireRole(req, ['owner', 'admin']);
  const {space, kind} = configTarget(req);
  const c = credential(space, kind);
  const gitlabHost = String(profile.gitlab.host || '');
@@ -101,6 +104,7 @@ function merge(old: any, update: any, secrets: string[]) {
 }
 
 app.put('/api/config/:space/:kind', async (req: any, reply) => {
+ requireRole(req, ['owner', 'admin']);
  const {space, kind} = configTarget(req);
  const old = credential(space, kind) || {};
 
@@ -156,6 +160,7 @@ app.put('/api/config/:space/:kind', async (req: any, reply) => {
 });
 
 app.delete('/api/config/:space/:kind', async (req: any) => {
+ requireRole(req, ['owner', 'admin']);
  const {space, kind} = configTarget(req);
  const old = credential(space, kind);
  // A bot's Feishu CLI login and pending user authorization belong to that app and go with it.

@@ -1,8 +1,62 @@
-// Dashboard components of extensions (extensions/<name>/web/index.tsx, see docs/en/extensions.md), collected at build time.
+// Dashboard components of extensions (extensions/<name>/web/index.tsx and external dirs via HERALD_EXTENSIONS /
+// HERALD_PLUGIN_DIRS), collected at build time through virtual:herald-plugins.
 // Only extensions the server reports as loaded (state.extensions) are shown, so a built-in but disabled extension stays hidden.
 
 import type { ComponentType } from 'react';
+import { extensions as all, harnesses as harnessWeb } from 'virtual:herald-plugins';
 import type { AppState, ConnectorId } from './types';
+
+export interface ExtensionPage {
+  id: string;
+  label: string;
+  icon?: ComponentType<{ size?: number }>;
+  component: ComponentType<{ id?: string }>;
+  /** Hidden from the sidebar navigation (still reachable via #/<id>). */
+  hidden?: boolean;
+  /** Optional sort order in the sidebar (lower comes first). */
+  order?: number;
+}
+
+export interface ExtensionSettingsTab {
+  id: string;
+  label: string;
+  component: ComponentType;
+}
+
+export interface ExtensionOnboardingStep {
+  id: string;
+  title: string;
+  description?: string;
+  done?: (state: AppState) => boolean;
+  actionLabel?: string;
+  actionPath?: string;
+}
+
+export interface ExtensionNavOverrides {
+  hide?: string[];
+  rename?: Record<string, string>;
+  defaultPage?: string;
+}
+
+export interface ExtensionAuthWeb {
+  loginExtras?: ComponentType;
+  loginPage?: ComponentType<{ initialized: boolean; feishu?: boolean; onDone: () => void }>;
+  accountCards?: ComponentType[];
+}
+
+export interface ExtensionTheme {
+  cssVars?: Record<string, string>;
+  logo?: ComponentType<{ size?: number }>;
+  tagline?: string;
+}
+
+export interface ExtensionSlots {
+  overview?: ComponentType;
+  sceneHeader?: ComponentType<{ spaceId: string }>;
+  sceneBody?: ComponentType<{ spaceId: string }>;
+  topbarRight?: ComponentType;
+  sidebarFooter?: ComponentType;
+}
 
 /** What an extension's web/index.tsx exports. Connector components get the scene id; ids match the server's `connectors`. */
 export interface ExtensionWeb {
@@ -13,13 +67,23 @@ export interface ExtensionWeb {
   system?: ComponentType;
   /** Rendered in a task's detail, after its timeline (e.g. files the extension keeps for that task). */
   task?: ComponentType<{ taskId: string }>;
+  /** Custom top-level pages mounted at #/<page.id> and optionally listed in the sidebar. */
+  pages?: ExtensionPage[];
+  /** Hide/rename core navigation entries or override the default landing page. */
+  navOverrides?: ExtensionNavOverrides;
+  /** Extra tabs rendered on the 系统 page. */
+  settingsTabs?: ExtensionSettingsTab[];
+  /** Extra widgets rendered in the sidebar below navigation. */
+  sidebarWidgets?: ComponentType[];
+  /** Onboarding steps rendered on 总览 while incomplete. */
+  onboardingSteps?: ExtensionOnboardingStep[];
+  /** Auth UI extensions (login extras, custom login page, account cards). */
+  auth?: ExtensionAuthWeb;
+  /** Runtime theme overrides (CSS custom properties, logo, tagline). */
+  theme?: ExtensionTheme;
+  /** Named UI injection slots across core views. */
+  slots?: ExtensionSlots;
 }
-
-const modules = import.meta.glob<{ default?: ExtensionWeb } & ExtensionWeb>('../extensions/*/web/index.tsx', { eager: true });
-const all: [string, ExtensionWeb][] = Object.entries(modules).map(([path, m]) => [path.split('/')[2], m.default || m]);
-// Harnesses' and channels' web parts (harnesses/<id>/web/index.tsx, channels/<id>/web/index.tsx), same shape.
-const harnessModules = import.meta.glob<{ default?: ExtensionWeb } & ExtensionWeb>(['../harnesses/*/web/index.tsx', '../channels/*/web/index.tsx'], { eager: true });
-const harnessWeb: [string, ExtensionWeb][] = Object.entries(harnessModules).map(([path, m]) => [path.split('/')[2], m.default || m]);
 
 /** Web parts of the extensions the server has loaded. */
 export function loadedExtensions(state: AppState): [string, ExtensionWeb][] {
@@ -31,4 +95,93 @@ export function extensionConnector(state: AppState, connector: ConnectorId) {
   for (const [, web] of loadedExtensions(state)) if (web.connectors?.[connector]) return web.connectors[connector];
   for (const [, web] of harnessWeb) if (web.connectors?.[connector]) return web.connectors[connector];
   return null;
+}
+
+export function extensionPages(state: AppState): ExtensionPage[] {
+  return loadedExtensions(state)
+    .flatMap(([, web]) => web.pages || [])
+    .sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
+}
+
+export function extensionNavOverrides(state: AppState): { hide: Set<string>; rename: Record<string, string>; defaultPage?: string } {
+  const hide = new Set<string>();
+  const rename: Record<string, string> = {};
+  let defaultPage: string | undefined;
+  for (const [, web] of loadedExtensions(state)) {
+    const nav = web.navOverrides;
+    if (!nav) continue;
+    for (const id of nav.hide || []) hide.add(id);
+    if (nav.rename) Object.assign(rename, nav.rename);
+    if (nav.defaultPage && !defaultPage) defaultPage = nav.defaultPage;
+  }
+  return { hide, rename, defaultPage };
+}
+
+export function extensionSettingsTabs(state: AppState): ExtensionSettingsTab[] {
+  return loadedExtensions(state).flatMap(([, web]) => web.settingsTabs || []);
+}
+
+export function extensionSidebarWidgets(state: AppState): ComponentType[] {
+  return loadedExtensions(state).flatMap(([, web]) => web.sidebarWidgets || []);
+}
+
+export function extensionOnboardingSteps(state: AppState): ExtensionOnboardingStep[] {
+  return loadedExtensions(state).flatMap(([, web]) => web.onboardingSteps || []);
+}
+
+export function extensionAuth(state: AppState | null, loginExtensions: string[] = []): {
+  loginExtras: ComponentType[];
+  loginPage: ExtensionAuthWeb['loginPage'] | null;
+  accountCards: ComponentType[];
+} {
+  const source = state ? loadedExtensions(state) : all.filter(([name]) => loginExtensions.includes(name));
+  const loginExtras: ComponentType[] = [];
+  const accountCards: ComponentType[] = [];
+  let loginPage: ExtensionAuthWeb['loginPage'] | null = null;
+  for (const [, web] of source) {
+    if (web.auth?.loginExtras) loginExtras.push(web.auth.loginExtras);
+    if (web.auth?.loginPage && !loginPage) loginPage = web.auth.loginPage;
+    if (web.auth?.accountCards) accountCards.push(...web.auth.accountCards);
+  }
+  return { loginExtras, loginPage, accountCards };
+}
+
+export function extensionTheme(state: AppState): {
+  cssVars: Record<string, string>;
+  logo: ExtensionTheme['logo'] | null;
+  tagline?: string;
+} {
+  const cssVars: Record<string, string> = {};
+  let logo: ExtensionTheme['logo'] | null = null;
+  let tagline: string | undefined;
+  for (const [, web] of loadedExtensions(state)) {
+    const t = web.theme;
+    if (!t) continue;
+    if (t.cssVars) Object.assign(cssVars, t.cssVars);
+    if (t.logo && !logo) logo = t.logo;
+    if (t.tagline && !tagline) tagline = t.tagline;
+  }
+  return { cssVars, logo, tagline };
+}
+
+export function extensionSlots<K extends keyof ExtensionSlots>(state: AppState, slot: K): NonNullable<ExtensionSlots[K]>[] {
+  return loadedExtensions(state)
+    .map(([, web]) => web.slots?.[slot])
+    .filter((c): c is NonNullable<ExtensionSlots[K]> => !!c);
+}
+
+/** Applies loaded extension CSS custom properties onto document.documentElement and returns a cleanup callback. */
+export function applyExtensionTheme(state: AppState): () => void {
+  const { cssVars } = extensionTheme(state);
+  const entries = Object.entries(cssVars);
+  if (!entries.length || typeof document === 'undefined') return () => {};
+  const rootStyle = document.documentElement.style;
+  const prev = entries.map(([k]) => [k, rootStyle.getPropertyValue(k)] as const);
+  for (const [k, v] of entries) rootStyle.setProperty(k, v);
+  return () => {
+    for (const [k, v] of prev) {
+      if (v) rootStyle.setProperty(k, v);
+      else rootStyle.removeProperty(k);
+    }
+  };
 }

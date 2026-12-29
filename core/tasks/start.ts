@@ -1,5 +1,7 @@
+import {effectiveTask, requestSource, taskAuthority} from '../access/authority.ts';
 // Starting one task: pick the harness, build its container and input, claim the task and launch the executor (on the
 // host or detached in its container). Part of the scheduler facade (scheduler.ts).
+import {instance} from '../instance.ts';
 import {event} from '../store.ts';
 import {guideIndex} from '../knowledge/library.ts';
 import {buildPrompt, modelChoice, handoff, noteSessionRun, noticeSiblings, taskRole} from '../conversation/conversation.ts';
@@ -22,9 +24,10 @@ import {mountedSkills, skillCatalog} from '../knowledge/skills.ts';
 import {mcpServersFor} from '../container/mcp.ts';
 import {profileEnv, TZ} from '../profile.mjs';
 import {containerExtras, guestBase, persona, promptText, searchProvider} from '../extensions.ts';
-import {fromHook, memberConfig, memberValueText, ownerSpoke, readSpace, taint, taskAudience} from '../access/index.ts';
+import {fromHook, isDashboardOwner, memberConfig, memberValueText, ownerApproved, ownerSpoke, readSpace, taint, taskAudience} from '../access/index.ts';
 import {activeCliTier} from '../access/who.ts';
-import {CLI_LIMIT_MS, CONTAINER_PATH, GUEST_GW, TAIL_CHARS, WORKER_IMAGE, WORKER_TOKEN_TTL_MS, armCliLimit, chatOf, egressArgs, ensureHookWorkspace, memoryNote, missingMount, workScratchArgs} from './container-env.ts';
+import {requireWebTaskAccess} from '../auth/web-task.ts';
+import {CLI_LIMIT_MS, CONTAINER_PATH, TAIL_CHARS, WORKER_IMAGE, WORKER_TOKEN_TTL_MS, armCliLimit, chatOf, egressArgs, ensureHookWorkspace, memoryNote, missingMount, workScratchArgs} from './container-env.ts';
 import {cooldown, kick} from './dispatch.ts';
 import {brokerURL, exec, running} from './lifecycle.ts';
 import {INPUT_FILE, TASK_LABEL, driverExited, watchContainer, writeTaskInput} from './runs.ts';
@@ -44,7 +47,16 @@ export async function startTask(space:string,t:any){
 }
 
 export async function startTaskInner(space:string,t:any){
+ t=effectiveTask(t);
  const origin=JSON.parse(t.origin);
+ if(origin.platform==='web'){
+  try{requireWebTaskAccess(t,origin);}
+  catch(error:any){
+   if(error.statusCode!==403)throw error;
+   db.prepare("UPDATE tasks SET status='cancelled',next_wake=NULL,pending_schedule=NULL,error=?,updated=? WHERE id=? AND status IN ('queued','scheduled')").run(error.message,now(),t.id);
+   return false;
+  }
+ }
  if(origin.cliUser&&!activeCliTier(origin.cliUser)){
   db.prepare("UPDATE tasks SET status='cancelled',next_wake=NULL,pending_schedule=NULL,error=?,updated=? WHERE id=? AND status IN ('queued','scheduled')").run('命令行账号已停用',now(),t.id);
   return false;
@@ -62,11 +74,12 @@ export async function startTaskInner(space:string,t:any){
  }
  if(!existsSync(join(root,'control','worker-ready')))return false;
  const attempt=t.attempts+1,token=randomBytes(32).toString('base64url');
- const name=origin.cli?`herald-${t.id}-${attempt}`:`herald-${t.id}`;
+ const name=origin.cli?`${instance.prefix}-${t.id}-${attempt}`:`${instance.prefix}-${t.id}`;
  let cliTimer:NodeJS.Timeout|undefined;
  freshenColdSession(t);
  const sessionKey=sessionKeyOf(t);
- const ownerSession=space==='private'&&(origin.isPrivate||origin.platform==='dashboard');
+ const ownerSession=space==='private'&&origin.platform!=='web'&&(origin.isPrivate||isDashboardOwner(origin));
+ const privateLibrary=ownerSession||(space==='private'&&origin.platform==='web');
  // The library a task sees: a webhook's task only the shared scope (access/hook.ts).
  const libraryAs=readSpace(t);
  // A start that fails part-way leaves no container, token or 'running' row behind (and never overrides a cancel).
@@ -88,7 +101,7 @@ export async function startTaskInner(space:string,t:any){
   if(fromHook(origin))ensureHookWorkspace(t);
   const scratch:string[]=t.mode==='work'&&existsSync(workspaceOf(t))?workScratchArgs(t):[];
   args=[
-   'run','--rm','--init','--name',name,'--label',`${TASK_LABEL}=${t.id}`,'--network',guest?'herald-guest':'herald-internal','--user','10001:10001','--read-only',
+   'run','--rm','--init','--name',name,'--label',`${TASK_LABEL}=${t.id}`,'--network',guest?instance.netGuest:instance.netInternal,'--user','10001:10001','--read-only',
    '--cap-drop','ALL','--security-opt','no-new-privileges','--pids-limit','256','--memory','4g','--cpus','2','--cpu-shares','256',
    '--oom-score-adj','500','--tmpfs','/tmp:rw,nosuid,size=512m',
    // All web access goes through the read-only egress proxy (allow-listed sites; intranet hosts via the intranet proxy); the broker stays direct.
@@ -136,6 +149,7 @@ export async function startTaskInner(space:string,t:any){
   args.push(
    '-v',`${resolve('core/profile.mjs')}:/opt/worker/core/profile.mjs:ro`,
    '-v',`${resolve('core/profile.mjs')}:/opt/worker/profile.mjs:ro`,
+   '-v',`${resolve('core/protocols')}:/opt/worker/core/protocols:ro`,
    '-v',`${resolve('image/prepare.mjs')}:/opt/worker/prepare.mjs:ro`,
   );
   // The harness folder sits next to the image's node_modules (its runner, notes and plugins import from there).
@@ -147,7 +161,7 @@ export async function startTaskInner(space:string,t:any){
    '-v',`${resolve('prompts/tools.mjs')}:/opt/herald-mcp/prompts/tools.mjs:ro`,
    '-v',`${resolve('node_modules')}:/opt/herald-mcp/node_modules:ro`,
   );
-  args.push(...kbMounts(libraryAs,ownerSession));
+  args.push(...kbMounts(libraryAs,privateLibrary));
   if(ownerSession){
    for(const s of db.prepare("SELECT id FROM spaces WHERE kind='company'").all() as any[]){
     args.push('-v',`${join(root,'spaces',s.id,'workspace')}:/companies/${s.id}:ro`);
@@ -177,8 +191,11 @@ export async function startTaskInner(space:string,t:any){
   if(!claimed.changes){await discard();return false;}
   if(deadline!==null)cliTimer=armCliLimit(t.id,space,attempt,deadline);
   if(!t.attempts&&t.mode!=='distill')noticeSiblings(t,origin);
-  const images=await preloadAttachments(t,origin,home).catch(()=>[] as string[]);
-  const knowledge=kbOverview(libraryAs).filter((d:any)=>d.space_id!=='private'||ownerSession);
+  const images=await preloadAttachments(t,origin,home).catch(error=>{
+   if(origin.webImages?.length)throw new Error('无法加载本轮上传的图片，请重新上传',{cause:error});
+   return [] as string[];
+  });
+  const knowledge=kbOverview(libraryAs).filter((d:any)=>d.space_id!=='private'||privateLibrary);
   const ctx=origin.chatId?chatContext(origin.appId,origin.chatId,t.created):null;
   const chat=chatOf(t,origin,guest,ctx);
   const st=collabSettings();
@@ -186,7 +203,7 @@ export async function startTaskInner(space:string,t:any){
   const fresh=!db.prepare("SELECT 1 FROM tasks WHERE session_key=? AND id!=? AND status IN ('complete','scheduled')").get(sessionKey,t.id);
   // What the rules and extension prompt hooks see (worker/policy.mjs builds the system prompt from the same fields).
   const member=memberConfig(t);
-  const promptTask={space,mode:t.mode,executor,audience:taskAudience(t),ownerControl:ownerSpoke(t),memberConfig:member,memberValues:member?memberValueText():'',chat};
+  const promptTask={space,mode:t.mode,executor,requestSource:requestSource(t),authority:taskAuthority(t),audience:taskAudience(t),ownerControl:ownerSpoke(t),ownerApproved:ownerApproved(t),memberConfig:member,memberValues:member?memberValueText():'',chat};
   const memoryDir=memoryDirFor(t);
   try{snapshotMemory(memoryDir,t.id);}catch(e:any){console.error('[memory snapshot]',String(e?.message||e).slice(0,200));}
   // Once per conversation (its first turn): resumed turns already have it, and it is up to 25k characters.
@@ -206,7 +223,7 @@ export async function startTaskInner(space:string,t:any){
    skills:skillCatalog(),
    guides:guideIndex(t),
    continuity:continuity(t,sessionKey),
-   audience:origin.isOwner||origin.platform==='dashboard'?'owner':'others',
+   audience:ownerSpoke(t)?'owner':'others',
    chat,
    rules:ownerRules(origin.configSpace&&space==='private'?origin.configSpace:space,origin.chatId).map((r:any)=>r.text),
    ownerControl:ownerSpoke(t),
@@ -214,11 +231,11 @@ export async function startTaskInner(space:string,t:any){
    prompt:(h.handoff!==false&&!h.hasSession(home,sessionKey)?handoff(t,executor):'')
     +buildPrompt(t,note)
     +(images.length?`\n\n【消息里的图片】已下载：${images.join('、')}。用 view_image 查看。`:''),
-   ...modelChoice(executor,t,origin,sessionKey,forkFrom),
+   ...modelChoice(executor,t,origin,sessionKey,forkFrom,role),
    ...(h.input?.(t,space)||{}),
    maxOutputTokens:st.maxOutputTokens,
-   mcpServers:mcpServersFor(t),
-   broker:guest?`http://${GUEST_GW}:18761`:brokerURL,
+   mcpServers:mcpServersFor(t,h.mcpTransports ?? []),
+   broker:guest?instance.guestBrokerURL:brokerURL,
    token,
    knowledge,
    idleMinutes:getSetting('preferences').idleCompactMinutes,

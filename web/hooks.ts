@@ -14,7 +14,7 @@ export interface Route {
 function parseHash(): Route {
   // A '?key=value' tail (e.g. #/tasks?space=guest) is for the page to read; it is not part of the page name or id.
   const [page, ...rest] = window.location.hash.replace(/^#\/?/, '').split('?')[0].split('/');
-  return { page: page || 'overview', id: rest.length ? decodeURIComponent(rest.join('/')) : undefined };
+  return { page: page || '', id: rest.length ? decodeURIComponent(rest.join('/')) : undefined };
 }
 
 export function useRoute(): [Route, (path: string) => void] {
@@ -69,7 +69,7 @@ export function useAppState(enabled: boolean) {
       return;
     }
     window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(load, 300);
+    timer.current = window.setTimeout(load, 1000);
   }, [load]);
 
   useEffect(() => {

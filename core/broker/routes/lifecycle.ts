@@ -1,3 +1,4 @@
+import {handoverOrigin, workRequestOrigin, taskAuthority} from '../../access/authority.ts';
 // Broker routes — A run reports back: dispatch and wakes, checkpoints, the result, a failure (handled by the harness layer), progress, work requests and questions to the owner.
 // Entry point: lifecycleRoutes(broker) registers POST /dispatch/:space, POST /longwake, GET /idle, POST /checkpoint, POST /result,
 // POST /failure, POST /progress, POST /request, POST /question, GET /question/:id.
@@ -5,7 +6,7 @@ import {sessionKeyOf} from '../../container/files.ts';
 import {randomUUID} from 'node:crypto';
 import {renameSync} from 'node:fs';
 import {join} from 'node:path';
-import {db, root, event, now, collabSettings, rotateSession} from '../../store.ts';
+import {db, root, event, now, collabSettings, publishTaskState, rotateSession} from '../../store.ts';
 import {saveCheckpoint} from '../../tasks/continuity.ts';
 import {handleFailure} from '../../harness.ts';
 import {recordEpisode, memoryDirFor, settleMemory} from '../../knowledge/memory.ts';
@@ -184,20 +185,26 @@ export function lifecycleRoutes(broker: FastifyInstance) {
   // A webhook's task answers through its extension's own tools, not through send_message, so this check doesn't apply.
   // A request the owner moved to another harness (owner_config executor use, task=this) is done by the new task.
   const handedOver = !!(db.prepare("SELECT json_extract(origin,'$.handedTo') h FROM tasks WHERE id=?").get(w.task_id) as any)?.h;
-  if (silent && !scheduled && !handedOver && w.task.mode === 'work' && w.task.approved && !origin.implicit && !origin.implicitThread && !origin.cli && !fromHook(origin)
-   && !String(w.task.prompt).includes('【已批准·由你执行】')
+  const authority = taskAuthority(w.task);
+  if (silent && !scheduled && !handedOver && ['owner','approved','delegated'].includes(authority) && !origin.implicit && !origin.implicitThread && !origin.cli && !fromHook(origin)
+   && !/【(?:已批准|请继续)·由你执行】/.test(w.task.prompt)
    && !db.prepare(SENT_MESSAGE_SQL).get(w.task_id)) {
+   const reminder = authority === 'approved'
+    ? `【已批准·由你执行】${OWNER}已经批准这条请求。`
+    : '【请继续·由你执行】请按原请求和已有权限处理。';
    db.prepare("UPDATE tasks SET status='queued',prompt=?,updated=? WHERE id=?").run(
-    `【已批准·由你执行】这条请求${OWNER}已经批准，执行者就是这一轮的你，没有别的任务在做。别说交给谁、别只输出「[静默]」：照请求把事办了，并把结果或接入方式发给发起人。\n\n`+w.task.prompt,
+    `${reminder}请把结果或遇到的具体问题告诉发起人。\n\n`+w.task.prompt,
     now(), w.task_id);
-   event('progress', '已批准的工作没做事就静默结束，已重新排队并明确由它执行', w.space_id, w.task_id);
+   event('progress', '工作未返回答复，已按原权限重新排队', w.space_id, w.task_id);
+   publishTaskState(w.task_id);
    return {ok: true};
   }
-  // The quick overheard round handed over: the same message goes to the regular model (never posted as text).
-  const handover = !!origin.implicit && !origin.escalated && /^\s*\[转交\]/.test(text);
+  // The quick overheard round handed over: escalate directly to the main chat session on the work model.
+  const handover = !!origin.implicit && !origin.escalated && /^\s*\[(?:转交|ESCALATE)\]/.test(text);
   if (handover) {
    const title = '旁听转交：' + String(w.task.title).replace(/^旁听：/, '').slice(0, 60);
-   void taskCreate(w.space_id, title, w.task.prompt, 'qa', {...origin, escalated: true}, true, w.task.session_key || null)
+   // Escalation chooses the stronger model. The task remains an overheard, read-only turn.
+   void taskCreate(w.space_id, title, w.task.prompt, 'qa', handoverOrigin(origin), true, null)
     .catch(e => event('error', '旁听转交失败：' + String(e?.message).slice(0, 200), w.space_id, w.task_id));
   }
   const placed = woken ? placeWoken(origin, text) : placeReply(origin, text);
@@ -205,7 +212,7 @@ export function lifecycleRoutes(broker: FastifyInstance) {
   if (repeat) {
    event('progress', `最终答复${repeat}，未再发到原会话`, w.space_id, w.task_id);
    // Route group self-report receipts to the owner's DM instead of dropping or spamming the group.
-   if (repeat === '只是在说已经发过的内容' && !origin.isPrivate && origin.chatId) {
+   if (w.task.mode !== 'distill' && repeat === '只是在说已经发过的内容' && !origin.isPrivate && origin.chatId) {
     const to = ownerInbox(ownerConfig(origin));
     if (to) {
      enqueue(to, `【回执 · ${String(w.task.title || '').slice(0, 40)}】\n${placed.body}`, {taskId: w.task_id, kind: 'notice'});
@@ -213,8 +220,8 @@ export function lifecycleRoutes(broker: FastifyInstance) {
     }
    }
   }
-  // A webhook's task has no chat: its final answer stays in the task record.
-  const hasChat = origin.platform !== 'dashboard' && !origin.cli && !fromHook(origin);
+  // Web and dashboard clients read the task result directly. Only channels have a reply destination.
+  const hasChat = w.task.mode !== 'distill' && !!origin.chatId && origin.platform !== 'dashboard' && origin.platform !== 'web' && !origin.cli && !fromHook(origin);
   const ROUND_REPORT = /^\s*(?:本轮(?:完成|结果|进展|小结|汇总)|(?:巡检|跟进|第\s*\d+\s*轮)[^\n]{0,24}(?:完成|摘要|小结|结果))/;
   const routeReportToOwner = woken && !origin.isPrivate && !!origin.chatId && (origin.reportTo === 'owner' || ROUND_REPORT.test(placed.body));
   if (hasChat && !silent && !handover && !repeat) {
@@ -244,11 +251,14 @@ export function lifecycleRoutes(broker: FastifyInstance) {
   }
   // A warm conversation goes on (its prefix is cached; chats.ts coldAndBig rotates a cold, big one when the next
   // message comes); rotateTokens is the hard cap even while warm.
-  if (base && (tainted || (Number(b.usage?.contextTokens) || 0) > collabSettings().rotateTokens)) {
+  const isolated = origin.distillLite || origin.ownerAnswerId || fresh.session_key?.startsWith('listen-');
+  const oversized = !origin.implicit && !origin.escalated && Number(b.usage?.contextTokens) > collabSettings().rotateTokens;
+  if (base && !isolated && (tainted || oversized)) {
    rotateSession(base);
    event('progress', '会话上下文已轮换：保留交接记录，下一条消息使用新上下文', w.space_id, w.task_id);
   }
-  event(scheduled ? 'progress' : 'complete', scheduled ? '本轮完成，已安排下次唤醒' : '任务已完成', w.space_id, w.task_id);
+  const willWake = fresh.status === 'scheduled';
+  event(willWake ? 'scheduled' : 'complete', willWake ? '本轮完成，已安排下次唤醒' : '任务已完成', w.space_id, w.task_id);
   try {
    recordEpisode(w.task_id);
   } catch (e: any) {
@@ -265,20 +275,29 @@ export function lifecycleRoutes(broker: FastifyInstance) {
   const lastSaid: any = db.prepare(LAST_SAID_SQL).get(w.task_id);
   const handled = handleFailure(w.task, err, String(lastSaid?.text || ''));
   if (handled) {
+   publishTaskState(w.task_id);
    const t: any = db.prepare('SELECT next_wake FROM tasks WHERE id=?').get(w.task_id);
    if (t?.next_wake && Date.parse(t.next_wake) - Date.now() >= LONG_MS) setImmediate(() => nudgeChamber('长期唤醒已更新'));
    if (handled === 'takeover') void spaceInit(w.space_id).catch(() => {});
    return {ok: true};
   }
   if (retryRecurring(w.task, err)) return {ok: true};
-  db.prepare("UPDATE tasks SET status='blocked',error=?,updated=? WHERE id=?").run(err.slice(0, 1500), now(), w.task_id);
-  const o = JSON.parse(w.task.origin);
-  orphanNotices(w.task);
-  const askedFromOutside = (o.chatId && !o.implicit) || fromHook(o);
-  if (askedFromOutside && !db.prepare("SELECT id FROM outbox WHERE task_id=? AND kind='message'").get(w.task_id)) {
-   tellOwnerBlocked(w.task, o, err);
+  const o = JSON.parse(w.task.origin || '{}');
+  const background = w.task.mode === 'distill' || !!o.implicit;
+  if (background) {
+   db.prepare("UPDATE tasks SET status='cancelled',error=?,updated=? WHERE id=?").run(err.slice(0, 1500), now(), w.task_id);
+   publishTaskState(w.task_id);
+   orphanNotices(w.task);
+   event('progress', `${w.task.mode === 'distill' ? '知识整理' : '旁听'}未能完成，已自动结束：${err.slice(0, 120)}`, w.space_id, w.task_id);
+  } else {
+   db.prepare("UPDATE tasks SET status='blocked',error=?,updated=? WHERE id=?").run(err.slice(0, 1500), now(), w.task_id);
+   orphanNotices(w.task);
+   const askedFromOutside = (o.chatId && !o.implicit) || fromHook(o);
+   if (askedFromOutside && !db.prepare("SELECT id FROM outbox WHERE task_id=? AND kind='message'").get(w.task_id)) {
+    tellOwnerBlocked(w.task, o, err);
+   }
+   event('blocked', '任务需要处理', w.space_id, w.task_id);
   }
-  event('blocked', '任务需要处理', w.space_id, w.task_id);
   try {
    recordEpisode(w.task_id);
   } catch {}
@@ -290,11 +309,12 @@ export function lifecycleRoutes(broker: FastifyInstance) {
   event('progress', String(req.body?.message || '').slice(0, 800), w.space_id, w.task_id);
   return {ok: true};
  });
- broker.post('/request', async (req: any) => {
+ broker.post('/request', async (req: any, reply) => {
   const w = worker(req);
+  if (w.task.mode === 'distill') return reply.code(403).send({error: '知识整理轮不能发起工作申请'});
   const title = String(req.body.title || '待批准请求').slice(0, 150);
   const prompt = String(req.body.prompt || '').slice(0, 60000);
-  const origin = JSON.parse(w.task.origin);
+  const origin = workRequestOrigin(w.task);
   const id = await taskCreate(w.space_id, title, prompt, 'work', origin, false);
   const granted = await startGranted(id, w.space_id);
   if (granted) return {id, approved: true, note: `${OWNER}的预先授权「${granted}」已批准，这项工作已作为新任务开始，不用等他`};
@@ -303,8 +323,10 @@ export function lifecycleRoutes(broker: FastifyInstance) {
   else announceRequest(id, askerOf(origin), placeOf(origin), `${title}\n${prompt}`, ownerConfig(origin));
   return {id};
  });
- broker.post('/question', async (req: any) => {
-  const w = worker(req), id = randomUUID();
+ broker.post('/question', async (req: any, reply) => {
+  const w = worker(req);
+  if (w.task.mode === 'distill') return reply.code(403).send({error: '知识整理轮不能向本人提问'});
+  const id = randomUUID();
   db.prepare('INSERT INTO questions VALUES(?,?,?,?,?)').run(id, w.task_id, JSON.stringify(req.body), null, now());
   event('question', '任务有问题等待你回答', w.space_id, w.task_id);
   announceQuestion(w.task, id, req.body);
@@ -312,7 +334,7 @@ export function lifecycleRoutes(broker: FastifyInstance) {
  });
  broker.get('/question/:id', async (req: any, reply) => {
   const w = worker(req);
-  const q: any = db.prepare('SELECT answer FROM questions WHERE id=? AND task_id=?').get(req.params.id, w.task_id);
+  const q: any = db.prepare("SELECT answer FROM questions WHERE id=? AND task_id=? AND id NOT LIKE 'dm-%'").get(req.params.id, w.task_id);
   return q || reply.code(404).send({error: '问题不存在'});
  });
 }
