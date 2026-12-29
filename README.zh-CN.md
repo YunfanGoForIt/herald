@@ -54,6 +54,10 @@ pnpm start                                            # = node core/main.ts；�
 
 不连服务器、只看看板：`VITE_MOCK=1 pnpm exec vite`。
 
+## 独立扩展开发
+
+运行 `node scripts/sdk.mjs init ../team-portal` 创建带本地 SDK 类型包的示例项目。用 `node scripts/sdk.mjs check ../team-portal` 检查清单与类型。参见[扩展开发指南](docs/zh/extensions.md)和 [v0.2.0 发布附件](https://github.com/jgwy/herald/releases/tag/v0.2.0)。
+
 ## 文档
 
 | 主题 | English | 中文 |
@@ -94,13 +98,13 @@ Herald 由东南大学的 **Zhengming Zhang**（[montyzhang.com](https://montyzh
   author  = {Zhang, Zhengming},
   title   = {Herald: A Self-Hosted AI Agent Platform},
   year    = {2026},
-  version = {0.1.1},
+  version = {0.2.0},
   url     = {https://github.com/jgwy/herald},
   license = {AGPL-3.0-only}
 }
 ```
 
-> Zhang, Z. (2026). *Herald: A self-hosted AI agent platform* (Version 0.1.1) [Computer software]. https://github.com/jgwy/herald
+> Zhang, Z. (2026). *Herald: A self-hosted AI agent platform* (Version 0.2.0) [Computer software]. https://github.com/jgwy/herald
 
 ## 许可证
 
