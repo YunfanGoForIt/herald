@@ -54,6 +54,10 @@ On first start the service writes a one-time setup token to `<HERALD_DATA>/contr
 
 To try the dashboard without a server: `VITE_MOCK=1 pnpm exec vite`.
 
+## Standalone extension development
+
+Run `node scripts/sdk.mjs init ../team-portal` to generate a sample project with the SDK type package. Check it with `node scripts/sdk.mjs check ../team-portal`. See the [extension guide](docs/en/extensions.md) and [v0.2.0 release assets](https://github.com/jgwy/herald/releases/tag/v0.2.0).
+
 ## Documentation
 
 | Topic | English | 中文 |
@@ -94,13 +98,13 @@ If Herald helps your research or product, please cite it. GitHub's **Cite this r
   author  = {Zhang, Zhengming},
   title   = {Herald: A Self-Hosted AI Agent Platform},
   year    = {2026},
-  version = {0.1.1},
+  version = {0.2.0},
   url     = {https://github.com/jgwy/herald},
   license = {AGPL-3.0-only}
 }
 ```
 
-> Zhang, Z. (2026). *Herald: A self-hosted AI agent platform* (Version 0.1.1) [Computer software]. https://github.com/jgwy/herald
+> Zhang, Z. (2026). *Herald: A self-hosted AI agent platform* (Version 0.2.0) [Computer software]. https://github.com/jgwy/herald
 
 ## License
 
