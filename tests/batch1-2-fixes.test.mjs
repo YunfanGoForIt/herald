@@ -69,21 +69,76 @@ test('Batch 1 & 2 (1,2,4): Feishu OAuth helpers, woke/implicitThread, trivialKin
   VALUES('r1','c1','app1','oc_grp','om_prev','ou_u','U','user','ok','[]',?,'event',1,0,0,'reacted')`).run(now());
  assert.equal(shouldBypassTrivialAck({appId: 'app1'}, {...baseMsg, chatId: 'oc_grp', isPrivate: false, messageId: 'om_next'}, 'ok', 'ack', null, 'ou_bot'), true);
 
- // 5. ownerPrivateSeat gate in desk.ts
+ // 5. Owner actions in group chats + true leak-prevention boundaries
  const {ownerPrivateSeat} = await import('../core/access/who.ts');
+ const {can, valueOnly} = await import('../core/access/policy.ts');
  const {ownerDesk} = await import('../core/broker/desk.ts');
+ const {canPushProtectedBranch} = await import('../core/tools/gitremote.ts');
  const grpTask = {id: 'tg', space_id: 'c1', mode: 'work', approved: now(), origin: JSON.stringify({isOwner: true, isPrivate: false, chatId: 'oc_g'})};
  const dmTask = {id: 'td', space_id: 'private', mode: 'work', approved: now(), origin: JSON.stringify({isOwner: true, isPrivate: true, chatId: 'oc_p'})};
+ const memTask = {id: 'tm0', space_id: 'main-co', mode: 'work', approved: now(), origin: JSON.stringify({isOwner: false, isPrivate: false, chatId: 'oc_g', senderId: 'ou_mem', senderType: 'user'})};
  assert.equal(ownerPrivateSeat(grpTask), false);
  assert.equal(ownerPrivateSeat(dmTask), true);
- await assert.rejects(() => ownerDesk({task: grpTask}, {action: 'grant', op: 'add', name: 'x'}), e => e.statusCode === 403);
- await assert.rejects(() => ownerDesk({task: grpTask}, {action: 'secret', op: 'set', name: 'k', value: 'v'}), e => e.statusCode === 403);
- await assert.rejects(() => ownerDesk({task: grpTask}, {action: 'friend', op: 'approve', id: 'u1'}), e => e.statusCode === 403);
- await assert.rejects(() => ownerDesk({task: grpTask}, {action: 'executor', order: ['claude-code']}), e => e.statusCode === 403);
- await assert.rejects(() => ownerDesk({task: grpTask}, {action: 'settings', key: 'ownerAliases', value: []}), e => e.statusCode === 403);
- // Read-only settings/grant list remain accessible
+ // Owner may trigger management actions in groups
  const gList = await ownerDesk({task: grpTask}, {action: 'grant', op: 'list'});
  assert.ok(gList);
+ const sDef = await ownerDesk({task: grpTask}, {action: 'secret', op: 'define', name: 'grp-test', title: 'T', fields: [{key: 'apiKey', label: 'Key'}]});
+ assert.equal(sDef.ok, true);
+ const sList = await ownerDesk({task: grpTask}, {action: 'secret', op: 'list'});
+ assert.ok(Array.isArray(sList.secrets));
+ const sRm = await ownerDesk({task: grpTask}, {action: 'secret', op: 'remove', name: 'grp-test'});
+ assert.equal(sRm.ok, true);
+ const scStatus = await ownerDesk({task: grpTask}, {action: 'self_code', op: 'status'});
+ assert.equal(scStatus.ok, true);
+ const sAlias = await ownerDesk({task: grpTask}, {action: 'settings', key: 'ownerAliases', value: []});
+ assert.equal(sAlias.ok, true);
+ const sGh = await ownerDesk({task: grpTask}, {action: 'settings', key: 'ownerDirectGithub', value: true});
+ assert.equal(sGh.ok, true);
+ // Plaintext secret extraction & file/values saving work in groups and owner-approved tasks
+ const approvedTask = {id: 'ta', space_id: 'c1', mode: 'work', approved: now(), origin: JSON.stringify({isOwner: false, ownerApproved: true, isPrivate: false, chatId: 'oc_g', senderId: 'ou_m'})};
+ const {ownerReleased} = await import('../core/access/disclosure.ts');
+ const {unbackedClaims} = await import('../core/conversation/sent-checks.ts');
+ const {sessionHome} = await import('../core/container/files.ts');
+ assert.equal(ownerReleased(approvedTask), true);
+ assert.equal(can(approvedTask, 'config.change', {body: {action: 'secret', op: 'save', name: 'x'}}), null);
+ assert.equal(can(approvedTask, 'config.change', {body: {action: 'self_code', op: 'status'}}), null);
+ assert.equal(canPushProtectedBranch(approvedTask, 'github'), true);
+ // secret op=save via file (jsonMap + auto-delete), value, and match (never returns secret value)
+ await ownerDesk({task: grpTask}, {action: 'secret', op: 'define', name: 'grp-file', title: 'T', fields: [{key: 'url', label: 'URL', secret: false}, {key: 'token', label: 'Token'}]});
+ const sessDir = sessionHome(approvedTask);
+ mkdirSync(sessDir, {recursive: true});
+ const credFile = join(sessDir, 'pair.json');
+ writeFileSync(credFile, JSON.stringify({url: 'https://example.invalid', data: {token: 'tok_secret_123456'}}));
+ const fSaved = await ownerDesk({task: approvedTask}, {action: 'secret', op: 'save', name: 'grp-file', file: '/session/pair.json', jsonMap: {url: 'url', token: 'data.token'}});
+ assert.equal(fSaved.ok, true);
+ assert.equal(existsSync(credFile), false, 'source secret file should be auto-deleted');
+ assert.ok(!JSON.stringify(fSaved).includes('tok_secret_123456'));
+ const vSaved = await ownerDesk({task: grpTask}, {action: 'secret', op: 'save', name: 'grp-file', field: 'token', value: 'tok_direct_987654'});
+ assert.equal(vSaved.ok, true);
+ assert.ok(!JSON.stringify(vSaved).includes('tok_direct_987654'));
+ const mTask = {...grpTask, prompt: 'token is tok_match_abcdef123'};
+ const mSaved = await ownerDesk({task: mTask}, {action: 'secret', op: 'save', name: 'grp-file', field: 'token', match: 'tok_match_'});
+ assert.equal(mSaved.ok, true);
+ // unbackedClaims: external platform permission wording is no longer false-positived; bogus Herald egress claim still caught
+ assert.deepEqual(unbackedClaims(grpTask, '全郡的后台可编辑权限已生效，同时多维表格的链接分享已关闭。'), []);
+ assert.ok(unbackedClaims(grpTask, '出站写权限已经放行。').length > 0);
+ // Main-company members cannot touch owner-only settings (including executor.main/order)
+ for (const key of ['ownerAliases', 'ownerDirectGithub', 'executor.main', 'executor.order']) {
+  assert.equal(valueOnly({action: 'settings', key, value: []}), false, `valueOnly must exclude ${key}`);
+  assert.ok(can(memTask, 'config.change', {body: {action: 'settings', key, value: []}}) !== null, `expected ${key} refused for non-owner`);
+ }
+ // self_code.deploy and extension.install cannot be approved by another task via owner_config action=op
+ db.prepare("INSERT INTO op_approvals(id,task_id,tool,fingerprint,summary,status,created) VALUES('aa11bb','other-task','self_code.deploy','fp1','deploy','pending',?)").run(now());
+ db.prepare("INSERT INTO op_approvals(id,task_id,tool,fingerprint,summary,status,created) VALUES('cc22dd','other-task','extension.install','fp2','ext','pending',?)").run(now());
+ await assert.rejects(() => ownerDesk({task: dmTask}, {action: 'op', id: 'aa11bb', approve: true}), e => e.statusCode === 403);
+ await assert.rejects(() => ownerDesk({task: dmTask}, {action: 'op', id: 'cc22dd', approve: true}), e => e.statusCode === 403);
+ // git_remote protected branch push parity with ownerDirectGithub
+ assert.equal(canPushProtectedBranch(grpTask, 'github'), true);
+ assert.equal(canPushProtectedBranch(grpTask, 'gitlab'), false);
+ assert.equal(canPushProtectedBranch(memTask, 'github'), false);
+ await ownerDesk({task: grpTask}, {action: 'settings', key: 'ownerDirectGithub', value: false});
+ assert.equal(canPushProtectedBranch(grpTask, 'github'), false);
+ await ownerDesk({task: grpTask}, {action: 'settings', key: 'ownerDirectGithub', value: true});
 
  // 6. core/usage-model.ts
  const um = await import('../core/usage-model.ts');

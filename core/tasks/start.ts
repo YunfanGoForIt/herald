@@ -153,8 +153,10 @@ export async function startTaskInner(space:string,t:any){
     args.push('-v',`${join(root,'spaces',s.id,'workspace')}:/companies/${s.id}:ro`);
    }
    if(existsSync(join(root,'spaces','guest','workspace')))args.push('-v',`${join(root,'spaces','guest','workspace')}:/companies/guest:ro`);
-   args.push('-v',`${resolve('.')}:/herald/app:ro`);
    taint(t.id,['private']);
+  }
+  if(ownerSession||ownerSpoke(t)){
+   args.push('-v',`${resolve('.')}:/herald/app:ro`);
   }
   db.prepare('INSERT INTO worker_tokens VALUES(?,?,?,?)').run(hash(token),t.id,space,Date.now()+WORKER_TOKEN_TTL_MS);
   if(h.launch.where==='host'){

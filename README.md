@@ -75,7 +75,7 @@ Contributing: [CONTRIBUTING.md](CONTRIBUTING.md). Changes: [CHANGELOG.md](CHANGE
 
 ## Status
 
-Herald **0.1.7** is an early release: interfaces, the SDK and the database schema may change between minor versions. The dashboard and the server's own messages are in Chinese for now; strings have not been extracted for translation yet. The default prompts are in English, and the agent replies in the language set by `language` in `config/profile.json`.
+Herald **0.1.8** is an early release: interfaces, the SDK and the database schema may change between minor versions. The dashboard and the server's own messages are in Chinese for now; strings have not been extracted for translation yet. The default prompts are in English, and the agent replies in the language set by `language` in `config/profile.json`.
 
 ## Security
 

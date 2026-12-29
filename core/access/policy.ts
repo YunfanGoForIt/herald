@@ -6,7 +6,7 @@
 import {AGENT, OWNER} from '../profile.mjs';
 import {ownerSpoke, ownerApproved, ownerSeat, memberConfig} from './who.ts';
 import {ownerReleased, disclosable} from './disclosure.ts';
-import {friendOpOf, memberValueAllowed, memberValueLabels} from '../extensions.ts';
+import {friendOpOf, memberValueAllowed, memberValueLabels, ownerActionOf} from '../extensions.ts';
 import {getSetting, sessionContainsTest} from '../store.ts';
 
 type Ctx = Record<string, any>;
@@ -28,7 +28,7 @@ export function ownerAlias(o: any): boolean {
 export const ownerAsked = (t: any) => { const o = origin(t); return !!(o.isOwner || o.platform === 'dashboard' || ownerAlias(o)); };
 
 /** owner_config parts a main-company member may use: values only (settings, a friend's daily count, and what extensions mark). */
-export const valueOnly = (b: any) => (b?.action === 'settings' && !['ownerAliases', 'ownerDirectGithub'].includes(String(b?.key || ''))) || memberValueAllowed(b)
+export const valueOnly = (b: any) => (b?.action === 'settings' && !['ownerAliases', 'ownerDirectGithub', 'executor.main', 'executor.order'].includes(String(b?.key || ''))) || memberValueAllowed(b)
  || (b?.action === 'friend' && (String(b.op) === 'daily' || !!friendOpOf(String(b.op))?.memberValue));
 /** The same parts as words for prompts and refusals: "action=settings、limits 的数值、friend op=gpus/daily". */
 export function memberValueText() {
@@ -39,11 +39,12 @@ export function memberValueText() {
  *  still waits for his yes to the exact files (requireApproval), as for his own tasks. */
 export const EXTENSION_PROPOSE = ['list', 'source', 'api', 'check', 'try', 'logs', 'install', 'tool_list'];
 export const proposesExtension = (b: any) => b?.action === 'extension' && EXTENSION_PROPOSE.includes(String(b.op || 'list'));
+export const ownerApprovedConfig = (b: any) => proposesExtension(b) || b?.action === 'secret' || b?.action === 'self_code' || !!ownerActionOf(String(b?.action || ''));
 
 /** capability → the reason it is refused for this task (string), or null when allowed. */
 export const CAPABILITIES: Record<string, Capability> = {
  // ---- Herald's own settings (owner_config)
- 'config.change': {who: '本人；主公司成员只能改数值；本人批准过的请求能提交扩展', check: (t, c) => ownerSpoke(t) || (ownerApproved(t) && proposesExtension(c.body)) || (memberConfig(t) && valueOnly(c.body)) ? null
+ 'config.change': {who: '本人；主公司成员只能改数值；本人批准过的请求能提交扩展/管理凭据/自部署/调扩展本人动作', check: (t, c) => ownerSpoke(t) || (ownerApproved(t) && ownerApprovedConfig(c.body)) || (memberConfig(t) && valueOnly(c.body)) ? null
   : memberConfig(t) ? `主公司成员只能改设置数值（${memberValueText()}）；规则、批准、账号、凭据只有${OWNER}本人能改`
   : ownerApproved(t) && c.body?.action === 'extension' ? `${OWNER}批准过的请求只能用 extension 的 ${EXTENSION_PROPOSE.join(' / ')}；其余由他本人发起`
   : `只有${OWNER}本人发起的任务能修改 ${AGENT} 的设置；别人转述的不算`},

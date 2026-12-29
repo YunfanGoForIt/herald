@@ -1,6 +1,7 @@
-// Operations view for the owner's own sessions (private chat or dashboard): service logs, the task queue across
-// every space, single-task timelines, events, extensions' jobs, service health and read-only SQL. Nothing here writes.
-// Other sessions are refused: logs and queues mix every company's and friend's work.
+// Operations view for any owner-initiated task (ownerSpoke, including groups; keep operational details out of group
+// replies): service logs, the task queue across every space, single-task timelines, events, extensions' jobs, service
+// health and read-only SQL. Nothing here writes. Other sessions are refused: logs and queues mix every company's and
+// friend's work.
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {join} from 'node:path';
@@ -120,5 +121,5 @@ export async function opsTool(w: any, b: any) {
   health: '服务状态、负载、磁盘、容器、队列、发件箱、最近重启',
   sql: '只读 SQL（query），凭据/密钥/会话表除外；表结构用 PRAGMA table_info(<表>)',
   ...Object.fromEntries(opsSectionList().map(s => [s.name, s.description])),
- }, code: '自己的源代码只读挂在 /herald/app（server/ 控制服务、worker/ 执行容器、cli/ 命令行、web/ 看板、docs/）'};
+ }, code: '自己的源代码只读挂在 /herald/app（core/ 控制服务、channels/ 聊天与 CLI、harnesses/ 执行器、extensions/ 扩展、prompts/ 提示词、web/ 看板、docs/ 文档）'};
 }

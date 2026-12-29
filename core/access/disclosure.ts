@@ -3,7 +3,7 @@
 // library follows the same rule: what a task may read and write.
 import {db} from '../store.ts';
 import {profile} from '../profile.mjs';
-import {fromHook, ownerSeat} from './who.ts';
+import {fromHook, ownerApproved, ownerSeat} from './who.ts';
 
 /** Spaces configured to share read-only context with `space` (profile.sharedContext: groups of space ids). */
 export function peerSpaces(space: string): string[] {
@@ -31,7 +31,7 @@ export function audience(origin: any) {
 /** Work the owner started and approved is his to publish: he decides where his own material goes. */
 export function ownerReleased(task: any) {
  const o = JSON.parse(task.origin || '{}');
- return task.mode === 'work' && !!task.approved && (o.isOwner === true || o.platform === 'dashboard');
+ return (task.mode === 'work' && !!task.approved && (o.isOwner === true || o.platform === 'dashboard')) || ownerApproved(task);
 }
 
 /** The owner's global-entry groups may see every company, but never private or owner-IM material. */

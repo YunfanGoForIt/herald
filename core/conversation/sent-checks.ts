@@ -62,9 +62,9 @@ const CLAIMS:[string,RegExp][]=[
  ['已提交批准',/已(?:经)?(?:登记|提交)给?[^。！？\n]{0,10}(?:批准|审批)|已登记(?:给|了)|已(?:经)?提交了?(?:申请|请求)/],
  ['已经告诉',/已(?:经)?(?:告诉|转告|告知|知会)/],
 
- ['已放行',/(?:权限|写权限|授权|出站|写入)[^。！？\n]{0,12}(?:已经?|已)(?:放行|开通|开启|打开|生效|加好|加上)|已(?:经)?(?:放行|开通|开启)了?(?:写|权限|授权|出站)/],
+ ['已放行',/(?:写权限|出站(?:写)?权限|预先授权|成员办事|外部提交)[^。！？\n]{0,12}(?:已经?|已)(?:放行|开通|开启|打开|生效)|已(?:经)?(?:放行|开通|开启)了?(?:写权限|成员办事|预先授权|出站)/],
 ];
-const ELSEWHERE=/issue|\bMR\b|\bPR\b|merge|评论|comment|邮件|文档|卡片?|git(?:lab|hub)/i;
+const ELSEWHERE=/issue|\bMR\b|\bPR\b|merge|评论|comment|邮件|文档|卡片?|git(?:lab|hub)|多维表格|表格|飞书|云盘|知识库|wiki|bitable|base|后台|协作者|仓库|服务器|账号|空间|webhook|链接分享/i;
 const CLAIM_TASKS_SQL="SELECT id FROM tasks WHERE id=? OR (session_key IS NOT NULL AND session_key=?) "
  +"OR (json_extract(origin,'$.chatId')=? AND updated>?)";
 const CLAIM_SENT_SQL="SELECT origin,kind FROM outbox WHERE task_id=? AND kind!='notice' AND status IN ('sent','pending','sending','unknown')";

@@ -8,6 +8,22 @@
 
 ## [未发布]
 
+## [0.1.8] - 2026-12-29
+
+### 新增
+
+- **CLI `--sha256` 校验输出**：`herald get --sha256` 下载完成后直接输出 SHA-256 摘要，并向 CLI 扩展上下文暴露 `sha256Of`（`channels/cli/herald.mjs`），便于扩展下载命令在本地直接校验。
+- **从文件保存凭据**：`secret` `op=save` 支持 `file`（含 `jsonKey`/`jsonMap`/`keepFile`）、`values`/`value` 与 `match`，封装写入后自动清理临时源文件。
+- **Antigravity 远程 HTTP MCP 支持**：将 `task.mcpServers` 中的远程 HTTP 服务（`url`）透传进 `harnesses/antigravity/driver.mjs`。
+
+### 变更
+
+- **统一本人控制与已批准工作任务权限**：`core/broker/desk.ts` 中的本人控制支持在群聊触发（`self_code.deploy` 仍禁止任务自批）；同步对齐 `ownerApproved` 工作任务在 `core/sdk.ts`、`core/access/disclosure.ts`、`core/access/policy.ts`、`core/tools/github.ts`、`core/tools/gitremote.ts`、`core/broker/self-code.ts` 与 `channels/feishu/` 中的放行逻辑。
+
+### 修复
+
+- **减少外发误拦截**：收紧 `core/conversation/sent-checks.ts` 中的 `ELSEWHERE` 与放行断言检测，并优化 `core/conversation/outbound.ts` 的兄弟任务回声判定（3 分钟窗口、0.88 bigram 重合度）。
+
 ## [0.1.7] - 2026-12-28
 
 ### 新增
@@ -153,7 +169,8 @@
 
 - 看板和服务端消息目前是中文，界面文字还没有抽出来做翻译。
 
-[未发布]: https://github.com/jgwy/herald/compare/v0.1.7...HEAD
+[未发布]: https://github.com/jgwy/herald/compare/v0.1.8...HEAD
+[0.1.8]: https://github.com/jgwy/herald/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/jgwy/herald/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/jgwy/herald/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/jgwy/herald/compare/v0.1.4...v0.1.5

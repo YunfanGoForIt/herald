@@ -11,7 +11,7 @@ import {spawn} from 'node:child_process';
 import {Readable} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
 
-const VERSION = '0.1.6', RELEASED = '2026-12-26';
+const VERSION = '0.1.8', RELEASED = '2026-12-29';
 // The release date's time zone: the server writes its own offset here when it serves this file (cliText).
 const RELEASE_ZONE = 'UTC+8';
 const VERSION_LABEL = `${VERSION} (released ${RELEASED}, ${RELEASE_ZONE})`;
@@ -431,7 +431,7 @@ const FILES_HELP = t => [
  '  herald files [dir]                           list (default: the top)',
  '  herald put <file|folder>... [-d dir]         upload (default dir: uploads; up to 500 MB per file); resumable, SHA-256 checked',
  ...cliExtras.putTargets.map(p => p.help),
- '  herald get <path> [-o local-file]            download (resumable: rerun to continue)',
+ '  herald get <path> [-o local-file] [--sha256] download (resumable: rerun to continue; --sha256 prints checksum)',
  '  herald rm [-r] <path>...                     delete files or folders [destructive]', '',
  ...(cliExtras.filesHelp.length ? cliExtras.filesHelp : ['Big data (weights, datasets): keep it on your own server or behind a direct download link.'])];
 commands.files = {group: 'files', summary: 'List your workspace (uploads, results from Herald)', detail: FILES_HELP, run: async rest => {
@@ -461,8 +461,8 @@ commands.rm = {group: 'files', summary: 'Delete workspace files [destructive]', 
  return;
 }};
 commands.get = {group: 'files', summary: 'Download a workspace file (resumable)', see: 'files', run: async rest => {
- const o = parse(rest, {out: {names: ['-o', '--output']}}, {strict: true, hint: 'files'});
- if (!o._[0]) die('Usage: herald get <path> [-o local-file]');
+ const o = parse(rest, {out: {names: ['-o', '--output']}, sha: {names: ['--sha256'], bool: true}}, {strict: true, hint: 'files'});
+ if (!o._[0]) die('Usage: herald get <path> [-o local-file] [--sha256]');
  const out = o.out || basename(o._[0]), part = out + '.part';
  const have = existsSync(part) ? statSync(part).size : 0;
  const headers = {authorization: `Bearer ${cfg.key}`, ...(have ? {range: `bytes=${have}-`} : {})};
@@ -476,7 +476,8 @@ commands.get = {group: 'files', summary: 'Download a workspace file (resumable)'
  catch (e) { if (tty) process.stderr.write('\n'); die(`Download interrupted (${e.code || e.message}); run the same command again to resume`); }
  if (tty) process.stderr.write('\r\x1b[K');
  renameSync(part, out);
- console.log(`Saved: ${out} (${human(statSync(out).size)}${resumed ? ', resumed' : ''})`);
+ const digest = o.sha ? `  sha256 ${await sha256Of(out)}` : '';
+ console.log(`Saved: ${out} (${human(statSync(out).size)}${resumed ? ', resumed' : ''})${digest}`);
  return;
 }};
 
@@ -602,7 +603,7 @@ async function loadClient() {
   save(cfg);
  }
  if (!trusted || !me.scripts?.length) return;
- const context = {commands, helpTopics, cliExtras, whoamiParts, api, die, parse, human, upload, follow, server, cfg, sleep,
+ const context = {commands, helpTopics, cliExtras, whoamiParts, api, die, parse, human, sha256Of, upload, follow, server, cfg, sleep,
   save, readStdin, short, when, at, only, join, basename, readFileSync, writeFileSync, existsSync, statSync, mkdirSync,
   createHash, spawn, unlinkSync, createWriteStream, renameSync, Readable, pipeline};
  // Approved deployment extensions run with the same local rights as the installed CLI, in memory for this command.
@@ -615,7 +616,7 @@ async function loadClient() {
 if (HELP_DUMP) {
  // The page shows a friend's view: their extension scripts, registered as loadClient would, then every help text.
  const scripts = JSON.parse(readFileSync(HELP_DUMP, 'utf8'));
- const context = {commands, helpTopics, cliExtras, whoamiParts, api, die, parse, human, upload, follow, server, cfg, sleep,
+ const context = {commands, helpTopics, cliExtras, whoamiParts, api, die, parse, human, sha256Of, upload, follow, server, cfg, sleep,
   save, readStdin, short, when, at, only, join, basename, readFileSync, writeFileSync, existsSync, statSync, mkdirSync,
   createHash, spawn, unlinkSync, createWriteStream, renameSync, Readable, pipeline};
  for (const script of scripts) {
