@@ -7,11 +7,13 @@
 //   match=<its first characters>: the server takes the value from the request, the model does not write it out again.
 // - Read only by server code: `secret('<name>', '<field>')` in the SDK (field 'value' when left out). The install approval
 //   lists the names an extension reads.
-import {existsSync, readFileSync, realpathSync, rmSync, statSync} from 'node:fs';
+import {closeSync, constants as fsc, existsSync, fstatSync, openSync, readFileSync, realpathSync, rmSync} from 'node:fs';
+import {createHmac, hkdfSync} from 'node:crypto';
 import {relative, resolve} from 'node:path';
 import type {FastifyInstance} from 'fastify';
-import {credential, db, event, getSetting, now, saveCredential, setSetting} from '../store.ts';
-import {ownerApproved, ownerSpoke} from '../access/index.ts';
+import {credential, db, event, getSetting, master, now, saveCredential, setSetting} from '../store.ts';
+import {approvedSecretAction, ownerApproved, ownerSpoke, requireApproval} from '../access/index.ts';
+import {requireRole} from '../auth/guard.ts';
 import {sessionHome, workspaceOf} from '../container/files.ts';
 import {enqueue} from '../conversation/collab.ts';
 import {ownerInbox} from './desk.ts';
@@ -79,20 +81,25 @@ function define(b: any, task: string) {
  return {ok: true, ...listSecrets().find(x => x.name === name)!, fillAt: url, note: `把这个地址给他填：${url}（看板 系统 → 凭据）。填好前 secret() 返回 null`};
 }
 
-/** Saves fields of one credential; an empty or missing field keeps what is there. */
-export function saveSecret(nameIn: any, values: Record<string, any>, how: string) {
- const name = checkName(nameIn), f = formOf(name), next = {...stored(name)};
- let changed = 0;
+/** Normalize before requesting approval and only include fields that will be written. */
+function validatedPatch(name: string, values: Record<string, any>) {
+ const f = formOf(name), patch: Record<string, string> = Object.create(null);
  for (const [key, raw] of Object.entries(values || {})) {
   const field = f.fields.find(x => x.key === key);
   if (!field) throw fail(`${name} 没有字段 ${key}（有：${f.fields.map(x => x.key).join('、')}）`);
   const v = String(raw ?? '').trim();
   if (!v) continue;
   if (v.length > MAX) throw fail(`${field.label} 太长（上限 ${MAX} 字）`);
-  next[key] = v;
-  changed++;
+  patch[key] = v;
  }
- if (!changed) throw fail('没有要保存的内容');
+ if (!Object.keys(patch).length) throw fail('没有要保存的内容');
+ return patch;
+}
+
+/** Saves fields of one credential; an empty or missing field keeps what is there. */
+export function saveSecret(nameIn: any, values: Record<string, any>, how: string) {
+ const name = checkName(nameIn), f = formOf(name);
+ const next = {...stored(name), ...validatedPatch(name, values)};
  saveCredential('private', PREFIX + name, next);
  event('config', `凭据 ${name} 已保存（${how}）`, 'private');
  return {ok: true, name, missing: f.fields.filter(x => x.required && !next[x.key]).map(x => x.label)};
@@ -121,9 +128,17 @@ function resolveTaskFile(t: any, p: string): string {
  if (!existsSync(candidate)) throw fail(`找不到文件：${raw}`, 404);
  const realBase = realpathSync(base), real = realpathSync(candidate), rel = relative(realBase, real);
  if (!rel || rel.startsWith('..')) throw fail(`文件路径越界：${raw}`, 403);
- const st = statSync(real);
- if (!st.isFile() || st.size > MAX_SECRET_FILE_BYTES) throw fail(`不是普通文件或超过 64 KB 上限：${raw}`, 400);
  return real;
+}
+function readVerifiedSecretFile(filePath: string, label: string): string {
+ const fd = openSync(filePath, fsc.O_RDONLY | (fsc.O_NOFOLLOW || 0) | (fsc.O_NONBLOCK || 0));
+ try {
+  const st = fstatSync(fd);
+  if (!st.isFile() || st.size > MAX_SECRET_FILE_BYTES) throw fail(`不是普通文件或超过 64 KB 上限：${label}`, 400);
+  return readFileSync(fd, 'utf8');
+ } finally {
+  closeSync(fd);
+ }
 }
 function dotGet(obj: any, path: string): any {
  let cur = obj;
@@ -134,23 +149,52 @@ function dotGet(obj: any, path: string): any {
  return cur;
 }
 
-/** owner_config action=secret. Owner-initiated or owner-approved tasks may manage credentials (DM or group).
+/** owner_config action=secret. Owner-initiated tasks may manage all ops; owner-approved requests may run define/list/save
+ *  (overwriting an existing non-empty field still waits for direct owner approval). Field and form deletion stay owner-only.
  *  op=save accepts `file` (with optional jsonKey/jsonMap, auto-deleted unless keepFile=true), `values`/`value`, or
  *  `match` (extracted from the task prompt). Secret values are never returned or logged. */
-export function secretAction(w: any, b: any) {
- const t = w.task, op = String(b.op || 'list');
- if (!ownerSpoke(t) && !ownerApproved(t)) throw fail('只有本人发起或本人亲自批准的任务能管理凭据', 403);
+export async function secretAction(w: any, b: any) {
+ const t = w.task, op = String(b.op || 'list'), directOwner = ownerSpoke(t);
+ if (!directOwner && !(ownerApproved(t) && approvedSecretAction(b))) throw fail('删除凭据或字段仅限本人发起，其他凭据操作需要本人批准', 403);
  if (op === 'define') return define(b, t.id);
  if (op === 'list') return {secrets: listSecrets(), how: '扩展里用 SDK 的 secret(\'<名字>\', \'<字段>\') 读取；值不会返回给任务'};
  if (op === 'remove') return removeSecret(b.name, '本人在对话里');
  if (op !== 'save') throw fail('op 只能是 list / define / save / remove');
+ const saveFromTask = async (vals: Record<string, any>, how: string) => {
+  const name = checkName(b.name);
+  if (directOwner) return saveSecret(name, vals, how);
+  const patch = validatedPatch(name, vals), keys = Object.keys(patch).sort();
+  const before = stored(name);
+  const overwrite = keys.filter(k => !!before[k]);
+  if (overwrite.length) {
+   // Bind the complete patch, including previously empty fields, without storing a
+   // guessable digest of low-entropy credentials or disclosing values in the summary.
+   const key = hkdfSync('sha256', master, '', 'credential-overwrite/v1', 32);
+   const changes = keys.map(k => [k, before[k] ?? null, patch[k]]);
+   const fp = createHmac('sha256', key).update(JSON.stringify([name, changes])).digest('hex');
+   await requireApproval(t, 'secret', fp, `覆盖已有凭据 ${name} 的字段：${overwrite.join('、')}`);
+  }
+  // Only the synchronous compare and write share a transaction. Other fields may
+  // have changed independently, so merge into the current credential.
+  db.exec('SAVEPOINT secret_write');
+  try {
+   const current = stored(name);
+   if (keys.some(k => current[k] !== before[k])) throw fail('凭据字段在等待批准期间已修改，请重新确认后提交', 409);
+   const result = saveSecret(name, patch, how);
+   db.exec('RELEASE secret_write');
+   return result;
+  } catch (err) {
+   db.exec('ROLLBACK TO secret_write; RELEASE secret_write');
+   throw err;
+  }
+ };
  const notifySaved = (keys: string[], how: string) => {
   const to = ownerInbox();
   if (to) enqueue(to, `凭据 ${b.name} 已更新（${how}；字段：${keys.join('、')}；值未进入聊天或日志）。`, {kind: 'notice', taskId: t.id});
  };
  if (b.file) {
   const filePath = resolveTaskFile(t, String(b.file));
-  const raw = readFileSync(filePath, 'utf8');
+  const raw = readVerifiedSecretFile(filePath, String(b.file));
   let vals: Record<string, any> = {};
   if (b.jsonMap && typeof b.jsonMap === 'object' && !Array.isArray(b.jsonMap)) {
    let parsed: any;
@@ -168,7 +212,7 @@ export function secretAction(w: any, b: any) {
   } else {
    vals[String(b.field || 'value')] = raw.trim();
   }
-  const r = saveSecret(b.name, vals, '任务文件写入');
+  const r = await saveFromTask(vals, '任务文件写入');
   if (b.keepFile !== true) { try { rmSync(filePath, {force: true}); } catch {} }
   notifySaved(Object.keys(vals), '任务文件写入');
   return r;
@@ -177,7 +221,7 @@ export function secretAction(w: any, b: any) {
   const vals = b.values && typeof b.values === 'object' && !Array.isArray(b.values)
    ? b.values
    : {[String(b.field || 'value')]: b.value};
-  const r = saveSecret(b.name, vals, '任务直接写入');
+  const r = await saveFromTask(vals, '任务直接写入');
   notifySaved(Object.keys(vals), '任务直接写入');
   return r;
  }
@@ -186,12 +230,13 @@ export function secretAction(w: any, b: any) {
  const found = [...new Set(String(t.prompt).match(/[A-Za-z0-9_\-.~+/=]{8,}/g) || [])].filter(x => x.startsWith(match));
  if (!found.length) throw fail('这条请求里没有以它开头的凭据；请重新发一次，或传 file/values，或在看板 系统 → 凭据 里填', 404);
  if (found.length > 1) throw fail('有多个以它开头的字符串，match 多给几位', 409);
- return saveSecret(b.name, {[String(b.field || 'value')]: found[0]}, '对话里发来');
+ const vals = {[String(b.field || 'value')]: found[0]};
+ return saveFromTask(vals, '对话里发来');
 }
 
 /** Dashboard API (login-protected like the rest of /api). */
 export function secretRoutes(app: FastifyInstance) {
- app.get('/api/secrets', async () => ({secrets: listSecrets(true)}));
- app.put('/api/secrets/:name', async (req: any) => { saveSecret(req.params.name, req.body || {}, '看板'); return {secrets: listSecrets(true)}; });
- app.delete('/api/secrets/:name', async (req: any) => { removeSecret(req.params.name, '看板'); return {secrets: listSecrets(true)}; });
+ app.get('/api/secrets', async (req: any) => { requireRole(req, ['owner']); return {secrets: listSecrets(true)}; });
+ app.put('/api/secrets/:name', async (req: any) => { requireRole(req, ['owner']); saveSecret(req.params.name, req.body || {}, '看板'); return {secrets: listSecrets(true)}; });
+ app.delete('/api/secrets/:name', async (req: any) => { requireRole(req, ['owner']); removeSecret(req.params.name, '看板'); return {secrets: listSecrets(true)}; });
 }

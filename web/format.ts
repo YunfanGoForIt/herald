@@ -69,7 +69,7 @@ export function taskStatus(status: string) {
   return TASK_STATUS[status] || { label: status, tone: 'muted' as Tone };
 }
 
-export const NEEDS_OWNER = ['blocked', 'awaiting_approval'];
+export { NEEDS_OWNER, needsOwnerAction } from './lib/task-view';
 export const ACTIVE = ['queued', 'scheduled', 'running'];
 
 export const CATEGORY: Record<string, { label: string; hint: string }> = {

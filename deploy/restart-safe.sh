@@ -3,14 +3,17 @@
 # detached containers of container harnesses are re-adopted by the new process (core/tasks/scheduler.ts recoverTasks).
 # Waits only for what cannot survive: outside submits in flight and the git helper. Up to 2h.
 # Refuses while any server source file fails to parse.
-# The app is this script's parent folder when run from <app>/deploy, else HERALD_APP (default /opt/herald/app);
-# the database is under HERALD_DATA (default /srv/herald, as in core/store.ts); the unit is HERALD_SERVICE (default herald).
-here=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
-[ -f "$here/core/main.ts" ] && app=$here || app=${HERALD_APP:-/opt/herald/app}
-data=${HERALD_DATA:-/srv/herald}
+# Read the same deployment paths and network names as install.sh.
+script_dir="$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")"
+. "$script_dir/instance.sh" || exit 1
+app=$HERALD_APP_DIR
+if [ ! -f "$HERALD_ETC_DIR/instance.env" ] && [ -f "$instance_dir/../core/main.ts" ]; then
+  app=$(cd "$instance_dir/.." && pwd)
+fi
+data=$HERALD_DATA
 db=$data/control/herald.sqlite
 command -v sqlite3 >/dev/null || { echo "restart-safe needs the sqlite3 command (e.g. apt install sqlite3)"; exit 4; }
-unit=${HERALD_SERVICE:-herald}
+unit=$HERALD_SERVICE
 cd "$app" || exit 1
 bad=$(node -e '
 const fs=require("fs"),{stripTypeScriptTypes}=require("node:module");let bad=[];
@@ -31,7 +34,7 @@ for i in $(seq 1 720); do
   if [ "$(sqlite3 "$db" "SELECT COUNT(*) FROM sqlite_master WHERE type='view' AND name='busy_work'" 2>/dev/null)" = 1 ]; then
     sub=$((sub + $(sqlite3 "$db" "SELECT COALESCE(SUM(n),0) FROM busy_work" 2>/dev/null || echo 1)))
   fi
-  if [ "$sub" = 0 ] && ! docker ps --format "{{.Image}}" | grep -q "^herald-git:"; then
-    systemctl restart "$unit"; echo "restarted $(date -Is)"; exit 0; fi
+  if [ "$sub" = 0 ] && ! docker ps --filter "network=$HERALD_NET_INTERNAL" --format "{{.Image}}" | grep -q "^herald-git:"; then
+    systemctl restart "$unit" || exit 5; echo "restarted $(date '+%Y-%m-%dT%H:%M:%S%z')"; exit 0; fi
   sleep 10
-done; echo "gave up $(date -Is)"
+done; echo "gave up $(date '+%Y-%m-%dT%H:%M:%S%z')"

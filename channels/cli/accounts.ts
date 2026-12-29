@@ -1,7 +1,7 @@
 // CLI keys and accounts: issuing keys, who a request is from (cliUser, ownerOnly), each user's workspace and disk caps,
 // and request limits per tier. Part of the CLI server (server.ts).
 import {randomBytes, createHash} from 'node:crypto';
-import {mkdirSync, chownSync, realpathSync, createReadStream} from 'node:fs';
+import {mkdirSync, chownSync, lstatSync, realpathSync, createReadStream} from 'node:fs';
 import {dirname} from 'node:path';
 import {join, resolve} from 'node:path';
 import {execFile} from 'node:child_process';
@@ -39,7 +39,9 @@ export function issueKey(userId: string, label: string) {
  return key;
 }
 
-const VISITOR_API = /^\/api\/cli\/(me|client|ask|upload|tasks(\/[\w-]+(\/cancel)?)?)$/;
+// Fastify supplies the registered template. Only the fallback for callers without a
+// matched route sees an actual task id. requestRoutes still checks the task owner.
+const VISITOR_API = /^\/api\/cli\/(me|client|ask|ask\/prepare|upload|tasks(\/(:id|[\w-]+)(\/cancel)?)?)$/;
 export function cliUser(req: any) {
  const key = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
  if (!/^[a-z]{2,8}_[A-Za-z0-9_-]{16,}$/.test(key)) throw fail('Not signed in: run herald login', 401);
@@ -68,6 +70,15 @@ export function ensureWorkspace(u: any) {
  chownToWorker(dir);
  return dir;
 }
+// A CLI attachment must use the same directory that workspaceOf mounts for this request.
+export function attachmentWorkspace(u: any, space?: string) {
+ if (!space) return ownWorkspace(u);
+ if (u.role !== 'owner') throw fail('Only the owner can choose a scene', 403);
+ if (!db.prepare("SELECT 1 FROM spaces WHERE id=? AND kind!='shared'").get(space)) throw fail('Unknown scene', 400);
+ const dir = join(root, 'spaces', space, 'workspace', space === 'guest' ? u.id : '');
+ mkdirSync(dir, {recursive: true, mode: 0o770});
+ return dir;
+}
 /** The owner's workspace as is; a friend's is created on first use. */
 export const ownWorkspace = (u: any) => u.role === 'owner' ? workspaceRoot(u) : ensureWorkspace(u);
 
@@ -81,22 +92,77 @@ export const capOf = (u: any) => tierOf(u) === 'visitor' ? VISITOR_CAP : GUEST_C
 export const GUEST_FILE_CAP = 500 * MB;
 export const bigFileHint = () => [`Files over 500 MB (model weights, datasets) do not go to the ${AGENT} server. `
  + `Best: keep them on your own SSH server, or give ${AGENT} a direct download link.`, ...uploadTargetHints()].join(' ');
-/** Disk usage of a directory in bytes (0 when du fails or times out). */
-export const duBytes = (dir: string, timeout = 30000) => new Promise<number>(res => {
- execFile('du', ['-sb', dir], {timeout}, (_e, out) => res(Number(String(out).split(/\s/)[0]) || 0));
-});
-/** A path inside the requester's workspace (created parents allowed); never the workspace itself or a dot-dir like .ssh. */
-export function inWorkspace(u: any, rel: string, mustExist = false): {base: string, abs: string, rel: string} {
- const base = ownWorkspace(u);
- const clean = String(rel || '').replace(/^\/?(workspace\/?)?/, '').replace(/\/+$/, '');
+export function checkFileSize(u: any, bytes: number, external = false) {
+ if (tierOf(u) === 'visitor' && bytes > VISITOR_FILE_CAP) throw fail('Visitor attachments are limited to 50 MB per file', 413);
+ if (!external && u.role !== 'owner' && bytes > GUEST_FILE_CAP) throw fail(bigFileHint(), 413);
+}
+
+const DU_CACHE_TTL_MS = 10_000;
+const duCache = new Map<string, {at: number; bytes: number}>();
+export function invalidateDuCache(dir: string) {
+ duCache.delete(resolve(dir));
+}
+/** Only informational reads may use cached or unavailable usage. Admission must measure disk usage. */
+export const duBytes = (dir: string, timeout = 30000, fresh = false) => {
+ const key = resolve(dir);
+ if (!fresh) {
+  const hit = duCache.get(key);
+  if (hit && Date.now() - hit.at < DU_CACHE_TTL_MS) return Promise.resolve(hit.bytes);
+ }
+ return new Promise<number>((res, reject) => {
+  const darwin = process.platform === 'darwin';
+  execFile('du', [darwin ? '-skA' : '-sb', dir], {timeout}, (err, out) => {
+   const bytes = Number(String(out).trim().split(/\s/)[0]) * (darwin ? 1024 : 1);
+   if (err || !String(out).trim() || !Number.isSafeInteger(bytes) || bytes < 0) {
+    if (fresh) reject(fail('Could not measure workspace usage. Retry the upload or request.', 503));
+    else res(0);
+    return;
+   }
+   if (!fresh) {
+    duCache.set(key, {at: Date.now(), bytes});
+    while (duCache.size > 500) {
+     const oldest = duCache.keys().next().value;
+     if (oldest === undefined) break;
+     duCache.delete(oldest);
+    }
+   }
+   res(bytes);
+  });
+ });
+};
+/** A path inside the requester's workspace (created parents allowed); never the workspace itself, a dot-dir, or any symlink. */
+export function inWorkspace(u: any, rel: string, mustExist = false, space?: string): {base: string, abs: string, rel: string} {
+ const base = attachmentWorkspace(u, space);
+ const raw = String(rel || '');
+ if (raw.includes('\0') || raw.includes('\\')) throw fail('Invalid path (no null or backslash)', 400);
+ const clean = raw.replace(/^\/?(workspace\/?)?/, '').replace(/\/+$/, '');
  const badPart = (p: string) => !p || p === '.' || p === '..' || p.startsWith('.');
- if (!clean || clean.split('/').some(badPart)) throw fail('Invalid path (no empty, .., or hidden components)', 400);
+ const parts = clean ? clean.split('/') : [];
+ if (!parts.length || parts.some(badPart)) throw fail('Invalid path (no empty, .., or hidden components)', 400);
  const abs = resolve(base, clean);
  if (!abs.startsWith(base + '/')) throw fail('Path outside your workspace', 403);
- if (mustExist) {
-  let real: string;
-  try { real = realpathSync(abs); } catch { throw fail('File not found', 404); }
-  if (!real.startsWith(realpathSync(base) + '/')) throw fail('Path outside your workspace', 403);
+ let realBase: string;
+ try { realBase = realpathSync(base); } catch { throw fail('Workspace unavailable', 500); }
+ // Walk every existing component from base down and reject any symlink.
+ let cur = base;
+ let deepestExisting = base;
+ for (let i = 0; i < parts.length; i++) {
+  cur = join(cur, parts[i]);
+  let st;
+  try { st = lstatSync(cur); } catch (e: any) {
+   if (e?.code === 'ENOENT') {
+    if (mustExist) throw fail('File not found', 404);
+    break;
+   }
+   throw e;
+  }
+  if (st.isSymbolicLink()) throw fail('Symlinks are not allowed in workspace paths', 403);
+  deepestExisting = cur;
+ }
+ let realParent: string;
+ try { realParent = realpathSync(deepestExisting); } catch { throw fail('Path outside your workspace', 403); }
+ if (realParent !== realBase && !realParent.startsWith(realBase + '/')) {
+  throw fail('Path outside your workspace', 403);
  }
  return {base, abs, rel: clean};
 }

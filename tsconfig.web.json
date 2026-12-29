@@ -1,5 +1,6 @@
 {
   "compilerOptions": {
+    "paths": {"@herald/sdk/web": ["./web/sdk.ts"], "@herald/web-sdk": ["./web/sdk.ts"]},
     "target": "ES2022",
     "lib": ["ES2023", "DOM", "DOM.Iterable"],
     "module": "ESNext",
@@ -9,7 +10,8 @@
     "allowImportingTsExtensions": true,
     "skipLibCheck": true,
     "noEmit": true,
-    "isolatedModules": true
+    "isolatedModules": true,
+    "strict": true
   },
   "include": [
     "web/**/*.ts",

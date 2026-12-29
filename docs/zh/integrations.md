@@ -364,7 +364,7 @@ console.log(res.status, await res.text());
 
 ### 本地跑通
 
-起一个加载了这个扩展的本地服务（`HERALD_EXTENSIONS=<路径>/extensions/acme`，上两级有 `core` 链接；见 [extensions.md](extensions.md) 第 2.4 节）。然后：
+起一个加载了这个扩展的本地服务（`HERALD_EXTENSIONS=<路径>/extensions/acme`，使用 `@herald/sdk`；见 [extensions.md](extensions.md) 第 2.4 节）。然后：
 
 **1. 本人的命令行密钥**（只用于临时数据目录；真实部署里本人用 `herald login` 拿到自己的密钥）：
 

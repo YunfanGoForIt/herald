@@ -1,3 +1,4 @@
+import {authorizedWork} from '../access/authority.ts';
 // Git over SSH to the configured GitLab (profile.gitlab.host) and to GitHub. Task containers have no route out, so a
 // forwarder on Herald's internal gateway (172.30.77.1:2222) connects to the GitLab host's port 22, through the intranet
 // proxy (profile.network.intranetProxy, an HTTP CONNECT proxy) when the host is one of profile.network.intranetHosts.
@@ -5,6 +6,7 @@
 // its own) that mounts only this task's session and workspace; the SSH key enters that container alone,
 // through stdin, into tmpfs — the agent never shares a container with it.
 // Repository config cannot run code or redirect the remote.
+import {instance} from '../instance.ts';
 import net from 'node:net';
 import {execFile} from 'node:child_process';
 import {readFileSync,existsSync} from 'node:fs';
@@ -17,7 +19,7 @@ import {ownerApproved,ownerSpoke} from '../access/index.ts';
 import {enqueue} from '../conversation/collab.ts';
 import {ownerInbox} from '../broker/desk.ts';
 
-const GATEWAY='172.30.77.1',PORT=2222,GITLAB=String(profile.gitlab.host||'').replace(/^https?:\/\//,'').replace(/[:/].*$/,''),TARGET=GITLAB+':22';
+const GATEWAY=instance.gateway,PORT=2222,GITLAB=String(profile.gitlab.host||'').replace(/^https?:\/\//,'').replace(/[:/].*$/,''),TARGET=GITLAB+':22';
 const inIntranet=(host:string)=>(profile.network.intranetHosts||[]).some((h:string)=>host===h||host.endsWith('.'+h));
 const PROXY=(()=>{const p=String(profile.network.intranetProxy||'');if(!p||!inIntranet(GITLAB))return null;const u=new URL(/^\w+:\/\//.test(p)?p:'http://'+p);return {host:u.hostname,port:Number(u.port)||8080};})();
 // GitHub is public: a second forwarder on the gateway connects straight to github.com:22.
@@ -72,7 +74,7 @@ export async function gitRemoteTool(w:any,b:any){
  else if(action==='fetch')cmd=['-C',dir,'fetch','--',url,ref?`+refs/heads/${ref}:refs/remotes/origin/${ref}`:'+refs/heads/*:refs/remotes/origin/*'];
  else if(action==='push'){
   // Pushing uses the owner's identity: authorised work only, never forced. Protected branches require owner GitHub direct mode.
-  if(!(w.task.mode==='work'&&w.task.approved))throw Object.assign(new Error(`push 只在${OWNER}授权的工作中执行`),{statusCode:403});
+  if(!authorizedWork(w.task))throw Object.assign(new Error(`push 只在${OWNER}授权的工作中执行`),{statusCode:403});
   if(!ref)throw Object.assign(new Error('push 需要指定目标分支（ref）'),{statusCode:400});
   isProtected=PROTECTED.test(ref);
   if(isProtected&&!canPushProtectedBranch(w.task,host))throw Object.assign(new Error('不能推送到 main/master/release/prod 等受保护分支；请推功能分支并走 MR/PR（本人 GitHub 任务在开启 ownerDirectGithub 时可直推）'),{statusCode:403});
@@ -105,8 +107,8 @@ if [ "$ACTION" = clone ] && [ -n "$PATHS" ]; then cd "$DEST" && printf '%s\\n' "
  const lockKey=action==='ls-remote'?null:`${host}:${w.task.space_id}:${dir.startsWith('/workspace')?'':sessionHome(w.task)}:${dir}`;
  const previous=lockKey?locks.get(lockKey):undefined;
  // --init so a timeout's SIGTERM actually ends git (sh as PID 1 would ignore it); a stuck container is removed by name.
- const name='herald-git-'+randomBytes(6).toString('hex');
- const exec1=()=>new Promise<{code:number,out:string}>(resolve=>{const p=execFile('docker',['run','--rm','-i','--init','--name',name,'--network','herald-internal','--read-only','--tmpfs','/tmp:rw,noexec,mode=1777,size=64m','--cap-drop','ALL','--security-opt','no-new-privileges','--pids-limit','128','--memory','1g','--cpus','1',...mounts,...env,'herald-git:1','sh','-c',script,'sh',hosts,...cmd],{timeout:Math.min(3600,Math.max(30,Number(b.timeoutSeconds)||900))*1000,maxBuffer:8*1024*1024},(e:any,stdout,stderr)=>{if(e?.killed)execFile('docker',['rm','-f',name],()=>{});resolve({code:e?(e.code??1):0,out:`${stdout}${stderr?'\n'+stderr:''}`.split(key).join('[redacted]')});});p.stdin?.end(key);});
+ const name=instance.prefix+'-git-'+randomBytes(6).toString('hex');
+ const exec1=()=>new Promise<{code:number,out:string}>(resolve=>{const p=execFile('docker',['run','--rm','-i','--init','--name',name,'--network',instance.netInternal,'--read-only','--tmpfs','/tmp:rw,noexec,mode=1777,size=64m','--cap-drop','ALL','--security-opt','no-new-privileges','--pids-limit','128','--memory','1g','--cpus','1',...mounts,...env,'herald-git:1','sh','-c',script,'sh',hosts,...cmd],{timeout:Math.min(3600,Math.max(30,Number(b.timeoutSeconds)||900))*1000,maxBuffer:8*1024*1024},(e:any,stdout,stderr)=>{if(e?.killed)execFile('docker',['rm','-f',name],()=>{});resolve({code:e?(e.code??1):0,out:`${stdout}${stderr?'\n'+stderr:''}`.split(key).join('[redacted]')});});p.stdin?.end(key);});
  const job=(previous||Promise.resolve()).catch(()=>{}).then(exec1);if(lockKey){locks.set(lockKey,job);void job.finally(()=>{if(locks.get(lockKey)===job)locks.delete(lockKey);});}
  const started=Date.now(),r=await job;
  if(action==='push'&&isProtected&&r.code===0){

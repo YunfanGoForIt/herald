@@ -24,14 +24,16 @@ try {
  const {saveCredential} = await import('/t/core/store.ts');
  delete process.env.HERALD_KEY; // the sandbox's own random key; the name alone looked like a leak
  for (const [n, v] of Object.entries(input.secrets || {})) saveCredential('private', 'secret:' + n, typeof v === 'object' ? v : {value: String(v)});
- const {readExtension, checkNames, needsRestart, swapExtension} = await import('/t/core/extensions.ts');
+ const {readExtension, checkNames, needsRestart, startExtension, stopExtension, runPluginMigrations} = await import('/t/core/extensions.ts');
  const ext = await readExtension('/t/extensions/' + input.name);
  stage = 'names';
  checkNames(ext);
+ stage = 'migrations';
+ runPluginMigrations(ext);
  const restart = needsRestart(ext, false) || needsRestart(ext, true);
  const about = {tools: Object.keys(ext.tools || {}), ownerActions: Object.keys(ext.ownerActions || {}), hooks: Object.keys(ext).filter(k => typeof ext[k] === 'function'), hot: !restart, ...(restart ? {restart} : {})};
  let result;
- if (input.start) { stage = 'start'; await ext.start?.(); await new Promise(r => setTimeout(r, 3000)); }
+ if (input.start) { stage = 'start'; await startExtension(ext); await new Promise(r => setTimeout(r, 3000)); }
  if (input.call) {
   stage = 'call ' + input.call.tool;
   const tool = ext.tools?.[input.call.tool];
@@ -39,7 +41,7 @@ try {
   const task = {id: 'trial', space_id: 'private', mode: 'work', title: '试跑', prompt: '', origin: '{"platform":"dashboard"}', approved: new Date().toISOString(), executor: 'trial', status: 'running'};
   result = await tool.run({task, task_id: 'trial', space_id: 'private'}, input.call.args || {});
  }
- if (input.start) { stage = 'stop'; await ext.stop?.(); }
+ if (input.start) { stage = 'stop'; await stopExtension(ext); }
  out({ok: true, ...about, ...(input.call ? {result} : {}), fetches: calls});
 } catch (e) {
  out({ok: false, stage, error: String(e?.stack || e).slice(0, 1500), fetches: calls});

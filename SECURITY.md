@@ -10,7 +10,8 @@ Herald is in early development. Security fixes are made on `main` and released i
 
 | Version | Supported |
 |---|---|
-| 0.1.x | Yes |
+| 0.2.x | Yes |
+| 0.1.x | No |
 | < 0.1 | No (never publicly released) |
 
 ### Reporting a vulnerability
@@ -43,7 +44,7 @@ Herald is maintained by volunteers; these are goals, not guarantees.
 - **Broker**: task containers hold no credentials. Every outside action (sending messages, knowledge base, Git, extension tools) is an HTTP call with a per-task token to the control service's broker, which allows or refuses it by identity, space and grant.
 - **Container isolation**: each task runs in its own container on an internal Docker network with no route out; web reads go through a read-only egress proxy (`deploy/egress`). Material a task has read marks it with its source space, and outbound messages to other spaces are checked against those marks.
 - **Approvals**: irreversible or high-impact operations, and work requested by people other than the owner where configured, wait for the owner's approval.
-- **Dashboard login**: the first admin account can only be created with a one-time setup token written to `<HERALD_DATA>/control/setup-token` (readable by root only) and printed to the service log; logins use a password plus TOTP, with recovery codes. Set `HERALD_HTTPS=1` behind HTTPS so cookies are `Secure`.
+- **Dashboard login**: the first admin account can only be created with a one-time setup token written to `<HERALD_DATA>/control/setup-token` (readable by root only); logins use a password plus TOTP, with recovery codes. Set `HERALD_HTTPS=1` behind HTTPS so cookies are `Secure`.
 - **Secrets at rest**: credentials are encrypted in the database with a master key (`HERALD_KEY`) stored apart from the data.
 
 Reports that show a way around any of these are especially welcome.
@@ -56,7 +57,8 @@ Herald 仍处于早期开发阶段。安全修复只在 `main` 上进行，并�
 
 | 版本 | 是否支持 |
 |---|---|
-| 0.1.x | 支持 |
+| 0.2.x | 支持 |
+| 0.1.x | 不支持 |
 | < 0.1 | 不支持（从未公开发布） |
 
 ### 报告漏洞
@@ -89,7 +91,7 @@ Herald 由志愿者维护，以上是目标而非承诺。
 - **broker**：任务容器不持有凭据。所有对外动作（发消息、知识库、Git、扩展工具）都以每个任务独有的令牌经 HTTP 交给控制服务的 broker，按身份、场景和授权放行或拒绝。
 - **容器隔离**：每个任务在独立容器里运行，所在的 Docker 内部网络没有外网路由；读网页经只读的出口代理（`deploy/egress`）。任务读过的资料会给它打上来源场景的标记，发往其他场景的消息据此检查。
 - **审批**：不可逆或影响大的操作，以及（按配置）非主人发起的工作，需要主人批准。
-- **看板登录**：第一个管理员账号只能凭一次性初始化令牌创建；令牌写在 `<HERALD_DATA>/control/setup-token`（仅 root 可读）并打印到服务日志。登录使用密码加动态验证码（TOTP），并提供恢复码。经 HTTPS 访问时设置 `HERALD_HTTPS=1`，让 Cookie 带 `Secure`。
+- **看板登录**：第一个管理员账号只能凭一次性初始化令牌创建；令牌写在 `<HERALD_DATA>/control/setup-token`（仅 root 可读）。登录使用密码加动态验证码（TOTP），并提供恢复码。经 HTTPS 访问时设置 `HERALD_HTTPS=1`，让 Cookie 带 `Secure`。
 - **静态加密**：凭据用与数据分开存放的主密钥（`HERALD_KEY`）加密后存入数据库。
 
 特别欢迎能绕过上述任何一项的报告。

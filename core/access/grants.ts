@@ -11,6 +11,7 @@
 // credentials. A gate that names no op is never covered. Only the owner himself adds or removes a grant (ownerSpoke).
 // Every use is an `operations` row (tool `grant:<id>`) and an event; the owner sees one line a day in his brief.
 import {db, getSetting, setSetting, now, event} from '../store.ts';
+import {requestSource} from './authority.ts';
 import {ownerSpoke, fromHook} from './who.ts';
 import {randomBytes} from 'node:crypto';
 
@@ -47,7 +48,7 @@ function askerKind(task: any) {
 function outOfReach(task: any) {
  const o = origin(task);
  const friend = !!o.cli && o.cliUser !== 'owner';
- return task?.space_id === 'guest' || fromHook(o) || !!o.implicit || task?.mode === 'distill' || friend;
+ return task?.space_id === 'guest' || fromHook(o) || o.requestedFromListen || requestSource(task) === 'overheard' || task?.mode === 'distill' || friend;
 }
 function whoMatches(g: Grant, task: any) {
  const kind = askerKind(task);

@@ -21,3 +21,15 @@ export function useApp(): AppContextValue {
   if (!value) throw new Error('AppContext missing');
   return value;
 }
+
+export function canWrite(state: AppState, id: string) {
+  return !state.actor || state.actor.writableSpaces.includes(id);
+}
+
+export function canCreateTask(state: AppState, id?: string) {
+  return state.spaces.some(s => (!id || s.id === id) && s.kind !== 'shared' && canWrite(state, s.id));
+}
+
+export function hasAdminView(state: AppState) {
+  return !state.actor || state.actor.adminView;
+}

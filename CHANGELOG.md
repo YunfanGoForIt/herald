@@ -8,6 +8,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-30
+
+### Added
+
+- **Standalone extensions.** Run `node scripts/sdk.mjs init ../team-portal` for a working server and dashboard example with a local type package. Use `@herald/sdk` and `@herald/sdk/web` for versioned services, task events, identity bindings and lifecycle cleanup.
+- **MCP management.** Owners can import, disable and test servers and check transport support by harness. Imports skip duplicates by default. A disabled managed entry also masks lower-priority definitions with the same name.
+- **Tasks and conversations.** Search paginated history by title or task ID, keep drafts and attachments per thread, and answer pending questions in chat.
+- **Modular micro-kernel & domain SDK (`core/sdk/`, `#herald/sdk`, `@herald/web-sdk`)**: decomposed oversized modules into focused domains (`core/db/`, `core/api/chat/`, `core/knowledge/kb/`, `core/knowledge/memory/`, `core/broker/self-code/`, `core/conversation/inbound/`, `core/tasks/retention.ts`), added `zod` `parseBody()` validation helper, transactional `plugin_migrations`, `users.meta`, pluggable `AuthProvider`, `inbound` hooks/commands, `outboundChecks`, `routeTask`/`selectHarness`, `schedules`, `runtimeFacts`, `onEvent`/`emitCoreEvent`, and frontend `pages`/`navOverrides`/`settingsTabs`/`sidebarWidgets`/`onboardingSteps`/`auth`/`theme`/`slots` with external plugin bundling via `HERALD_EXTENSIONS`.
+- **Universal Model Relay Engine & next-gen harnesses (`core/protocols/`, `harnesses/{opencode,pi,acp}/`)**: unified streaming relay supporting OpenAI `/v1/responses`, `/v1/chat/completions`, Anthropic `/v1/messages`, and Gemini streaming with key-ring cooldown failover, concurrency semaphore, 429 backoff/fast-fail, atomic budget reservations, and SSRF checks; added native OpenCode (`run` JSON and `acp`), Pi (`rpc` LF JSONL and `json`), and generic ACP stdio harnesses.
+- **Team mode RBAC, Web Chat & multi-instance isolation**: added `mode: 'personal' | 'team'`, `users`/`user_identities`/`space_members`/`web_threads` (idempotent `admin` → `users` migration), `req.actor` guards across core APIs, Web Chat with presence tracking and 3-layer message coalescing (debounce, queued merge, safe interrupt), parallel thread forks (`~p<hex>`), and `INSTANCE_TAG` / `instanceShmDir()` multi-instance deployment support.
+- **Warm Paper 6-theme UI redesign**: modular `web/styles/` with 6 selectable themes (`warm-paper`, `forest-sage`, `slate-indigo`, `apricot-dusk`, `mono-ink`, `charcoal-dark`), dependency-free `<Markdown>` renderer, CJK IME composition guard, searchable `SettingsShell`, and upgraded `Sidebar`, `Chat`, `Login`, `Models`, `Overview`, `Usage`, and `Users` views.
+- **Strict TypeScript & CI gates**: enabled `strict: true` in both root `tsconfig.json` and `tsconfig.web.json`, added `core/profile.d.mts`, hardened `scripts/check` so non-zero exit codes are never swallowed by `grep`, added `deploy/egress/test_policy.py`, and upgraded CI with build, Python egress, and security audit jobs.
+- **Example team portal plugin**: added `extensions/example-team-portal/` demonstrating zero-core-edit customization.
+
+### Changed
+
+- **Performance & reliability**: tuned SQLite WAL PRAGMAs and unified missing indexes, added nightly retention pruning (`checkpoints`, `events`, `outbox`, `archive/*.jsonl`, backups, dep-cache), converted `kbSyncAsync`, `scrypt`, and maintenance sweeps to async, replaced `operations.ts` global state with `AsyncLocalStorage`, bounded in-memory maps, removed duplicate index DDL and legacy files, and upgraded graceful `SIGTERM`/`SIGINT` shutdown.
+- **Channel & prompt-cache improvements**: added `resolveReplyTarget()` to reverse known `omt_` thread IDs, anchored text-first multi-attachment Feishu thread replies, added `missing_scope` 6h backoff and opt-out polling (`HERALD_FEISHU_POLL`), kept Claude Code `--tools` fixed across modes, and trimmed repeated context on warm continuation turns.
+- **CLI performance, ergonomics & English copy**: single-pass streaming SHA-256 and preflight-skip for small single-chunk uploads, concurrent multi-file uploads (`put -j/--jobs` and `ask -f`), adaptive backoff in `follow()`, request timeouts with `429`/`504` retries, parallel extension loading and `whoami` checks, `--json` output for `status` and `files`, server-side in-memory SHA-256 for single-chunk uploads and short TTL `du` caching, `pollSecret` enforcement in login polling, and English-only CLI help/notes.
+- **Anti-loop, error clarity & noise reduction**: added a shared MCP anti-loop & repeated-error breaker (`createToolGuard` in `mcp/server.mjs`), proper `400`/`403`/`404` status codes on attachment checks (stopping false HTTP 500s), automatic fallback when Antigravity rejects a stale model name plus filtering of empty internal checkpoints, suppression of misleading `siblings`/`warm` prompts on `ownerApproved` work tasks, and stripping stale `thinking` blocks on relayed model HTTP 400 retries.
+
+### Security
+
+- Fixed temporary download symlink TOCTOU by copying verified regular files into root-owned `control/downloads/` and serving via `O_NOFOLLOW` FD streams.
+- Hardened CLI upload/download against symlink escapes and concurrent chunk races with component-wise `lstatSync` checks, `O_NOFOLLOW`, and per-file async mutexes.
+- Restricted `self_code` and `secret` `op=remove` strictly to owner-spoken tasks (owner-approved tasks may run `secret` `define`/`list`/`save`, while overwriting an existing non-empty field still waits for direct owner approval), expanded sensitive paths, blocked host execution of staged test files in `op=check`, replaced shell interpolation in restart watchdog with JSON rollback plan, and hardened GitLab archive extraction and GitHub/GitLab URL-encoded traversal checks.
+- Fixed egress proxy DNS rebinding TOCTOU (`server_connect`), fail-closed DNS errors, tightened `/git-upload-pack` content-type/size checks, hardened Antigravity `/gemini/*` relay & `/dev/shm` token storage with refresh locks, added redirect-checked SSRF guards for WeChat/QQ attachments, added Feishu OAuth CSRF `oauth_state` cookie binding, and capped `ops` SQL queries with `temp_downloads` hidden.
+
+### Upgrade notes
+
+- Back up the database and library before upgrading. Startup applies the new tables and indexes. Rebuild or refresh the worker image before using OpenCode or Pi.
+- Built-in execution roles are `work`, `listen`, `light` and `cli`. Direct requests from human chat members run as delegated daily work by default. The old `memberWork` switch has been removed. Overheard handovers remain read-only, and answering a question cannot grant approval.
+- If you allowlist extensions and use the intranet monitor, include `intranet`. External identity sign-in requires an explicit local account binding.
+
 ## [0.1.8] - 2026-12-29
 
 ### Added
@@ -169,7 +203,8 @@ First public release.
 
 - The dashboard and server messages are in Chinese; strings are not yet extracted for translation.
 
-[Unreleased]: https://github.com/jgwy/herald/compare/v0.1.8...HEAD
+[Unreleased]: https://github.com/jgwy/herald/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/jgwy/herald/compare/v0.1.8...v0.2.0
 [0.1.8]: https://github.com/jgwy/herald/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/jgwy/herald/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/jgwy/herald/compare/v0.1.5...v0.1.6

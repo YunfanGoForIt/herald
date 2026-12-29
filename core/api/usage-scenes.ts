@@ -3,6 +3,7 @@
 // metered per call in the usage table. Tokens = new input + cache writes + cache reads + output. usd is Claude's
 // API-equivalent price (it runs on a subscription); billed is what metered calls actually cost, per currency (ISO code).
 import {db} from '../store.ts';
+import {taskVisibility, type Actor} from '../auth/guard.ts';
 import {AGENT, localTime} from '../profile.mjs';
 import {allHarnesses} from '../harness.ts';
 import {cacheHitRate, cacheReadOf, cacheWriteOf, realAnthropicCostUsd} from '../usage-model.ts';
@@ -36,8 +37,16 @@ const add=(a:Acc,n:Acc)=>{a.tasks+=n.tasks;a.tokens+=n.tokens;a.fresh+=n.fresh;a
 const cents=(v:number)=>Math.round(v*100)/100;
 const roundBilled=(b:Billed)=>Object.fromEntries(Object.entries(b).filter(([,v])=>v).map(([c,v])=>[c,cents(v)]));
 
+const USAGE_CACHE_TTL_MS = 60e3;
+const usageCache = new Map<string, {expires: number, value: any}>();
+
 // executors: only these harnesses count (byExecutor always lists all, so the page can offer every one).
-export function usageByScene(days:number,executors?:string[]){
+export function usageByScene(days:number,executors:string[],actor:Actor){
+ const visible = taskVisibility(actor);
+ // Rankings include task titles. Never share a cached view across visibility scopes.
+ const cacheKey = JSON.stringify([days, [...executors].sort(), visible.sql, visible.params]);
+ const hit=usageCache.get(cacheKey);
+ if(hit&&hit.expires>Date.now())return hit.value;
  const since=new Date(Date.now()-days*864e5).toISOString();
  // Metered calls (relayed harnesses) per task, their cost per currency.
  const metered=new Map<string,Acc>();
@@ -49,8 +58,10 @@ export function usageByScene(days:number,executors?:string[]){
  const chats=new Map((db.prepare('SELECT chat_id,name FROM chats').all() as any[]).map(c=>[c.chat_id,c.name]));
  const scenes:Record<string,Acc>={},bySpace:Record<string,Acc>={},byExecutor:Record<string,Acc>={},byChat:Record<string,Acc&{scene:Record<string,number>}>={},byDay:Record<string,Record<string,number>>={};
  const top:any[]=[];
- const rows=db.prepare("SELECT id,space_id,title,prompt,mode,origin,executor,usage,created,updated FROM tasks WHERE (usage IS NOT NULL OR id IN (SELECT DISTINCT task_id FROM usage WHERE created>=?)) AND updated>=?").all(since,since) as any[];
- for(const r of rows){
+ const rows=db.prepare(`SELECT id,space_id,title,substr(prompt,1,8) prompt,mode,origin,executor,usage,created,updated
+  FROM tasks WHERE (usage IS NOT NULL OR id IN (SELECT task_id FROM usage WHERE created>=?))
+   AND updated>=? AND ${visible.sql}`).iterate(since,since,...visible.params);
+ for(const r of rows as Iterable<any>){
   let o:any={};try{o=JSON.parse(r.origin||'{}');}catch{}
   const n=acc();n.tasks=1;
   if(r.usage){try{const u=JSON.parse(r.usage),t=u.total||{};const cw=cacheWriteOf(t),cr=cacheReadOf(t),fresh=(t.input_tokens||0)+cw;n.fresh+=fresh;n.cacheRead+=cr;n.output+=t.output_tokens||0;n.tokens+=fresh+cr+(t.output_tokens||0);n.usd+=realAnthropicCostUsd(r.executor||'claude-code',Number(u.costUsd)||0,u.model);}catch{}}
@@ -66,7 +77,7 @@ export function usageByScene(days:number,executors?:string[]){
  }
  const list=(m:Record<string,Acc>,label:(k:string)=>string=k=>k)=>Object.entries(m).map(([k,v])=>({key:k,label:label(k),...v,cacheHitRate:cacheHitRate(v.fresh,0,v.cacheRead),usd:cents(v.usd),billed:roundBilled(v.billed),avg:Math.round(v.tokens/Math.max(1,v.tasks))})).sort((a,b)=>b.tokens-a.tokens);
  const total=acc();for(const v of Object.values(scenes))add(total,v);
- return {
+ const result = {
   // Each executor's display name, from the registry (the dashboard has no list of its own).
   harnessLabels:{...Object.fromEntries(allHarnesses().map(h=>[h.id,h.label])),direct:'直连'},
   days,since,executors:executors?.length?executors:null,total:{...total,cacheHitRate:cacheHitRate(total.fresh,0,total.cacheRead),usd:cents(total.usd),billed:roundBilled(total.billed)},
@@ -76,4 +87,10 @@ export function usageByScene(days:number,executors?:string[]){
   top:top.sort((a,b)=>b.tokens-a.tokens).slice(0,15).map(t=>({...t,sceneLabel:LABEL[t.scene]||t.scene})),
   labels:LABEL,
  };
+ if (usageCache.size >= 64) {
+  for (const [k,v] of usageCache) if (v.expires <= Date.now()) usageCache.delete(k);
+  if (usageCache.size >= 64) usageCache.delete(usageCache.keys().next().value!);
+ }
+ usageCache.set(cacheKey,{expires:Date.now()+USAGE_CACHE_TTL_MS,value:result});
+ return result;
 }

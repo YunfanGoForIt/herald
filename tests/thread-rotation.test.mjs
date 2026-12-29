@@ -14,15 +14,17 @@ const {db, now, rotateSession} = await import('../core/store.ts');
 const {sessionKeyFor, sessionBase, trivialKind} = await import('../core/conversation/collab.ts');
 
 db.exec('PRAGMA foreign_keys=OFF');
-const origin = {platform: 'chat', appId: 'app', chatId: 'g1', isPrivate: false, threadId: 'th1'};
+const origin = {platform: 'chat', appId: 'app', chatId: 'g1', senderId: 'member', isPrivate: false, threadId: 'th1'};
 
 test('a follow-up in a thread resumes its conversation until a finished task rotates it', () => {
  const task = randomUUID();
- db.prepare("INSERT INTO tasks(id,space_id,title,prompt,status,mode,origin,created,updated,session_key) VALUES(?,'co','t','p','complete','work','{}',?,?,'firstkey')")
-  .run(task, now(), now());
+ db.prepare("INSERT INTO tasks(id,space_id,title,prompt,status,mode,origin,created,updated,session_key) VALUES(?,'co','t','p','complete','work',?,?,?,'firstkey')")
+  .run(task, JSON.stringify(origin), now(), now());
  db.prepare("INSERT INTO outbox(id,task_id,origin,body,created,kind,status,platform_message_id) VALUES(?,?,'{}','answer',?,'result','sent','om1')").run(randomUUID(), task, now());
  db.prepare("INSERT INTO chat_messages(id,space_id,app_id,chat_id,message_id,text,thread_id,created,source) VALUES(?,'co','app','g1','om1','answer','th1',?,'event')").run(randomUUID(), now());
  assert.equal(sessionKeyFor('co', origin, 'fallback'), 'firstkey');
+ const other = {...origin, senderId: 'another-member'};
+ assert.equal(sessionKeyFor('co', other, 'fallback'), sessionBase('co', other));
  rotateSession(sessionBase('co', origin));
  assert.equal(sessionKeyFor('co', origin, 'fallback'), 'firstkey-r1');
  rotateSession(sessionBase('co', origin));

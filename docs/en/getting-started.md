@@ -133,13 +133,20 @@ With a domain (say `agent.example.com`):
 
 The Caddyfile also writes a JSON request log and passes a request id; behind a CDN you must tell Caddy the CDN's ranges. Both are covered in [operations.md](operations.md#request-log).
 
+### Running multiple instances
+
+Give each instance a unique `HERALD_INSTANCE`, `HERALD_PORT` and two distinct, non-overlapping /24 subnets (`HERALD_SUBNET_INTERNAL` and `HERALD_SUBNET_GUEST`). Named instances default to `/opt/<name>/app`, `/srv/<name>` and `/etc/<name>`. Installation saves instance settings to `instance.env` in the configuration directory. Pass the same instance name and any custom configuration directory to the egress and restart scripts. Point the reverse proxy at the corresponding port.
+
+### Upgrading worker images
+
+Rebuild the worker image or refresh it with `image/Dockerfile.update` when upgrading. OpenCode and Pi run inside the container and require a model name, endpoint and API key. OpenCode uses an OpenAI-compatible endpoint. Pi supports OpenAI and Anthropic. Install any additional ACP command in the worker image.
+
 ## 7. First run: the admin account
 
-Whoever reaches the page first must not become the admin, so until an admin exists the service writes a one-time **setup token** to `/srv/herald/control/setup-token` (mode 600) and prints it to the log:
+Whoever reaches the page first must not become the admin, so until an admin exists the service writes a one-time **setup token** to `/srv/herald/control/setup-token` (mode 600):
 
 ```sh
 cat /srv/herald/control/setup-token
-journalctl -u herald | grep setup
 ```
 
 Open the dashboard and:
@@ -186,7 +193,7 @@ head -c 32 /dev/urandom > /tmp/herald-dev.key
 HERALD_DATA=/tmp/herald-dev HERALD_KEY=/tmp/herald-dev.key HERALD_BROKER_HOST=127.0.0.1 node core/main.ts
 ```
 
-`HERALD_BROKER_HOST=127.0.0.1` makes the broker listen on loopback instead of the task network gateway. The setup token is printed to the console. Open `http://127.0.0.1:18760`.
+`HERALD_BROKER_HOST=127.0.0.1` makes the broker listen on loopback instead of the task network gateway. Read the setup token from `/tmp/herald-dev/control/setup-token`. Open `http://127.0.0.1:18760`.
 
 To work on the dashboard alone, run Vite with a fake backend:
 

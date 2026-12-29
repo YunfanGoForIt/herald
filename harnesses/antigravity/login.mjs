@@ -5,12 +5,12 @@ import {spawn, execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {mkdirSync, writeFileSync, readFileSync, existsSync, unlinkSync, rmSync} from 'node:fs';
 import {join} from 'node:path';
-import {event, now, root} from '../../core/sdk-base.ts';
+import {event, now, root, instanceShmDir} from '../../core/sdk-base.ts';
 
 const exec = promisify(execFile);
 const BIN = join(root, 'tools', 'antigravity', 'bin', 'agy');
 const LOGIN_HOME = join(root, 'control', 'agy-login');
-const DIR = '/dev/shm/herald-agy-login';
+const DIR = instanceShmDir('agy-login');
 const STATUS_FILE = join(root, 'control', 'agy-login-status.json');
 
 mkdirSync(DIR, {recursive: true, mode: 0o700});

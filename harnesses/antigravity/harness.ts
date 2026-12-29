@@ -5,13 +5,14 @@
 // The binary is a shared host tool: /srv/herald/tools/antigravity/bin/agy → /opt/tools/antigravity/bin/agy.
 //
 // Entry point: the default export (the harness definition the core loads); the relay (GET/POST /gemini/*) is in brokerRoutes.
+import {instanceShmDir, loginUnitArgs} from '../../core/sdk-base.ts';
 import {existsSync, readFileSync, writeFileSync, mkdirSync, statSync} from 'node:fs';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
-import {clearHarnessDown, credential, db, defineHarness, event, keyRefused, monthKey, now, profileEnv, root} from '../../core/sdk.ts';
+import {clearHarnessDown, credential, db, defineHarness, event, keyRefused, monthKey, now, profileEnv, requireRole, root} from '../../core/sdk.ts';
 
 const exec = promisify(execFile);
 const BIN = join(root, 'tools', 'antigravity', 'bin', 'agy');
@@ -84,9 +85,10 @@ const harness = defineHarness({
  ]},
  models: {
   perRole: true,
-  defaults: {work: 'gemini-helium-medium', qa: 'gemini-helium-low', light: 'gemini-helium-low', quiet: 'gemini-helium-low', cli: 'gemini-helium-medium'},
+  defaults: {work: 'gemini-4-neon-medium', listen: 'gemini-helium-low', light: 'gemini-helium-medium', cli: 'gemini-helium-medium'},
   suggestions: ['gemini-helium-medium', 'gemini-helium-low', 'gemini-helium-high', 'gemini-4-neon-medium', 'gemini-4-carbon-medium', 'gemini-4-hydrogen-medium', 'claude-opus-5-5', 'claude-sonnet-5-5', 'gemini-pro-orchestrator'],
  },
+ mcpTransports: ['stdio', 'http'],
  launch: {where: 'host', driver: DRIVER},
  driverMarker: 'antigravity/driver.mjs',
  ready() {
@@ -116,22 +118,24 @@ const harness = defineHarness({
   };
  }}},
  routes(app) {
-  app.post('/api/execution/antigravity/login', async (_req, reply) => {
+  app.post('/api/execution/antigravity/login', async (req, reply) => {
+   if (!requireRole(req, ['owner', 'admin'])) return reply.code(403).send({error: '无权操作'});
    const s = agyStatus();
    if (s.login?.phase === 'waiting_for_login' || s.login?.phase === 'starting') return s.login;
    if (!s.agyInstalled) return reply.code(409).send({error: 'Antigravity (agy) 尚未安装'});
    mkdirSync(LOGIN_HOME, {recursive: true, mode: 0o700});
    const proxyEnvs = ['HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'all_proxy', 'no_proxy', 'AGY_HTTPS_PROXY']
     .filter(k => process.env[k]).map(k => `--setenv=${k}=${process.env[k]}`);
-   await exec('systemd-run', ['--unit=herald-agy-login', '--collect', '--property=UMask=0077', '--setenv=PATH=/usr/local/bin:/usr/bin:/bin',
+   await exec('systemd-run', [...loginUnitArgs('agy'), '--collect', '--property=UMask=0077', '--setenv=PATH=/usr/local/bin:/usr/bin:/bin',
     ...proxyEnvs, `--setenv=HERALD_PROFILE=${profileEnv().HERALD_PROFILE}`, '/usr/local/bin/node', join(import.meta.dirname, 'login.mjs')]);
    return {phase: 'starting'};
   });
   app.post('/api/execution/antigravity/login-code', async (req, reply) => {
+   if (!requireRole(req, ['owner', 'admin'])) return reply.code(403).send({error: '无权操作'});
    const p = z.object({code: z.string().trim().min(1).max(4096)}).parse(req.body);
    if (agyStatus().login?.phase !== 'waiting_for_login') return reply.code(409).send({error: '没有等待登录的 Antigravity 流程'});
-   mkdirSync('/dev/shm/herald-agy-login', {recursive: true, mode: 0o700});
-   writeFileSync('/dev/shm/herald-agy-login/code', p.code, {mode: 0o600});
+   mkdirSync(instanceShmDir('agy-login'), {recursive: true, mode: 0o700});
+   writeFileSync(join(instanceShmDir('agy-login'), 'code'), p.code, {mode: 0o600});
    return {ok: true};
   });
  },
@@ -150,11 +154,53 @@ const harness = defineHarness({
    const config = credential('private', 'antigravity');
    if (!config?.apiKey) return reply.code(409).send({error: {message: '缺少 Gemini 模型配置'}});
    // The client's ?key= (its task token) is dropped; the real key goes in the header.
-   const path = String(req.url).replace(/^\/gemini/, '').replace(/([?&])key=[^&]*&?/, '$1');
-   const url = String(config.endpoint || DEFAULT_ENDPOINT).replace(/\/+$/, '') + path;
+   const rawPath = String(req.url).replace(/^\/gemini/, '').replace(/([?&])key=[^&]*&?/, '$1').replace(/[?&]$/, '');
+   if (!rawPath.startsWith('/') || rawPath.includes('\0') || rawPath.includes('\\') || rawPath.includes('..') || /%(?:2e|5c)/i.test(rawPath)) {
+    return reply.code(400).send({error: {message: '非法 Gemini 请求路径'}});
+   }
+   let base: URL, target: URL;
+   try {
+    base = new URL(String(config.endpoint || DEFAULT_ENDPOINT));
+    const baseHref = base.href.endsWith('/') ? base.href : base.href + '/';
+    target = new URL(rawPath.replace(/^\/+/, ''), baseHref);
+   } catch {
+    return reply.code(400).send({error: {message: '非法 Gemini 请求地址'}});
+   }
+   const basePath = base.pathname.endsWith('/') ? base.pathname : base.pathname + '/';
+   if (target.origin !== base.origin || !target.pathname.startsWith(basePath)) {
+    return reply.code(400).send({error: {message: 'Gemini 请求路径越界'}});
+   }
+   const path = target.pathname + target.search;
+   const url = target.toString();
    const id = randomUUID();
    db.prepare('INSERT INTO usage(id,task_id,space_id,provider,month,reserved,status,created,currency) VALUES(?,?,?,?,?,?,?,?,?)')
     .run(id, w.task_id, w.space_id, 'gemini', monthKey(), 0, 'reserved', now(), currencyOf());
+   const abortCtl = new AbortController();
+   const timeoutTimer = setTimeout(() => abortCtl.abort(new DOMException('Timeout', 'TimeoutError')), UPSTREAM_TIMEOUT_MS);
+   timeoutTimer.unref?.();
+   let finished = false;
+   let closedEarly = false;
+   let node: any = null;
+   const settleUnknown = () => {
+    if (!finished) {
+     finished = true;
+     db.prepare("UPDATE usage SET reserved=0,status='outcome_unknown' WHERE id=?").run(id);
+    }
+   };
+   const onClose = () => {
+    if (finished || reply?.raw?.writableEnded) return;
+    closedEarly = true;
+    abortCtl.abort();
+    if (node && !node.destroyed) node.destroy();
+    settleUnknown();
+    cleanup();
+   };
+   const cleanup = () => {
+    clearTimeout(timeoutTimer);
+    if (reply?.raw && typeof reply.raw.off === 'function') reply.raw.off('close', onClose);
+    else if (reply?.raw && typeof reply.raw.removeListener === 'function') reply.raw.removeListener('close', onClose);
+   };
+   if (reply?.raw && typeof reply.raw.on === 'function') reply.raw.on('close', onClose);
    let upstream: Response;
    try {
     upstream = await fetch(url, {
@@ -162,14 +208,18 @@ const harness = defineHarness({
      headers: {'content-type': 'application/json', 'x-goog-api-key': config.apiKey, accept: req.headers.accept || '*/*'},
      body: req.method === 'GET' ? undefined : JSON.stringify(req.body ?? {}),
      redirect: 'error',
-     signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+     signal: abortCtl.signal,
     });
    } catch {
-    db.prepare("UPDATE usage SET reserved=0,status='outcome_unknown' WHERE id=?").run(id);
+    cleanup();
+    settleUnknown();
+    if (closedEarly || reply?.raw?.destroyed) return;
     return reply.code(502).send({error: {message: '模型服务连接失败'}});
    }
    if (!upstream.ok || !upstream.body) {
-    const text = await upstream.text();
+    const text = await upstream.text().catch(() => '');
+    finished = true;
+    cleanup();
     db.prepare("UPDATE usage SET reserved=0,status='rejected' WHERE id=?").run(id);
     keyRefused('antigravity', upstream.status, text, w.space_id, w.task_id);
     event('error', `Gemini 模型服务返回 ${upstream.status}：${text.slice(0, 200)}`, w.space_id, w.task_id);
@@ -177,13 +227,29 @@ const harness = defineHarness({
    }
    const ctype = upstream.headers.get('content-type') || '';
    if (!ctype.includes('event-stream') && !/alt=sse/.test(path)) {
-    const text = await upstream.text();
+    let text: string;
+    try {
+     text = await upstream.text();
+    } catch {
+     cleanup();
+     settleUnknown();
+     if (closedEarly || reply?.raw?.destroyed) return;
+     return reply.code(502).send({error: {message: '模型服务响应中断'}});
+    }
+    finished = true;
+    cleanup();
     try { settle(config, id, JSON.parse(text).usageMetadata); } catch { settle(config, id, null); }
     return reply.header('content-type', ctype || 'application/json').send(text);
    }
    // Stream through; the last usageMetadata in the stream is the round's usage.
    const {Readable} = await import('node:stream');
-   const node = Readable.fromWeb(upstream.body as any);
+   node = Readable.fromWeb(upstream.body as any);
+   if (closedEarly) {
+    node.destroy();
+    cleanup();
+    settleUnknown();
+    return;
+   }
    let pending = '', usage: any = null;
    node.on('data', (c: Buffer) => {
     pending += c.toString();
@@ -195,8 +261,23 @@ const harness = defineHarness({
      try { const d = JSON.parse(line.slice(5)); if (d.usageMetadata) usage = d.usageMetadata; } catch {}
     }
    });
-   node.on('end', () => settle(config, id, usage));
-   node.on('error', () => db.prepare("UPDATE usage SET reserved=0,status='outcome_unknown' WHERE id=?").run(id));
+   node.on('end', () => {
+    if (!finished) {
+     finished = true;
+     cleanup();
+     settle(config, id, usage);
+    }
+   });
+   node.on('error', () => {
+    cleanup();
+    settleUnknown();
+   });
+   node.on('close', () => {
+    if (!finished) {
+     cleanup();
+     settleUnknown();
+    }
+   });
    return reply.header('content-type', ctype || 'text/event-stream').header('cache-control', 'no-cache').send(node);
   };
   for (const m of ['GET', 'POST'] as const) broker.route({method: m, url: '/gemini/*', bodyLimit: 64 * 1024 * 1024, handler: relay});

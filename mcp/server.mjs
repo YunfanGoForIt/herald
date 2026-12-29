@@ -4,6 +4,68 @@ import {StdioServerTransport} from '@modelcontextprotocol/sdk/server/stdio.js';
 import {CallToolRequestSchema,ListToolsRequestSchema} from '@modelcontextprotocol/sdk/types.js';
 import {profile,OWNER,AGENT} from '../core/profile.mjs';
 import {coreTools,webSearchTool,ORDER} from '../prompts/tools.mjs';
+const READ_ONLY_DEDUP=new Set(['read_guide','knowledge','company_context','recall','web_search','list_skills','read_skill']);
+function canonicalize(v){
+ if(v===null||typeof v!=='object')return JSON.stringify(v);
+ if(Array.isArray(v))return '['+v.map(canonicalize).join(',')+']';
+ const keys=Object.keys(v).sort();
+ return '{'+keys.map(k=>JSON.stringify(k)+':'+canonicalize(v[k])).join(',')+'}';
+}
+function isReadOnlyDedup(name,args){
+ if(READ_ONLY_DEDUP.has(name))return true;
+ if(name==='github'||name==='gitlab')return !args?.action||args.action==='get';
+ return false;
+}
+// Only adjacent, identical results constitute a loop. A write, a different lookup, or a
+// pause lets the next call see fresh data. Skipped calls never extend the cooldown.
+export function createToolGuard({
+ failShortCircuitAt = 3, dedupAt = 3, consecutiveFailHintAt = 4,
+ windowMs = 30_000, now = Date.now,
+} = {}) {
+ let last, streak;
+ const keyOf = (name, args) => name + ':' + canonicalize(args || {});
+ function recent(entry) {
+  return entry && now() - entry.at < windowMs;
+ }
+ function remember(name, args, error) {
+  const key = keyOf(name, args);
+  const count = recent(last) && last.key === key && last.error === error ? last.count + 1 : 1;
+  last = {key, error, count, at: now()};
+  return count;
+ }
+ return {
+  before(name, args) {
+   if (!recent(last) || last.key !== keyOf(name, args)) {
+    last = undefined;
+    return null;
+   }
+   const n = last.count + 1;
+   if (last.error !== null && n >= failShortCircuitAt) {
+    return {content: [{type: 'text', text: `【防循环】已拦截对 ${name} 的第 ${n} 次相同参数重试：${last.error.slice(0, 200)}。请检查原因或改用其他方法。`}], isError: true};
+   }
+   if (last.error === null && n >= dedupAt && isReadOnlyDedup(name, args)) {
+    return {content: [{type: 'text', text: `【防循环】${name} 已连续返回相同查询的结果，请复用已有结果或稍后再查。`}], isError: false};
+   }
+   return null;
+  },
+  afterError(name, args, message) {
+   const msg = String(message || '');
+   const count = remember(name, args, msg);
+   const failures = recent(streak) && streak.name === name ? streak.failures + 1 : 1;
+   streak = {name, failures, at: now()};
+   const hints = [];
+   if (count === failShortCircuitAt - 1) hints.push(`【防循环】${name} 已连续失败 ${count} 次，请检查参数或换方法。`);
+   if (failures >= consecutiveFailHintAt) hints.push(`【提示】${name} 已连续失败 ${failures} 次，请检查工具说明或报告卡点。`);
+   return [msg, ...hints].join('\n');
+  },
+  afterOk(name, args) {
+   streak = undefined;
+   if (isReadOnlyDedup(name, args)) remember(name, args, null);
+   else last = undefined;
+  },
+ };
+}
+if(process.env.HERALD_MCP_CONFIG){
 const config=JSON.parse(process.env.HERALD_MCP_CONFIG);
 const GH=profile.github,GL=profile.gitlab;
 // Plain http instead of fetch: fetch gives up on responses slower than 300s, and some tools (git sync through a
@@ -74,31 +136,50 @@ for(let pass=0;pass<4;pass++)for(const t of extTools.values())if(t.after&&!ORDER
 const rank=t=>t.name==='web_search'?1e4:ORDER.includes(t.name)?ORDER.indexOf(t.name):5e3;
 const tools=baseTools.map((t,i)=>[t,i]).sort((a,b)=>rank(a[0])-rank(b[0])||a[1]-b[1]).map(([t])=>t).filter(t=>!(config.exclude||[]).includes(t.name));
 server.setRequestHandler(ListToolsRequestSchema,async()=>({tools}));
-server.setRequestHandler(CallToolRequestSchema,async request=>{try{const args=request.params.arguments||{},name=request.params.name;
- if(name==='bash'){const r=await call('/shell',{command:args.command,timeoutSeconds:args.timeoutSeconds||120});return {...text(r),isError:r.exitCode!==0};}
- if(name==='read_guide'||name==='knowledge'||name==='task_history'){const path={read_guide:'/guide',knowledge:'/knowledge/read',task_history:'/task-history'}[name];return text(await call(path,args));}
- if(name==='view_image'){const r=await call('/image',{path:args.path});return {content:[{type:'image',mimeType:r.mimeType,data:r.data}]};}
- if(name==='company_context')return text(await call('/company-context',args));
- if(name==='list_skills'||name==='read_skill'){return text(await call('/skills',name==='read_skill'?{name:args.name}:{}));}
- if(name==='web_search')return text(await call('/web-search',args));
- if(name==='recall')return text(await call('/recall',args));
- if(name==='lark')return text(await call('/tool',{tool:'lark',args:args.args,spaceId:args.spaceId}));
- if(name==='send_message')return text(await call('/send',args));
- if(name==='unsend')return text(await call('/unsend',args));
- if(name==='transfer')return text(await call('/transfer',args));
- if(name==='usage')return text(await call('/usage',args));
- if(name==='owner_config')return text(await call('/owner-config',args));
- if(name==='git_remote')return text(await call('/tool',{tool:'git',...args}));
- if(name==='inbox')return text(await call('/inbox',args));
- if(name==='schedule_wake')return text(await call('/schedule',args));
- if(name==='remember')return text(await call('/knowledge',args));
- if(name==='request_work')return text(await call('/request',args));
- if(name==='gitlab')return text(await call('/tool',{...args,tool:'gitlab'}));
- if(name==='herald_ops')return text(await call('/tool',{...args,tool:'ops'}));
- if(name==='github')return text(await call('/tool',{...args,tool:'github'}));
- // An extension tool goes to the broker under its own name; an MCP-only entry under the tool it forwards to, or (dispatch)
- // under the tool its own `tool` argument picks (one entry in front of several tools).
- if(extTools.has(name)){const t=extTools.get(name),body=t.dispatch?args:{...args,tool:t.forward||name};const r=await call('/tool',body);return t.mcpResult?r:text(r);}
- throw Error('未知工具');
- }catch(e){return {content:[{type:'text',text:e.message}],isError:true};}});
+const guard=createToolGuard();
+server.setRequestHandler(CallToolRequestSchema,async request=>{
+ const args=request.params.arguments||{},name=request.params.name;
+ const blocked=guard.before(name,args);
+ if(blocked)return blocked;
+ try{
+  const dispatch=async()=>{
+   if(name==='bash'){const r=await call('/shell',{command:args.command,timeoutSeconds:args.timeoutSeconds||120});return {...text(r),isError:r.exitCode!==0};}
+   if(name==='read_guide'||name==='knowledge'||name==='task_history'){const path={read_guide:'/guide',knowledge:'/knowledge/read',task_history:'/task-history'}[name];return text(await call(path,args));}
+   if(name==='view_image'){const r=await call('/image',{path:args.path});return {content:[{type:'image',mimeType:r.mimeType,data:r.data}]};}
+   if(name==='company_context')return text(await call('/company-context',args));
+   if(name==='list_skills'||name==='read_skill'){return text(await call('/skills',name==='read_skill'?{name:args.name}:{}));}
+   if(name==='web_search')return text(await call('/web-search',args));
+   if(name==='recall')return text(await call('/recall',args));
+   if(name==='lark')return text(await call('/tool',{tool:'lark',args:args.args,spaceId:args.spaceId}));
+   if(name==='send_message')return text(await call('/send',args));
+   if(name==='unsend')return text(await call('/unsend',args));
+   if(name==='transfer')return text(await call('/transfer',args));
+   if(name==='usage')return text(await call('/usage',args));
+   if(name==='owner_config')return text(await call('/owner-config',args));
+   if(name==='git_remote')return text(await call('/tool',{tool:'git',...args}));
+   if(name==='inbox')return text(await call('/inbox',args));
+   if(name==='schedule_wake')return text(await call('/schedule',args));
+   if(name==='remember')return text(await call('/knowledge',args));
+   if(name==='request_work')return text(await call('/request',args));
+   if(name==='gitlab')return text(await call('/tool',{...args,tool:'gitlab'}));
+   if(name==='herald_ops')return text(await call('/tool',{...args,tool:'ops'}));
+   if(name==='github')return text(await call('/tool',{...args,tool:'github'}));
+   // An extension tool goes to the broker under its own name; an MCP-only entry under the tool it forwards to, or (dispatch)
+   // under the tool its own `tool` argument picks (one entry in front of several tools).
+   if(extTools.has(name)){const t=extTools.get(name),body=t.dispatch?args:{...args,tool:t.forward||name};const r=await call('/tool',body);return t.mcpResult?r:text(r);}
+   throw Error('未知工具');
+  };
+  const res=await dispatch();
+  if(res?.isError){
+   const errTxt=res?.content?.find?.(c=>c.type==='text')?.text||'';
+   const annotated=guard.afterError(name,args,errTxt);
+   return {...res,content:[{type:'text',text:annotated}]};
+  }
+  guard.afterOk(name,args);
+  return res;
+ }catch(e){
+  return {content:[{type:'text',text:guard.afterError(name,args,e.message)}],isError:true};
+ }
+});
 await server.connect(new StdioServerTransport());
+}

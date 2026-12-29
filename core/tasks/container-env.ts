@@ -1,5 +1,7 @@
+import {delegatedTask} from '../access/who.ts';
 // What a task container is given: egress proxies and CA (egressArgs), the worker image and PATH, scratch space, the
 // chat context and memory notes, and the CLI time limit. Part of the scheduler facade (scheduler.ts).
+import {instance} from '../instance.ts';
 import {event} from '../store.ts';
 import {chownSync, existsSync, mkdirSync, readdirSync, rmSync, statSync} from 'node:fs';
 import {db, now, root} from '../store.ts';
@@ -7,13 +9,13 @@ import {memoryFor} from '../knowledge/memory.ts';
 import {join} from 'node:path';
 import {workspaceOf} from '../container/files.ts';
 import {AGENT} from '../profile.mjs';
-import {fromHook, grantView, memberWork} from '../access/index.ts';
+import {fromHook, grantView} from '../access/index.ts';
 import {running, stopTask} from './lifecycle.ts';
 // Friends' tasks run on their own internal network (herald-guest): only the read-only egress proxy and a broker relay
 // are reachable there, never the intranet proxy, the server-tool proxy or the git forwarder.
-export const EGRESS='http://172.30.77.60:8080';
-export const GUEST_EGRESS='http://172.30.78.60:8080';
-export const GUEST_GW='172.30.78.1';
+export const EGRESS=`http://${instance.proxy}:8080`;
+export const GUEST_EGRESS=`http://${instance.proxyGuest}:8080`;
+export const GUEST_GW=instance.guestGateway;
 export const CA=join(root,'egress','ca-bundle.pem');
 const warnedMounts=new Set<string>();
 export function missingMount(id:string,point:string){
@@ -25,7 +27,7 @@ const PROXY_VARS=['HTTP_PROXY','HTTPS_PROXY','http_proxy','https_proxy'];
 const CA_VARS=['SSL_CERT_FILE','CURL_CA_BUNDLE','REQUESTS_CA_BUNDLE','GIT_SSL_CAINFO','PIP_CERT','NODE_EXTRA_CA_CERTS'];
 export function egressArgs(guest=false,proxyOverride=''){
  const proxy=proxyOverride||(guest?GUEST_EGRESS:EGRESS);
- const gw=guest?GUEST_GW:'172.30.77.1';
+ const gw=guest?GUEST_GW:[...new Set([instance.gateway,instance.brokerHost])].join(',');
  const env=PROXY_VARS.flatMap(k=>['-e',`${k}=${proxy}`]).concat([
   '-e',`NO_PROXY=${gw},localhost,127.0.0.1`,
   '-e',`no_proxy=${gw},localhost,127.0.0.1`,
@@ -83,9 +85,8 @@ export function chatOf(t:any,origin:any,guest:boolean,ctx:any){
   askerType:origin.isOwner?'owner':origin.senderType==='app'?'agent':'member',
   messageId:origin.messageId,
   company:origin.configSpace,
-  delegated:!!origin.delegated,
-  grant:origin.delegated?grantView(t):null,
-  memberWork:memberWork(t.space_id,origin.chatId),
+  delegated:delegatedTask(t),
+  grant:delegatedTask(t)?grantView(t):null,
  };
 }
 

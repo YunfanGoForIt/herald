@@ -11,6 +11,7 @@
 // between versions he already approved, op=remove forgets it (folders stay on disk).
 // Rules checked here: index.ts + extension.json; .ts/.mjs/.js/.json/.md/.txt only, no symlinks, at most 200 files and
 // 2 MB; imports only the SDK, node: builtins and its own files; no web/; not one of the repository's extensions.
+import {instance} from '../instance.ts';
 import {spawn} from 'node:child_process';
 import {chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync} from 'node:fs';
 import {stripTypeScriptTypes} from 'node:module';
@@ -49,11 +50,23 @@ function sourceDir(t: any, path: string) {
 
 // Imports a self-installed extension may use: the SDK, node builtins, its own files.
 const IMPORT = /(?:import|export)\s[^'"`;]*?from\s*['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]\s*\)|require\(\s*['"]([^'"]+)['"]\s*\)/g;
-function checkImports(file: string, text: string, dir: string) {
+const DYNAMIC_IMPORT = /(?:^|[^\w.$])import\s*\(\s*(?!['"][^'"\n]+['"]\s*\))/;
+const FORBIDDEN_CODE = [
+ [/\bprocess\s*\.\s*getBuiltinModule\b/, 'process.getBuiltinModule'],
+ [/(?:^|[^\w.$])eval\s*\(/, 'eval('],
+ [/\bnew\s+Function\s*\(/, 'new Function('],
+] as const;
+export function checkImports(file: string, text: string, dir: string) {
+ if (DYNAMIC_IMPORT.test(text)) {
+  throw fail(`${file} 使用了非常量动态 import(：自装扩展只允许静态引用 SDK（../../core/sdk.ts）、node: 内置模块和自己目录里的文件`);
+ }
+ for (const [re, label] of FORBIDDEN_CODE) {
+  if (re.test(text)) throw fail(`${file} 包含禁止的动态执行或绕过调用：${label}`);
+ }
  for (const m of text.matchAll(IMPORT)) {
   const spec = m[1] || m[2] || m[3];
   if (spec.startsWith('node:')) continue;
-  if (spec === '../../core/sdk.ts' || spec === '../../core/sdk-base.ts') continue;
+  if (['../../core/sdk.ts', '../../core/sdk-base.ts', '@herald/sdk', '#herald/sdk'].includes(spec)) continue;
   if (spec.startsWith('.') && !relative(dir, resolve(dirname(join(dir, file)), spec)).startsWith('..')) continue;
   throw fail(`${file} 引用了 ${spec}：自装扩展只能用 SDK（../../core/sdk.ts）、node: 内置模块和自己目录里的文件`);
  }
@@ -117,8 +130,8 @@ function restartSoon() {
  // The default script runs through bash (no exec bit needed) and gets this service's data root, app and unit: a
  // transient systemd unit starts with PID 1's environment, not ours.
  const command = profile.ops.restartCommand || `/bin/bash ${JSON.stringify(resolve('deploy', 'restart-safe.sh'))}`;
- const env = [`HERALD_DATA=${root}`, `HERALD_APP=${resolve('.')}`, `HERALD_SERVICE=${process.env.HERALD_SERVICE || 'herald'}`].map(e => `--setenv=${e}`);
- const p = spawn('systemd-run', ['--no-block', '--collect', '--unit', `herald-ext-restart-${Date.now()}`, ...env, '/bin/bash', '-c', `sleep 5; ${command}`], {detached: true, stdio: 'ignore'});
+ const env = [`HERALD_INSTANCE=${instance.tag}`, `HERALD_ETC_DIR=${instance.etcDir}`, `HERALD_DATA=${root}`, `HERALD_APP=${resolve('.')}`, `HERALD_SERVICE=${instance.service}`].map(e => `--setenv=${e}`);
+ const p = spawn('systemd-run', ['--no-block', '--collect', '--unit', `${instance.prefix}-ext-restart-${Date.now()}`, ...env, '/bin/bash', '-c', `sleep 5; ${command}`], {detached: true, stdio: 'ignore'});
  p.on('error', () => event('error', `扩展已装好，但没能安排重启（systemd-run 失败），需要手动重启 ${AGENT}`));
  p.unref();
 }
@@ -291,7 +304,7 @@ export async function extensionAction(w: any, b: any) {
 /** The service's journal lines of one extension (its console output carries [name]). */
 function extensionLogs(name: string): Promise<string[]> {
  return new Promise(done => {
-  const p = spawn('journalctl', ['-u', process.env.HERALD_SERVICE || 'herald', '--since', '-24h', '--no-pager', '-o', 'short-iso', '-g', `\\[(extension )?${name}\\]`, '-n', '60'], {stdio: ['ignore', 'pipe', 'ignore']});
+  const p = spawn('journalctl', ['-u', instance.service, '--since', '-24h', '--no-pager', '-o', 'short-iso', '-g', `\\[(extension )?${name}\\]`, '-n', '60'], {stdio: ['ignore', 'pipe', 'ignore']});
   let out = '';
   p.stdout.on('data', d => { if (out.length < 40000) out += d; });
   p.on('error', () => done(['读不到日志']));

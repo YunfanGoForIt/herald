@@ -15,7 +15,18 @@ let apiBase = 0;
 const WINDOW = {group: 4.5 * 60e3, c2c: 55 * 60e3}, MAX_PASSIVE = {group: 5, c2c: 4}, CHUNK = 3000, DIRECT_UPLOAD = 5 * 1024 * 1024;
 /** A cached access token is renewed this long before it expires. */
 const TOKEN_MARGIN_MS = 120000;
+const REPLIES_MAX = 5000;
 const tokens = new Map<string, {token: string, expires: number}>(), replies = new Map<string, number>(), markdownOk = new Map<string, boolean>();
+function bumpReply(id: string) {
+ const n = (replies.get(id) || 0) + 1;
+ replies.delete(id);
+ replies.set(id, n);
+ while (replies.size > REPLIES_MAX) {
+  const oldest = replies.keys().next().value;
+  if (oldest === undefined) break;
+  replies.delete(oldest);
+ }
+}
 const botId = (c: any) => `qqbot:${c.appId}`;
 /** msg_seq: QQ deduplicates replies to one message by it. */
 const msgSeq = () => randomInt(1, 65535);
@@ -295,7 +306,7 @@ export async function deliver(c: any, origin: any, body: string, files: {name: s
  const send = async (payload: any) => {
   const usePassive = passive();
   const r = await api(c, 'POST', `/v2/${scope}/${target}/messages`, {...payload, msg_seq: msgSeq(), ...(usePassive ? {msg_id: origin.messageId} : {})});
-  if (usePassive) replies.set(origin.messageId, (replies.get(origin.messageId) || 0) + 1);
+  if (usePassive) bumpReply(origin.messageId);
   return r;
  };
  let first: string | null = null;

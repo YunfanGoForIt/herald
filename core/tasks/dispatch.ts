@@ -25,7 +25,7 @@ export function interactive(x:any){
  if(x.mode==='distill'||x.status!=='queued')return false;
  let o:any={};
  try{o=JSON.parse(x.origin||'{}');}catch{}
- return !o.implicit&&(!!o.cli||o.platform==='dashboard'||(!!o.chatId&&o.senderType!=='app'));
+ return !o.implicit&&(!!o.cli||o.platform==='dashboard'||o.platform==='web'||(!!o.chatId&&o.senderType!=='app'));
 }
 const SQL_RUNNABLE="SELECT * FROM tasks WHERE status='queued' OR (status='scheduled' AND next_wake<=?) ORDER BY created";
 export function pickNext(skip:Set<string>){
@@ -46,7 +46,12 @@ export function pickNext(skip:Set<string>){
  let t:any=queued.find(x=>x.mode!=='distill'&&free(x));
  // A message whose conversation is busy runs in a fork of that conversation instead of waiting.
  if(!t){
-  const f=queued.find(x=>x.mode!=='distill'&&x.status==='queued'&&x.session_key&&!x.attempts&&JSON.parse(x.origin||'{}').chatId);
+  const f=queued.find(x=>{
+   if(x.mode==='distill'||x.status!=='queued'||!x.session_key||x.attempts)return false;
+   let o:any={};
+   try{o=JSON.parse(x.origin||'{}');}catch{}
+   return !!(o.chatId||o.webThread);
+  });
   if(f){
    f.session_key=`${f.session_key}~p${randomBytes(3).toString('hex')}`;
    db.prepare('UPDATE tasks SET session_key=? WHERE id=?').run(f.session_key,f.id);
@@ -82,4 +87,5 @@ export function armWake(){
  const next:any=db.prepare("SELECT MIN(next_wake) at FROM tasks WHERE status='scheduled'").get();
  const delay=next?.at?Math.max(500,Math.min(60000,Date.parse(next.at)-Date.now()+250)):60000;
  wakeTimer=setTimeout(kick,delay);
+ wakeTimer.unref();
 }

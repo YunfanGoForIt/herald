@@ -17,9 +17,34 @@ export {ConnectorCard, lines} from './connectors/ConnectorCard';
 export {RevokeButton} from './connectors/RevokeButton';
 export {Section} from './components/Section';
 // ---- what a web part exports, and the shapes of the dashboard's data
-export type {ExtensionWeb} from './extensions';
+export type {
+  ExtensionWeb,
+  ExtensionPage,
+  ExtensionSettingsTab,
+  ExtensionOnboardingStep,
+  ExtensionNavOverrides,
+  ExtensionAuthWeb,
+  ExtensionTheme,
+  ExtensionSlots,
+} from './extensions';
 export type * from './types';
 
 // ---- added for components (channels, harnesses and extensions import only the SDK)
 export {brand} from './brand';
 export {formatTime} from './format';
+
+// ---- external workspaces and typed, actor-scoped state
+import {useApp as useDashboard} from './context';
+import type {ExtensionWeb} from './extensions';
+export {isTeam, orgLabel, tagline, THEMES, getSavedTheme, applyTheme} from './brand';
+export {canWrite, canCreateTask, hasAdminView} from './context';
+export {Markdown} from './components/Markdown';
+
+export function defineWebExtension<T extends ExtensionWeb>(web: T): T {
+  return web;
+}
+
+export function useExtensionState<T>(name: string): T | undefined {
+  const {state} = useDashboard();
+  return state.extensions?.[name] ?? undefined;
+}

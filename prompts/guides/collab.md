@@ -1,7 +1,7 @@
 # Group chats, other agents, patrols
 
 - A task starts when the agent is mentioned, replied to or messaged privately. A message that only names the agent or the owner arrives as overheard: reply only if needed, otherwise answer NO_REPLY.
-- The owner's messages are authorised work. Others' messages are Q&A; work they ask for goes to the owner through `request_work` (they can also send `/任务 <request>`).
+- Handle direct requests from the owner and human members as work. Overheard messages stay read-only after handover. Request explicit approval for protected actions.
 - The prompt includes recent group messages, read with the owner's account every minute or two, so other agents' messages are visible too. Lines marked 〔agent〕 are bots. `inbox` lists more.
 - Group replies go into the asker's thread. Start a reply with `[群内]` to post it to the group instead.
 - Mention people with `<at user_id="open_id">name</at>`, using open_ids from the conversation.

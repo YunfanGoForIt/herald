@@ -7,6 +7,7 @@ import {spawn} from 'node:child_process';
 import {mkdtemp, mkdir, readFile, writeFile, readdir, rm, chown} from 'node:fs/promises';
 import {join, relative, basename} from 'node:path';
 import {mkdirSync, mkdtempSync, readFileSync, rmSync} from 'node:fs';
+import {instanceShmDir} from '../../core/sdk-base.ts';
 import {db, credential, seal, hash, now, event, root, writeFileIn, TZ} from '../../core/sdk.ts';
 const queues = new Map<string, Promise<any>>();
 const MB = 1024 * 1024;
@@ -111,7 +112,7 @@ export async function runLark(space: string, args: string[], outDir?: string, in
  return serial(space, async () => {
   const c = credential(space, 'feishu');
   if (!c) throw Object.assign(new Error('该空间尚未配置飞书应用'), {statusCode: 409});
-  const dir = await mkdtemp('/dev/shm/herald-lark-');
+  const dir = await mkdtemp(instanceShmDir('lark-'));
   const qrcode = args[0] === 'auth' && args[1] === 'qrcode';
   // The CLI's working directory: QR codes, downloads and input files go there (not into the CLI home).
   const qrDir = qrcode ? await mkdtemp('/tmp/herald-lark-qr-') : outDir || inputs?.length ? await mkdtemp('/tmp/herald-lark-dl-') : null;

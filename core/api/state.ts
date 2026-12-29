@@ -5,41 +5,93 @@ import {join} from 'node:path';
 import {db, root, credential, getSetting, now, monthStart, listeners, listSpaces, collabSettings, type Connector} from '../store.ts';
 import {tokenStats} from '../conversation/collab.ts';
 import {skillCatalog} from '../knowledge/skills.ts';
-import {harnessView, mainHarness, takeover} from '../harness.ts';
+import {harnessDashboard} from '../harness.ts';
 import {allChannels, channelOf} from '../channel.ts';
 import {TZ} from '../profile.mjs';
-import {connectorOf, extensionState} from '../extensions.ts';
+import {connectorOf, extensionState, runtimeFacts} from '../extensions.ts';
+import {enabledMcpCount} from '../container/mcp.ts';
 import {isSupervisor} from '../access/index.ts';
+import {requireRole, readableSpaces, writableSpaces, taskVisibility} from '../auth/guard.ts';
+import {sseClientConnected, sseClientDisconnected} from './presence.ts';
 
 import type {FastifyInstance} from 'fastify';
+import {z} from 'zod';
+
+// Shared projection and classification for the dashboard summary and searchable history.
+const TASK_FIELDS = `t.id,t.space_id,t.title,t.status,t.mode,t.executor,substr(t.result,1,300) result,t.error,t.created,t.updated,t.next_wake,
+   t.attempts,t.approved,t.origin,t.taint,t.session_key,NULL usage`;
+const TASK_CATEGORY = `CASE WHEN t.mode='distill' THEN 'distill'
+     WHEN json_extract(t.origin,'$.implicit') THEN CASE WHEN EXISTS(SELECT 1 FROM outbox o WHERE o.task_id=t.id) THEN 'notable' ELSE 'listen' END
+     WHEN t.status='complete' AND NOT EXISTS(SELECT 1 FROM outbox o WHERE o.task_id=t.id)
+      AND (trim(coalesce(t.result,''))='' OR trim(t.result) IN ('静默','[静默]','NO_REPLY') OR rtrim(t.result) LIKE '%[静默]' OR rtrim(t.result) LIKE '%NO_REPLY') THEN 'silent'
+     ELSE 'task' END`;
+const HISTORY_SIZE = 50;
+const HISTORY_FILTERS = {
+ all: '1',
+ active: "t.status IN ('queued','scheduled','running')",
+ owner: "t.status IN ('blocked','awaiting_approval')",
+ complete: "t.status='complete'",
+ stopped: "t.status IN ('paused','cancelled')",
+};
+const historyQuery = z.object({
+ space: z.string().optional(),
+ q: z.string().trim().max(150).optional(),
+ kind: z.enum(['task','notable','listen','distill','silent']).default('task'),
+ filter: z.enum(['all','active','owner','complete','stopped']).default('all'),
+ before: z.string().optional(),
+ id: z.string().optional(),
+});
 
 const startedAt = now();
 let larkVersion: string | null = null;
-execFile('lark-cli', ['--version'], {timeout: 4000, encoding: 'utf8'}, (err, stdout) => {
- if (!err && stdout) larkVersion = stdout.trim().split('\n')[0].slice(0, 60) || null;
-});
+try {
+ execFile('lark-cli', ['--version'], {timeout: 4000, encoding: 'utf8'}, (err, stdout) => {
+  if (!err && stdout) larkVersion = stdout.trim().split('\n')[0].slice(0, 60) || null;
+ }).on('error', () => { larkVersion = null; });
+} catch { larkVersion = null; }
+const META_CACHE_TTL_MS = 10000;
+let metaCache: {at: number, key: string, value: any} | null = null;
+const invalidateMeta = (kind: string) => {
+ if (kind === 'config' || kind === 'system' || kind === 'connection') metaCache = null;
+};
+
 export function stateRoutes(app: FastifyInstance) {
+ listeners.add(invalidateMeta);
 // ---------------------------------------------------------------------------------------------
 // Live updates: one SSE stream; events are coalesced so a burst triggers one dashboard refresh
 // ---------------------------------------------------------------------------------------------
 
 app.get('/api/events', async (req, reply) => {
+ const actor = requireRole(req, ['owner', 'admin', 'member', 'guest']);
+ const visible = taskVisibility(actor, 't');
+ const related = visible.sql === '1' ? null : db.prepare(`SELECT 1 FROM tasks t WHERE t.id=? AND ${visible.sql}`);
+ const spaces = new Set(readableSpaces(actor));
  reply.hijack();
  reply.raw.writeHead(200, {'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', 'Connection': 'keep-alive', 'X-Accel-Buffering': 'no'});
  const send = (kinds: string[]) => reply.raw.write(`event: update\ndata: ${JSON.stringify({kinds})}\n\n`);
  const kinds = new Set<string>();
  let timer: NodeJS.Timeout | null = null;
- const notify = (kind: string) => {
+ const notify = (kind: string, space?: string | null, taskId?: string | null) => {
+  if (related) {
+   if (space && !spaces.has(space)) return;
+   if (taskId ? !related.get(taskId, ...visible.params) : !(kind === 'knowledge' && (!space ? spaces.has('shared') : spaces.has(space)))) return;
+   if (!actor.isOwner && (kind === 'question' || kind === 'answer')) return;
+  }
   kinds.add(kind);
-  timer ??= setTimeout(() => { timer = null; send([...kinds]); kinds.clear(); }, 1000);
+  timer ??= setTimeout(() => { timer = null; send([...kinds]); kinds.clear(); }, 1500);
  };
  listeners.add(notify);
+ sseClientConnected();
  send([]);
  const heartbeat = setInterval(() => reply.raw.write(': heartbeat\n\n'), 20000);
+ let closed = false;
  req.raw.on('close', () => {
+  if (closed) return;
+  closed = true;
   clearInterval(heartbeat);
   if (timer) clearTimeout(timer);
   listeners.delete(notify);
+  sseClientDisconnected();
  });
 });
 
@@ -104,48 +156,144 @@ function claudeTokens() {
  return tokenCache.value;
 }
 
-app.get('/api/state', async () => {
- const spaces = listSpaces();
+// A bounded home feed is not a history index. Apply filters and visibility before
+// taking a page, using both ordering columns to avoid skipping identical timestamps.
+app.get('/api/tasks', async req => {
+ const actor = requireRole(req, ['owner', 'admin', 'member', 'guest']);
+ const visible = taskVisibility(actor, 't');
+ const query = historyQuery.parse(req.query);
+ const where = [visible.sql, HISTORY_FILTERS[query.filter]];
+ const params = [...visible.params];
+ if (query.space) {
+  where.push('t.space_id=?');
+  params.push(query.space);
+ }
+ if (query.before && query.id) {
+  where.push('(t.created,t.id)<(?,?)');
+  params.push(query.before, query.id);
+ }
+ if (query.q) {
+  where.push('(instr(lower(t.title),lower(?))>0 OR instr(lower(t.id),lower(?))=1)');
+  params.push(query.q, query.q);
+ }
+ where.push(`(${TASK_CATEGORY})=?`);
+ const page = db.prepare(`SELECT ${TASK_FIELDS} FROM tasks t
+  WHERE ${where.join(' AND ')}
+  ORDER BY t.created DESC,t.id DESC LIMIT ?`).all(...params, query.kind, HISTORY_SIZE + 1);
  return {
+  tasks: page.slice(0, HISTORY_SIZE).map(t => ({...t, category: query.kind})),
+  hasMore: page.length > HISTORY_SIZE,
+ };
+});
+
+app.get('/api/state', async (req: any) => {
+ const actor = requireRole(req, ['owner', 'admin', 'member', 'guest']);
+ const allowed = readableSpaces(actor);
+ const allowedSet = new Set(allowed);
+ const allSpaces = listSpaces();
+ const restricted = (actor.role !== 'owner' && actor.role !== 'admin') || allSpaces.some(s => !allowedSet.has(s.id));
+ const spaces = allSpaces.filter(s => allowedSet.has(s.id));
+ const visible = taskVisibility(actor, 't');
+
+ // Rank only bounded recent/active IDs and trim heavy blobs in the list payload;
+ // opening a task fetches full result/prompt/usage via GET /api/tasks/:id.
+ // Reserve a small indexed slice per visible space before the global cutoff.
+ // Reuse the full visibility clause, including author restrictions within a space.
+ const recentBySpace = db.prepare(`SELECT t.id FROM tasks t
+  WHERE t.space_id=? AND ${visible.sql} AND t.created>strftime('%Y-%m-%dT%H:%M:%SZ','now','-30 days')
+  ORDER BY t.created DESC,t.id DESC LIMIT 25`);
+ const reserved = allowed.length > 1
+  ? allowed.flatMap(id => recentBySpace.all(id,...visible.params).map(row => row.id))
+  : [];
+ const active = "('queued','scheduled','running','blocked','awaiting_approval','paused')";
+ const tasks = db.prepare(`WITH candidate_ids AS MATERIALIZED (
+   SELECT id FROM (
+    SELECT t.id FROM tasks t
+    WHERE ${visible.sql} AND t.created>strftime('%Y-%m-%dT%H:%M:%SZ','now','-30 days')
+    ORDER BY t.created DESC, t.id DESC
+    LIMIT 2000
+   )
+   UNION SELECT value FROM json_each(?)
+   UNION
+   SELECT t.id FROM tasks t
+   WHERE ${visible.sql} AND t.status IN ${active}
+  ), categories AS MATERIALIZED (
+   SELECT t.id, t.space_id, t.created, t.status,
+    ${TASK_CATEGORY} category
+   FROM candidate_ids c JOIN tasks t ON t.id=c.id
+  ), ranked AS (
+   SELECT id, category, status,
+    row_number() OVER (PARTITION BY category ORDER BY created DESC,id DESC) n,
+    row_number() OVER (PARTITION BY category,space_id ORDER BY created DESC,id DESC) ns
+   FROM categories
+  )
+  SELECT ${TASK_FIELDS},r.category
+  FROM ranked r JOIN tasks t ON t.id=r.id
+  WHERE (r.category IN ('task','notable') AND (r.n<=100 OR r.ns<=25))
+   OR (r.category NOT IN ('task','notable') AND (r.n<=50 OR r.ns<=15))
+   OR r.status IN ${active}
+  ORDER BY t.created DESC,t.id DESC`).all(...visible.params, JSON.stringify(reserved), ...visible.params);
+ const questions = !actor.isOwner ? [] : db.prepare(`SELECT q.* FROM questions q JOIN tasks t ON t.id=q.task_id
+  WHERE q.answer IS NULL AND ${visible.sql} ORDER BY q.created`).all(...visible.params);
+ const events = restricted || !actor.isOwner
+  ? db.prepare(`SELECT e.* FROM events e JOIN tasks t ON t.id=e.task_id AND e.space_id=t.space_id
+     WHERE ${visible.sql} ORDER BY e.id DESC LIMIT 100`).all(...visible.params)
+  : db.prepare('SELECT * FROM events ORDER BY id DESC LIMIT 100').all();
+ const documents = allowed.length ? db.prepare(`WITH ranked AS (
+    SELECT id, row_number() OVER (ORDER BY updated DESC,id DESC) n,
+     row_number() OVER (PARTITION BY space_id ORDER BY updated DESC,id DESC) ns
+    FROM documents WHERE kind='page' AND space_id IN (${allowed.map(() => '?').join(',')})
+   )
+   SELECT d.id,d.space_id,d.title,d.source,d.version,d.updated,d.path,d.summary
+   FROM ranked r JOIN documents d ON d.id=r.id
+   WHERE r.n<=500 OR r.ns<=100 ORDER BY d.updated DESC,d.id DESC`).all(...allowed) : [];
+ const common = {
+  actor: {userId: actor.userId, role: actor.role, adminView: !restricted, writableSpaces: writableSpaces(actor)},
+  spaces: spaces.map(({id, name, kind, platform, position, connectors}) =>
+   ({id, name, kind, platform, position, connectors: restricted ? [] : connectors})),
+  tasks, questions, events, documents,
+  extensions: extensionState({...actor, spaces: allowed}, restricted),
+ };
+ if (restricted) return common;
+ const summary = claudeTokens();
+ const metaKey = spaces.map(s => s.id).join(',');
+ if (!metaCache || metaCache.key !== metaKey || Date.now() - metaCache.at > META_CACHE_TTL_MS) {
+  const {harnesses, provider, fallback} = harnessDashboard();
+  metaCache = {
+   at: Date.now(),
+   key: metaKey,
+   value: {
+    connections: connectionSummary(spaces),
+    harnesses,
+    provider,
+    fallback,
+    chats: (db.prepare("SELECT COUNT(*) n FROM chats WHERE kind!='p2p'").get() as any).n,
+    snapshots: readdirSync(join(root, 'snapshots')).filter(f => f.endsWith('.sqlite')).sort().reverse(),
+   },
+  };
+ }
+ const meta = metaCache.value;
+ return {
+  ...common,
   // Chat platforms a company scene can be built on: every loaded channel that can be a scene's own (scenes.primary).
   platforms: allChannels().filter(c => c.scenes.primary).map(c => ({id: c.id, label: c.appName, description: c.description || ''})),
-  spaces: spaces.map(({id, name, kind, platform, position, connectors}) => ({id, name, kind, platform, position, connectors})),
-  connections: connectionSummary(spaces),
-  // Tasks sorted into kinds, so overheard chatter and silent rounds don't bury real work: the latest 150 of each kind,
-  // at least the latest 30 of each kind in every scene (a quiet scene's page — e.g. the CLI guests' — showed only two
-  // old tasks once busier scenes filled the 150), plus every task that still needs attention, however old.
-  tasks: db.prepare(`WITH c AS (SELECT id,space_id,title,status,mode,executor,result,error,created,updated,next_wake,attempts,origin,taint,session_key,usage,
-     CASE WHEN mode='distill' THEN 'distill'
-      WHEN json_extract(origin,'$.implicit') THEN CASE WHEN EXISTS(SELECT 1 FROM outbox o WHERE o.task_id=tasks.id) THEN 'notable' ELSE 'listen' END
-      WHEN status='complete' AND NOT EXISTS(SELECT 1 FROM outbox o WHERE o.task_id=tasks.id)
-       AND (trim(coalesce(result,''))='' OR trim(result) IN ('静默','[静默]','NO_REPLY') OR rtrim(result) LIKE '%[静默]' OR rtrim(result) LIKE '%NO_REPLY') THEN 'silent'
-      ELSE 'task' END category FROM tasks WHERE created>strftime('%Y-%m-%dT%H:%M:%SZ','now','-60 days') OR status IN ('queued','scheduled','running','blocked','awaiting_approval','paused'))
-   SELECT * FROM (SELECT *,row_number() OVER (PARTITION BY category ORDER BY created DESC) n,row_number() OVER (PARTITION BY category,space_id ORDER BY created DESC) ns FROM c)
-   WHERE n<=150 OR ns<=30 OR status IN ('queued','scheduled','running','blocked','awaiting_approval','paused')
-   ORDER BY created DESC`).all(),
-  questions: db.prepare('SELECT * FROM questions WHERE answer IS NULL ORDER BY created').all(),
-  events: db.prepare('SELECT * FROM events ORDER BY id DESC LIMIT 100').all(),
-  // The latest 500 pages, and at least the latest 100 of every scene (so a quiet scene's count and list stay whole).
-  documents: db.prepare("SELECT id,space_id,title,source,version,updated,path,summary FROM (SELECT *,row_number() OVER (ORDER BY updated DESC) n,row_number() OVER (PARTITION BY space_id ORDER BY updated DESC) ns FROM documents WHERE kind='page') WHERE n<=500 OR ns<=100 ORDER BY updated DESC").all(),
-  claudeTokens: claudeTokens(),
+  connections: meta.connections,
+  claudeTokens: summary,
+  usageSummary: summary,
   collab: {
    settings: collabSettings(),
-   // Of the latest 60 calls to Herald, those addressed to it that have no task yet and weren't answered another way
-   // (a reaction, a canned greeting) — the same rule the 群协作 page counts by.
    pending: (db.prepare(`SELECT COUNT(*) n FROM (SELECT addressed,task_id,handled FROM chat_messages
      WHERE addressed=1 OR for_owner=1 OR implicit=1 ORDER BY created DESC LIMIT 60) WHERE addressed=1 AND task_id IS NULL AND handled IS NULL`).get() as any).n,
-   chats: (db.prepare("SELECT COUNT(*) n FROM chats WHERE kind!='p2p'").get() as any).n,
+   chats: meta.chats,
   },
   skills: skillCatalog(),
-  // Harnesses as the dashboard shows them (order, readiness, models, each one's own status).
-  execution: {provider: mainHarness(), fallback: takeover(mainHarness())},
-  harnesses: harnessView(),
+  ...(actor.isOwner ? {mcpCount: enabledMcpCount()} : {}),
+  execution: {provider: meta.provider, fallback: meta.fallback},
+  harnesses: meta.harnesses,
   supervisor: getSetting('supervisor'),
   preferences: getSetting('preferences'),
-  snapshots: readdirSync(join(root, 'snapshots')).filter(f => f.endsWith('.sqlite')).sort().reverse(),
-  runtime: {node: process.version, timezone: TZ, started: startedAt, workerReady: existsSync(join(root, 'control', 'worker-ready')), larkVersion},
-  // Loaded extensions → their state() (absent without extensions); the dashboard shows only these extensions' components.
-  extensions: extensionState(),
+  snapshots: meta.snapshots,
+  runtime: {node: process.version, timezone: TZ, started: startedAt, workerReady: existsSync(join(root, 'control', 'worker-ready')), larkVersion, facts: runtimeFacts()},
  };
 });
 

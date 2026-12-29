@@ -94,22 +94,37 @@ test('Batch 1 & 2 (1,2,4): Feishu OAuth helpers, woke/implicitThread, trivialKin
  assert.equal(sAlias.ok, true);
  const sGh = await ownerDesk({task: grpTask}, {action: 'settings', key: 'ownerDirectGithub', value: true});
  assert.equal(sGh.ok, true);
- // Plaintext secret extraction & file/values saving work in groups and owner-approved tasks
+ // Owner-approved non-owner tasks can define/list/save secrets (overwrite waits for direct approval) and cannot remove or touch self_code; owner tasks still can.
  const approvedTask = {id: 'ta', space_id: 'c1', mode: 'work', approved: now(), origin: JSON.stringify({isOwner: false, ownerApproved: true, isPrivate: false, chatId: 'oc_g', senderId: 'ou_m'})};
  const {ownerReleased} = await import('../core/access/disclosure.ts');
  const {unbackedClaims} = await import('../core/conversation/sent-checks.ts');
  const {sessionHome} = await import('../core/container/files.ts');
  assert.equal(ownerReleased(approvedTask), true);
- assert.equal(can(approvedTask, 'config.change', {body: {action: 'secret', op: 'save', name: 'x'}}), null);
- assert.equal(can(approvedTask, 'config.change', {body: {action: 'self_code', op: 'status'}}), null);
+ assert.equal(can(approvedTask, 'config.change', {body: {action: 'secret', op: 'save', name: 'x'}}), null, 'non-owner ownerApproved may save secrets');
+ assert.ok(can(approvedTask, 'config.change', {body: {action: 'secret', op: 'remove', name: 'x'}}) !== null, 'non-owner ownerApproved must not remove secret');
+ assert.ok(can(approvedTask, 'config.change', {body: {action: 'self_code', op: 'status'}}) !== null, 'non-owner ownerApproved must not access self_code');
+ await assert.rejects(() => ownerDesk({task: approvedTask}, {action: 'secret', op: 'remove', name: 'grp-file'}), e => e.statusCode === 403);
+ await assert.rejects(() => ownerDesk({task: approvedTask}, {action: 'self_code', op: 'status'}), e => e.statusCode === 403);
  assert.equal(canPushProtectedBranch(approvedTask, 'github'), true);
- // secret op=save via file (jsonMap + auto-delete), value, and match (never returns secret value)
+ // ownerApproved prompt notes emit 【本人已批准】 / 【Owner-approved】 instead of 【他人】 / 【Not the owner】
+ const {turnNote, messageNotes} = await import('../prompts/turn.mjs');
+ const approvedTurn = turnNote({space: 'c1', mode: 'work', ownerControl: false, ownerApproved: true, chat: {kind: 'group', askerType: 'member'}});
+ assert.ok(
+  (approvedTurn.includes('【本人已批准】') || approvedTurn.includes('【Owner-approved】'))
+   && !approvedTurn.includes('【他人】')
+   && !approvedTurn.includes('【Not the owner】'),
+ );
+ const approvedPerm = messageNotes.permission('work', {ownerApproved: true});
+ assert.ok(approvedPerm.includes('亲自批准') || approvedPerm.includes('Personally approved'));
+ // secret op=save via file (jsonMap + auto-delete), value, and match (never returns secret value) — owner task only
  await ownerDesk({task: grpTask}, {action: 'secret', op: 'define', name: 'grp-file', title: 'T', fields: [{key: 'url', label: 'URL', secret: false}, {key: 'token', label: 'Token'}]});
- const sessDir = sessionHome(approvedTask);
+ const approvedSaved = await ownerDesk({task: approvedTask}, {action: 'secret', op: 'save', name: 'grp-file', field: 'url', value: 'https://approved.invalid'});
+ assert.equal(approvedSaved.ok, true);
+ const sessDir = sessionHome(grpTask);
  mkdirSync(sessDir, {recursive: true});
  const credFile = join(sessDir, 'pair.json');
  writeFileSync(credFile, JSON.stringify({url: 'https://example.invalid', data: {token: 'tok_secret_123456'}}));
- const fSaved = await ownerDesk({task: approvedTask}, {action: 'secret', op: 'save', name: 'grp-file', file: '/session/pair.json', jsonMap: {url: 'url', token: 'data.token'}});
+ const fSaved = await ownerDesk({task: grpTask}, {action: 'secret', op: 'save', name: 'grp-file', file: '/session/pair.json', jsonMap: {url: 'url', token: 'data.token'}});
  assert.equal(fSaved.ok, true);
  assert.equal(existsSync(credFile), false, 'source secret file should be auto-deleted');
  assert.ok(!JSON.stringify(fSaved).includes('tok_secret_123456'));

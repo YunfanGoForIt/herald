@@ -9,11 +9,27 @@ import {profile} from './profile.mjs';
 import {registerConnectors, type ConnectorDef, type Setting} from './extensions.ts';
 import {label} from './harness-failover.ts';
 import {ready, routes} from './harness-state.ts';
-/** What a task is, for picking its model and effort: work, Q&A, background (knowledge passes, overheard rounds),
- *  a friend's CLI request, or an overheard round in a quiet group (a cheap model decides whether to speak). */
-export type Role = 'work' | 'qa' | 'light' | 'cli' | 'quiet';
-export const ROLES: Role[] = ['work', 'qa', 'light', 'cli', 'quiet'];
+/** What a task is, for picking its model and effort: work (direct conversations & escalated tasks), listen (overheard
+ *  rounds in isolated lightweight sessions), light (background knowledge passes & tidy), or cli (a friend's CLI request).
+ *  Plugins may register additional custom roles via registerTaskRole(). */
+export type Role = 'work' | 'listen' | 'light' | 'cli' | (string & {});
+export const ROLES: Role[] = ['work', 'listen', 'light', 'cli'];
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+const CUSTOM_ROLES = new Map<string, {label?: string; description?: string; defaultEffort?: string; [k: string]: any}>();
+/** Register a custom task role (and optional metadata) so plugins can classify and route specialized work. */
+export function registerTaskRole(role: string, meta: {label?: string; description?: string; defaultEffort?: string; [k: string]: any} = {}) {
+ const id = String(role || '').trim();
+ if (!id || Object.hasOwn(Object.prototype, id)) throw new Error('task role 无效');
+ if (meta.defaultEffort && !EFFORTS.includes(meta.defaultEffort)) throw new Error('task role defaultEffort 无效');
+ CUSTOM_ROLES.set(id, {...meta});
+ if (!ROLES.includes(id)) ROLES.push(id);
+}
+export const taskRoleMeta = (id: string) => CUSTOM_ROLES.get(id);
+/** Returns all known task roles (built-in and plugin-registered) with their metadata. */
+export function taskRoles(): {id: string; builtin: boolean; meta: Record<string, any>}[] {
+ const builtin = new Set(['work', 'listen', 'light', 'cli']);
+ return ROLES.map(id => ({id, builtin: builtin.has(id), meta: CUSTOM_ROLES.get(id) || {}}));
+}
 
 /** One field of a harness's model connection, as the dashboard form shows it. */
 export interface HarnessField {
@@ -35,6 +51,8 @@ export interface Harness {
  model?(space: string, role: Role): string | undefined;
  /** Extra fields for the runner's input (e.g. the model's context window). */
  input?(task: any, space: string): Record<string, any>;
+ /** External MCP transports the runner can actually mount. An empty list disables injection. */
+ mcpTransports?: readonly ('stdio' | 'http' | 'sse')[];
  /** Where the agent loop runs. container: core runs `docker run -i … node <runner>` with the input on stdin (the
   *  harness folder is mounted at /opt/worker/harnesses/<id>/, next to the image's node_modules). host: core starts the
   *  container as a shell, prepares /session, then spawns `node <driver>` on the host with the input on stdin. */

@@ -24,7 +24,7 @@ export function failPlugin(label: string, why: string) {
 
 let parked = 0;
 /** Registers a plug-in's routes in their own scope (opts: Fastify register options, e.g. a prefix). */
-export function mountIsolated(app: FastifyInstance, label: string, register: (scope: FastifyInstance) => void, opts: Record<string, any> = {}) {
+export function mountIsolated(app: FastifyInstance, label: string, register: (scope: FastifyInstance) => unknown, opts: Record<string, any> = {}) {
  app.register(async scope => {
   scope.addHook('onRoute', r => {
    const methods = ([] as string[]).concat(r.method as any);
@@ -35,6 +35,10 @@ export function mountIsolated(app: FastifyInstance, label: string, register: (sc
   scope.addHook('onRequest', async (_req, reply) => {
    if (failedPlugins.has(label)) return reply.code(503).send({error: `${label} 未启用（启动时出错，见运行事件）`});
   });
-  try { register(scope); } catch (e: any) { failPlugin(label, `注册路由出错：${String(e?.message || e).slice(0, 300)}`); }
+  try {
+   const result = register(scope);
+   // app.get(...) returns Fastify itself, a thenable that waits for this registration.
+   if (result instanceof Promise) await result;
+  } catch (e: any) { failPlugin(label, `注册路由出错：${String(e?.message || e).slice(0, 300)}`); }
  }, opts);
 }

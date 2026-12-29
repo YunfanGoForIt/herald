@@ -2,11 +2,11 @@
 // each harness and saving its model connection. Part of the harness facade (harness.ts).
 import {mountIsolated} from './isolate.ts';
 import {type FastifyInstance} from 'fastify';
-import {credential, event} from './store.ts';
+import {credential, event, getSetting} from './store.ts';
 import {type Setting} from './extensions.ts';
-import {harnessModel, label} from './harness-failover.ts';
+import {harnessModel} from './harness-failover.ts';
 import {type HarnessField, ROLES, allHarnesses, harnessOf} from './harness-registry.ts';
-import {clearHarnessDown, denyRolesOf, harnessDown, harnessOrder, limitedUntil, mainHarness, ready, save} from './harness-state.ts';
+import {clearHarnessDown, denyRolesOf, harnessDown, harnessOrder, harnessState, limitedUntil} from './harness-state.ts';
 // ---- settings and status contributed by harnesses
 export const harnessRelayRoutes = () => allHarnesses().flatMap(h => h.relayRoutes || []);
 export function harnessSettings(): Record<string, Setting> {
@@ -18,26 +18,37 @@ export function mountHarnessRoutes(app: FastifyInstance) {
 export function mountHarnessBrokerRoutes(app: FastifyInstance, ctx: {worker: (req: any, allowCheckpoint?: boolean) => any}) {
  for (const h of allHarnesses()) if (h.brokerRoutes) mountIsolated(app, `harness ${h.id}`, s => h.brokerRoutes!(s, ctx));
 }
-/** One row per harness for the dashboard and owner_config executor. */
-export function harnessView() {
- const order = harnessOrder(), main = mainHarness();
- return order.map(id => {
+/** A single read of settings and readiness for each dashboard refresh. No cross-request cache. */
+export function harnessDashboard() {
+ const state = harnessState();
+ const models = getSetting('harnessModels', {}) || {};
+ const harnesses = harnessOrder(state).map(id => {
   const h = harnessOf(id)!, r = h.ready();
   const c = h.connection ? credential('private', h.connection.kind) : null;
+  const snapshot = {models: models[id] || {}, connectionModel: c?.model};
   const fieldView = (f: HarnessField) => ({...f, saved: !!c?.[f.key], value: f.secret ? undefined : c?.[f.key] ?? null});
   const status = h.status?.() || {};
   const version = status.claudeVersion || status.agyVersion || status.codexVersion || status.version || null;
   return {
-   id, label: h.label, description: h.description || '', main: id === main, ready: r.ok, reason: r.reason || null,
-   down: harnessDown(id), limitedUntil: limitedUntil(id),
+   id, label: h.label, description: h.description || '', main: false, ready: r.ok, reason: r.reason || null,
+   down: harnessDown(id, state), limitedUntil: limitedUntil(id, state),
    launch: h.launch.where, perRole: !!h.models?.perRole, suggestions: h.models?.suggestions || [],
-   denyRoles: denyRolesOf(id),
-   models: Object.fromEntries(ROLES.map(role => [role, harnessModel(id, role)])),
+   denyRoles: denyRolesOf(id, state),
+   models: Object.fromEntries(ROLES.map(role => [role, harnessModel(id, role, 'private', snapshot)])),
    connection: h.connection ? {kind: h.connection.kind, fields: h.connection.fields.map(fieldView)} : null,
    version,
    status,
   };
  });
+ // Same priority as mainHarness() and takeover() without a role: available, then ready, then first.
+ const ready = harnesses.filter(h => h.ready && !h.down);
+ const available = ready.filter(h => !h.limitedUntil);
+ const main = available[0] || ready[0] || harnesses[0];
+ if (main) main.main = true;
+ return {harnesses, provider: main?.id || '', fallback: available[1]?.id || null};
+}
+export function harnessView() {
+ return harnessDashboard().harnesses;
 }
 /** Saves a harness's model connection (secret fields left empty keep their saved value). */
 export function saveHarnessConnection(id: string, body: any, save: (space: string, kind: string, value: any) => void) {

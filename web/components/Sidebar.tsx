@@ -1,96 +1,177 @@
-import { Logo } from './Logo';
-import { brand, tagline } from '../brand';
 import {
-  LayoutDashboard, ListChecks, MessagesSquare, BookOpen, BarChart3, ShieldCheck, LogOut, Plus,
-  User, Library, Building2, type LucideIcon,
+  BarChart3, Building2, Library, ListChecks, LogOut, MessageSquare, MessagesSquare,
+  Plus, Puzzle, Settings, ShieldCheck, User, Users, LayoutDashboard, BookOpen, type LucideIcon,
 } from 'lucide-react';
-import { useApp } from '../context';
-import { NEEDS_OWNER, PLATFORM } from '../format';
+import { AgentAvatar } from './Logo';
+import { brand, tagline } from '../brand';
+import { useApp, hasAdminView } from '../context';
+import { PLATFORM } from '../format';
+import { taskAttention } from '../lib/task-view';
 import { sceneHealth } from '../scenes';
+import { extensionNavOverrides, extensionPages, extensionSidebarWidgets, extensionSlots, extensionTheme } from '../extensions';
 import type { Space } from '../types';
 
 export const GLOBAL_PAGES: { id: string; label: string; icon: LucideIcon }[] = [
+  { id: 'chat', label: '对话', icon: MessageSquare },
   { id: 'overview', label: '总览', icon: LayoutDashboard },
   { id: 'tasks', label: '任务', icon: ListChecks },
-  { id: 'collab', label: '群协作', icon: MessagesSquare },
   { id: 'knowledge', label: '知识库', icon: BookOpen },
+  { id: 'collab', label: '群协作', icon: MessagesSquare },
   { id: 'usage', label: '用量', icon: BarChart3 },
   { id: 'system', label: '系统', icon: ShieldCheck },
+  { id: 'users', label: '成员管理', icon: Users },
+  { id: 'settings', label: '设置', icon: Settings },
 ];
+
+const SIDEBAR_CORE_IDS = ['chat', 'overview', 'tasks', 'knowledge'];
 
 export function sceneIcon(space: Space): LucideIcon {
   return space.kind === 'private' ? User : space.kind === 'shared' ? Library : Building2;
 }
 
-export function Sidebar({ current, sceneId, open, onNavigate, onNewScene, onLogout, online }: {
+export function Sidebar({
+  current,
+  sceneId,
+  open,
+  canManageUsers,
+  onNavigate,
+  onNewScene,
+  onLogout,
+  online,
+}: {
   current: string;
   sceneId?: string;
   open: boolean;
+  canManageUsers?: boolean;
   onNavigate: (path: string) => void;
   onNewScene: () => void;
   onLogout: () => void;
   online: boolean;
 }) {
   const { state, spaces, connections } = useApp();
-  const decisions = state.tasks.filter(t => NEEDS_OWNER.includes(t.status)).length + state.questions.length;
+  const navOverrides = extensionNavOverrides(state);
+  const extPages = extensionPages(state).filter(p => !p.hidden);
+  const sidebarWidgets = extensionSidebarWidgets(state);
+  const footerSlots = extensionSlots(state, 'sidebarFooter');
+  const theme = extensionTheme(state);
+  const BrandLogo = theme.logo;
+
+  const showUsers = Boolean(canManageUsers);
+  const decisions = taskAttention(state).count;
   const badges: Record<string, number> = {
     overview: decisions,
     tasks: state.tasks.filter(t => t.status === 'running').length,
     collab: state.collab?.pending || 0,
   };
+
+  const primaryPages = GLOBAL_PAGES
+    .filter(p => SIDEBAR_CORE_IDS.includes(p.id) && !navOverrides.hide.has(p.id))
+    .map(p => ({ ...p, label: navOverrides.rename[p.id] || p.label }));
+
+  const showSettings = hasAdminView(state) && !navOverrides.hide.has('settings') && !navOverrides.hide.has('system');
+  const settingsActive = current === 'settings' || current === 'system' || current === 'usage' || current === 'collab';
+
   return (
     <aside className={open ? 'sidebar open' : 'sidebar'}>
-      <button type="button" className="brand" onClick={() => onNavigate('overview')}>
-        <Logo />
-        <span>
-          {brand.agent}
-          <small>{tagline()}</small>
+      <button type="button" className="brand" onClick={() => onNavigate(navOverrides.defaultPage || 'chat')}>
+        {BrandLogo ? (
+          <BrandLogo size={32} />
+        ) : (
+          <AgentAvatar size={34} name={brand.agent} online={online} />
+        )}
+        <span className="brand-text">
+          <strong>{brand.agent}</strong>
+          <small>{theme.tagline || tagline()}</small>
         </span>
       </button>
 
-      <nav className="nav">
-        {GLOBAL_PAGES.map(p => (
-          <button
-            type="button"
-            key={p.id}
-            className={current === p.id ? 'nav-item active' : 'nav-item'}
-            onClick={() => onNavigate(p.id)}
-          >
-            <p.icon size={17} />
-            <span>{p.label}</span>
-            {badges[p.id] > 0 && (
-              <b className={p.id === 'overview' ? 'nav-count warn' : 'nav-count'}>{badges[p.id]}</b>
-            )}
-          </button>
-        ))}
-      </nav>
-
-      <div className="nav-label">场景</div>
-      <nav className="nav">
-        {spaces.map(s => {
-          const Icon = sceneIcon(s);
-          const tone = sceneHealth(s, connections);
-          return (
+      <div className="sidebar-scroll">
+        <nav className="nav" aria-label="主导航">
+          {primaryPages.map(p => (
             <button
               type="button"
-              key={s.id}
-              className={current === 'scene' && sceneId === s.id ? 'nav-item active' : 'nav-item'}
-              onClick={() => onNavigate('scene/' + s.id)}
-              title={s.platform ? `${s.name} · ${PLATFORM[s.platform]}` : s.name}
+              key={p.id}
+              className={current === p.id ? 'nav-item active' : 'nav-item'}
+              onClick={() => onNavigate(p.id)}
             >
-              <Icon size={17} />
-              <span className="nav-text">{s.name}</span>
-              {s.connectors.length > 0 && <i className={`health-dot ${tone}`} />}
+              <p.icon size={17} />
+              <span>{p.label}</span>
+              {badges[p.id] > 0 && (
+                <b className={p.id === 'overview' ? 'nav-count warn' : 'nav-count'}>{badges[p.id]}</b>
+              )}
             </button>
-          );
-        })}
-        <button type="button" className="nav-item subtle" onClick={onNewScene}>
-          <Plus size={17} />
-          <span>新建公司场景</span>
-        </button>
-      </nav>
+          ))}
+          {extPages.map(p => {
+            const Icon = p.icon || Puzzle;
+            return (
+              <button
+                type="button"
+                key={p.id}
+                className={current === p.id ? 'nav-item active' : 'nav-item'}
+                onClick={() => onNavigate(p.id)}
+              >
+                <Icon size={17} />
+                <span>{p.label}</span>
+              </button>
+            );
+          })}
+          {showUsers && !navOverrides.hide.has('users') && (
+            <button
+              type="button"
+              className={current === 'users' ? 'nav-item active' : 'nav-item'}
+              onClick={() => onNavigate('users')}
+            >
+              <Users size={17} />
+              <span>{navOverrides.rename.users || '成员管理'}</span>
+            </button>
+          )}
+        </nav>
+
+        {sidebarWidgets.length > 0 && (
+          <div className="sidebar-widgets">
+            {sidebarWidgets.map((Widget, i) => <Widget key={i} />)}
+          </div>
+        )}
+
+        <div className="nav-label">空间</div>
+        <nav className="nav" aria-label="工作空间">
+          {spaces.map(s => {
+            const Icon = sceneIcon(s);
+            const tone = sceneHealth(s, connections);
+            return (
+              <button
+                type="button"
+                key={s.id}
+                className={current === 'scene' && sceneId === s.id ? 'nav-item active' : 'nav-item'}
+                onClick={() => onNavigate('scene/' + s.id)}
+                title={s.platform ? `${s.name} · ${PLATFORM[s.platform]}` : s.name}
+              >
+                <Icon size={17} />
+                <span className="nav-text">{s.name}</span>
+                {s.connectors.length > 0 && <i className={`health-dot ${tone}`} />}
+              </button>
+            );
+          })}
+          {hasAdminView(state) && <button type="button" className="nav-item subtle" onClick={onNewScene}>
+            <Plus size={17} />
+            <span>新建公司空间</span>
+          </button>}
+        </nav>
+      </div>
 
       <div className="sidebar-foot">
+        {footerSlots.map((Slot, i) => <Slot key={i} />)}
+        {showSettings && (
+          <button
+            type="button"
+            className={settingsActive ? 'nav-item active' : 'nav-item'}
+            onClick={() => onNavigate('settings')}
+          >
+            <Settings size={17} />
+            <span>{navOverrides.rename.settings || '设置'}</span>
+            {(state.collab?.pending || 0) > 0 && <b className="nav-count">{state.collab!.pending}</b>}
+          </button>
+        )}
         <span className={online ? 'live live-on' : 'live'}>{online ? '实时连接' : '连接中断，重连中'}</span>
         <button type="button" className="nav-item" onClick={onLogout}>
           <LogOut size={16} />

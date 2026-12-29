@@ -2,73 +2,46 @@
 // surface; anything not exported here is internal and may change without notice. `scripts/check` refuses a component
 // that reaches past it.
 //
-//   import {defineExtension, db, can, enqueue} from '../../core/sdk.ts';
+//   import {defineExtension, db, can, enqueue, parseBody, z} from '../../core/sdk.ts';
 
 // ---- definitions
-import {timingSafeEqual} from 'node:crypto';
-import type {HeraldExtension} from './extensions.ts';
-import type {Harness} from './harness.ts';
-export type {HeraldExtension, Worker, PromptTask, Setting, ExtensionTool, McpTool, BrokerContext, CliContext, OwnerAction, FriendOp, UploadTarget} from './extensions.ts';
-export type {Harness, HarnessField, Role} from './harness.ts';
-/** An extension's index.ts: `export default defineExtension({...})` (spec: docs/en/extensions.md). */
-export const defineExtension = (e: HeraldExtension) => e;
-/** A harness's harness.ts: `export default defineHarness({...})` (spec: docs/en/harnesses.md). */
-export const defineHarness = (h: Harness) => h;
+export {defineExtension} from './sdk/extension.ts';
+export {defineHarness} from './sdk/harness.ts';
+export type {HeraldExtension, Worker, PromptTask, Setting, ExtensionTool, McpTool, BrokerContext, CliContext, OwnerAction, FriendOp, UploadTarget, PluginMigration, AuthProvider, ChatCommand, CoreEvent, TaskRoleMeta, PluginSchedule,
+ AuthProviderContext, ExternalIdentity, AuthorizationResource, InboundContext, InboundResult,
+ ConnectorDef, ExtensionMcpServer, ExtensionContext, ExtensionManifest, TaskEvent, TaskStatus} from './sdk/extension.ts';
+export type {Harness, HarnessField, Role} from './sdk/harness.ts';
 
-/** Constant-time comparison of two strings or buffers (false when the lengths differ). For signatures and tokens. */
-export function safeEqual(a: string | Buffer, b: string | Buffer) {
- const x = Buffer.from(a);
- const y = Buffer.from(b);
- return x.length === y.length && timingSafeEqual(x, y);
-}
+// ---- validation
+export {z, parseBody} from './sdk/validate.ts';
 
-// ---- data: database, settings, sealed credentials, events, time
-export {db, root, seal, unseal, hash, getSetting, setSetting, credential, saveCredential, event, now, monthKey, monthStart, getSpace, listSpaces, collabSettings} from './store.ts';
-export {defineChoiceKind, type ChoiceKind, type ChoiceState} from './conversation/choices.ts';
-export {AGENT, OWNER, OWNER_FULL, TZ, TZ_LABEL, profile, profileEnv, localTime, tzOffset, formatMoney} from './profile.mjs';
+// ---- data: database, settings, sealed credentials, events, time, files
+export {safeEqual, db, root, INSTANCE_TAG, instanceShmDir, listeners, seal, unseal, hash, getSetting, setSetting, getUserMeta, setUserMeta, credential, saveCredential, event, now, monthKey, monthStart, getSpace, listSpaces, collabSettings} from './sdk/data.ts';
+export {AGENT, ORG, TAGLINE, resolvedAgentName, OWNER, OWNER_FULL, TZ, TZ_LABEL, MODE, IS_TEAM, ADMINS, HERALD_PORT, HERALD_ETC_DIR, profile, profileEnv, localTime, localIso, tzOffset, formatMoney} from './sdk/data.ts';
+export {kbWrite, workspaceOf, sessionHome, ensureDirIn, readFileIn, writeFileIn, attachmentsFor, openFileIn, taskRoots} from './sdk/data.ts';
+
+// ---- auth: actor resolution, team RBAC guards, auth providers
+export {getActor, setActor, requireRole, requireSpaceAccess, requireTaskAccess, spacesForUser, readableSpaces, writableSpaces, taskVisibility, normalizeRole, isTeamMode, personalOnboarded, isAdminId, authProviders, publicAuthProviders, pluginAuthorize} from './sdk/auth.ts';
+export type {Actor, ActorRole} from './sdk/auth.ts';
 
 // ---- permissions (core/access): who asks, where data may flow, what a task may do, single approvals
-export {can, must, authorizedWork, ownerSpoke, ownerApproved, ownerSeat, ownerPrivateSeat, ownerReleased, disclosable, taint, delegatedTask, memberConfig, memberWork, ownerOverview, taskAudience, tierOf, hookOrigin, fromHook, readableScopes, writableScopes, requireApproval, fingerprint, grantCovers, grantWrite} from './access/index.ts';
-export type {Audience, CliTier} from './access/index.ts';
+export {can, must, authorizedWork, taskAuthority, requestSource, ownerSpoke, ownerApproved, ownerSeat, ownerPrivateSeat, ownerReleased, disclosable, taint, delegatedTask, memberConfig, ownerOverview, taskAudience, tierOf, hookOrigin, fromHook, readableScopes, writableScopes, requireApproval, fingerprint, grantCovers, grantWrite, defineCapabilities, ownerAsked, ownerAlias, taskOrigin} from './sdk/access.ts';
+export type {Audience, CliTier, RequestSource, TaskAuthority, Capability} from './sdk/access.ts';
 
-// ---- tasks, messages, knowledge, files
-export {recorded} from './tasks/operations.ts';
-export {taskCreate, kick, brokerURL} from './tasks/scheduler.ts';
-export {enqueue, ownerDestination, notifyOwner, tokenStats} from './conversation/collab.ts';
-/** enqueue(…, {rich}): the same message in structured form, shown as a card where the channel can (people only). */
-export type {RichMessage} from './channel.ts';
-export {receiptReminder} from './conversation/conversation.ts';
-export {ownerInbox, changedBy} from './broker/desk.ts';
-export {secret} from './broker/secrets.ts';
-export {redact} from './broker/ops.ts';
-/** Runs a registered extension tool (with its own fences), e.g. one extension's hook calling its own tool. */
-export {runExtensionTool} from './extensions.ts';
-export {kbWrite} from './knowledge/kb.ts';
-export {workspaceOf, sessionHome, ensureDirIn, readFileIn, writeFileIn} from './container/files.ts';
+// ---- messaging: channels, outbound queue, inbound flush, choices, history
+export {enqueue, ownerDestination, notifyOwner, tokenStats, isOwnerDestination, record, registerChat, defineChannel, channelOf, channelTool, refused, receiptReminder, restartConnectors, redrawSent, flushInbound, EARLIER_MS, earlierMessages, defineChoiceKind, choiceKind, choiceState, choicesOf} from './sdk/messaging.ts';
+export type {Inbound, Channel, ChannelContext, Received, RichMessage, Choice, ChoiceKind, ChoiceState} from './sdk/messaging.ts';
+
+// ---- runtime: tasks, broker, secrets, prompts, CLI, kernel events
+export {recorded, taskCreate, kick, brokerURL, ownerInbox, changedBy, secret, redact, runExtensionTool, emitCoreEvent, runtimeFacts, extensionRouteTask, extensionSelectHarness, runPluginMigrations, registerTaskRole, taskRoleMeta, taskRoles, sceneWith, systemFor, sessionSystem, lineDiff, updateNote, cliUserOf, guestForwards, HERALD_VERSION, satisfies} from './sdk/runtime.ts';
 
 // ---- harness helpers (model relays)
-export {keyRefused, clearHarnessDown, harnessOf, mainHarness} from './harness.ts';
-export {setLimited} from './harness-state.ts';
+export {
+ keyRefused, clearHarnessDown, harnessOf, mainHarness, pickHarness, harnessModel, roleEffort, harnessOrder, isKnownRole, setLimited,
+ createModelRelay, validateUpstreamBaseUrl, resolveUpstreamUrl, detectProtocol, extractUsageFromEvent,
+ keyRing, parseKeys, isKeyExhausted,
+ type RelayProtocol, type RelayUsage, type RelayConfig, type BudgetLimit, type ModelRelayOptions,
+} from './sdk/harness.ts';
 
-// ---- prompts (for harness drivers on the host; runners in containers import /opt/worker/prompts/index.mjs)
-export {systemFor, sessionSystem, lineDiff, updateNote} from '../prompts/index.mjs';
-
-// ---- CLI friends (channels/cli): who a CLI task is for, the SSH machines a friend lent
-export {cliUserOf, guestForwards} from '../channels/cli/guest.ts';
-/** This kernel's version (package.json); a component's manifest states the range it needs in `herald`. */
-export {HERALD_VERSION, satisfies} from './version.ts';
-
-// ---- added for components (channels, harnesses and extensions import only the SDK)
-export {defineCapabilities, ownerAsked, ownerAlias, taskOrigin} from './access/index.ts';
-export {sceneWith} from './api/connections.ts';
-export {defineChannel, refused} from './channel.ts';
-export type {Channel, ChannelContext, Received} from './channel.ts';
-export type {Capability} from './access/policy.ts';
-export {attachmentsFor, openFileIn, taskRoots} from './container/files.ts';
-export {EARLIER_MS, earlierMessages} from './conversation/attachments.ts';
-export {choiceKind, choiceState, choicesOf} from './conversation/choices.ts';
-export type {Choice} from './conversation/choices.ts';
-export {isOwnerDestination, record, registerChat} from './conversation/collab.ts';
-export type {Inbound} from './conversation/collab.ts';
-export {restartConnectors, redrawSent} from './conversation/connectors.ts';
-export {localIso} from './profile.mjs';
+// ---- versioned contracts between installed extensions
+export {defineService, getService, requireService, listServices, type ExtensionService} from './sdk/services.ts';

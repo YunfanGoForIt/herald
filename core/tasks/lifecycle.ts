@@ -1,8 +1,9 @@
 // Task lifecycle around the runs: create a task (taskCreate), prepare a scene (spaceInit), stop a run (stopTask), clear
 // leftovers, and after a restart adopt live executors or requeue/block the rest (recoverTasks, adopt, adoptContainer).
 // Part of the scheduler facade (scheduler.ts).
-import {event} from '../store.ts';
-import {sessionKeyFor} from '../conversation/collab.ts';
+import {instance} from '../instance.ts';
+import {event, publishTaskState} from '../store.ts';
+import {sessionKeyFor, currentChatBranch} from '../conversation/collab.ts';
 import {EventEmitter} from 'node:events';
 import {recoveryAction} from './liveness.ts';
 import {chmodSync, chownSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync} from 'node:fs';
@@ -14,7 +15,8 @@ import {join, resolve} from 'node:path';
 import {sessionKeyOf} from '../container/files.ts';
 import {promisify} from 'node:util';
 import {randomUUID} from 'node:crypto';
-import {activeCliTier} from '../access/who.ts';
+import {activeCliTier, ownerPrivateSeat} from '../access/who.ts';
+import {answeredOrigin, effectiveTask} from '../access/authority.ts';
 import {CLI_LIMIT_MS, armCliLimit} from './container-env.ts';
 import {kick} from './dispatch.ts';
 import {driverExited, startPatrol, watchContainer} from './runs.ts';
@@ -25,7 +27,7 @@ export const running=new Map<string,any>();
 // Task status: awaiting_approval → queued (runnable now) → running → complete | blocked | paused | cancelled.
 // scheduled = asleep until next_wake (a follow-up the task booked, or a usage-limit retry).
 
-export const brokerURL=`http://${process.env.HERALD_BROKER_HOST||'172.30.77.1'}:18761`;
+export const brokerURL=instance.brokerURL;
 export let maintenance=false;
 export const hasActiveWorkers=()=>running.size>0;
 export async function quiescent<T>(fn:()=>Promise<T>):Promise<T>{
@@ -35,16 +37,62 @@ export async function quiescent<T>(fn:()=>Promise<T>):Promise<T>{
 }
 
 const SQL_INSERT_TASK='INSERT INTO tasks(id,space_id,title,prompt,status,mode,origin,created,updated,approved,session_key,executor) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)';
-export async function taskCreate(space:string,title:string,prompt:string,mode:string,origin:any,approved:boolean,sessionKey?:string|null){
+function insertTask(space:string,title:string,prompt:string,mode:string,origin:any,approved:boolean,sessionKey?:string|null,operation?:{id:string;task_id:string}){
  if(origin.cliUser&&!activeCliTier(origin.cliUser))throw Object.assign(new Error('命令行账号已停用'),{statusCode:403});
  const id=randomUUID();
+ if(operation)origin={...origin,approvedOperation:{id:operation.id,task_id:operation.task_id,continuation:id}};
  db.prepare(SQL_INSERT_TASK).run(
   id,space,title,prompt,approved?'queued':'awaiting_approval',mode,JSON.stringify(origin),
   now(),now(),approved?now():null,sessionKey||sessionKeyFor(space,origin,id),'',
  );
+ return id;
+}
+
+async function publishTask(space:string,id:string,approved:boolean){
  event('task',approved?'任务已加入队列':'新请求等待本人批准',space,id);
  if(approved)await spaceInit(space);
  return id;
+}
+export async function taskCreate(space:string,title:string,prompt:string,mode:string,origin:any,approved:boolean,sessionKey?:string|null,operation?:{id:string;task_id:string}){
+ const id=insertTask(space,title,prompt,mode,origin,approved,sessionKey,operation);
+ return publishTask(space,id,approved);
+}
+
+// An asynchronous question may be answered once, even after its requesting turn ended.
+// Only the owner-facing question record holds the answer. Its continuation gets a fresh
+// session, so a later turn in the original group cannot resume this private exchange.
+export async function createAnswerTurn(outboxId:string,answer:string){
+ if(!answer)return null;
+ const questionId='dm-'+outboxId;
+ const row:any=db.prepare(`SELECT t.*,o.body AS question FROM outbox o JOIN tasks t ON t.id=o.task_id
+  WHERE o.id=? AND o.kind='question' AND o.ref=t.id AND o.status='sent'
+  AND t.approved IS NOT NULL AND t.status IN ('running','complete','scheduled','blocked')
+  AND NOT EXISTS (SELECT 1 FROM questions WHERE id=?)`).get(outboxId,questionId);
+ if(!row)return null;
+ const parent=effectiveTask(row);
+ const prior=answeredOrigin(parent);
+ const privateChat=ownerPrivateSeat(parent)&&prior.isPrivate;
+ // The parent may itself be answering an earlier question. Its private answer binding
+ // stays with that turn, independent of which follow-up was most recently created.
+ const {ownerAnswerNext,ownerAnswerTurn,...context}=prior;
+ const origin={...context,ownerAnswerId:questionId,ownerAnswerSource:parent.id,hideFromMainChat:privateChat?prior.hideFromMainChat:true};
+ const session=privateChat&&currentChatBranch(parent)?parent.session_key:'owner-answer-'+outboxId;
+ const prompt=`本人已答复，请继续原任务「${parent.title}」。\n${parent.prompt.slice(0,4000)}`;
+ let id:string;
+ db.exec('SAVEPOINT owner_answer');
+ try{
+  db.prepare('INSERT INTO questions(id,task_id,body,answer,created) VALUES(?,?,?,?,?)')
+   .run(questionId,parent.id,parent.question,answer,now());
+  id=insertTask(parent.space_id,'本人回复：'+parent.title.slice(0,60),prompt,parent.mode,origin,true,session);
+  db.prepare("UPDATE tasks SET origin=json_set(origin,'$.ownerAnswerTurn',id) WHERE id=?").run(id);
+  db.prepare('UPDATE tasks SET origin=? WHERE id=?')
+   .run(JSON.stringify({...prior,ownerAnswerNext:id}),parent.id);
+  db.exec('RELEASE owner_answer');
+ }catch(error){
+  db.exec('ROLLBACK TO owner_answer; RELEASE owner_answer');
+  throw error;
+ }
+ return publishTask(parent.space_id,id,true);
 }
 // Scene folders (made once per process); then a scheduler pass, since whatever called this may have made work runnable.
 const initialized=new Set<string>();
@@ -117,7 +165,8 @@ export function sweepLeftovers(){
    }
   }catch{/* Folder absent. */}
  };
- sweep('/dev/shm',/^herald-(claude-run|lark|run)-/);
+ const prefix = instance.tag ? 'herald-' + instance.tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '-' : 'herald-';
+ sweep('/dev/shm',new RegExp('^' + prefix + '(claude-run|lark|run)-[A-Za-z0-9]{6}$'));
  sweep(join(root,'control','staging'),/^(cli|dl|in|input)-/);
 }
 // A host harness's driver still running (its marker in the command line; claude-driver.mjs was the old name).
@@ -180,6 +229,12 @@ export async function recoverTasks(){
  void ensureChamber()
   .then(ok=>{if(!ok)event('error','Cryochamber 长期唤醒舱没有启动，长期任务暂由内置调度器负责');})
   .catch(e=>event('error','Cryochamber 长期唤醒舱启动失败：'+String(e?.message||e).slice(0,200)+'；长期任务暂由内置调度器负责'));
+ await recoverRunningTasks();
+ startPatrol();
+ for(const s of db.prepare("SELECT id FROM spaces WHERE kind!='shared'").all() as any[])await spaceInit(s.id);
+}
+/** Settle interrupted runs before the scheduler accepts work. */
+export async function recoverRunningTasks(){
  for(const t of db.prepare("SELECT * FROM tasks WHERE status='running'").all() as any[]){
   const where=harnessOf(t.executor)?.launch.where||null;
   let containerRunning=false;
@@ -198,10 +253,10 @@ export async function recoverTasks(){
    continue;
   }
   await stopTask(t.id);
-  db.prepare("UPDATE tasks SET status=?,error=?,updated=? WHERE id=? AND status='running'")
+  const moved=db.prepare("UPDATE tasks SET status=?,error=?,updated=? WHERE id=? AND status='running'")
    .run(uncertain?'blocked':'queued',uncertain?'外部操作结果未确认，请核对后继续。':'',now(),t.id);
+  if(!moved.changes)continue;
+  publishTaskState(t.id);
   event('recovery',uncertain?'外部操作待核对，已阻止重复执行':'已恢复原会话任务，继续前会检查已有产物',t.space_id,t.id);
  }
- startPatrol();
- for(const s of db.prepare("SELECT id FROM spaces WHERE kind!='shared'").all() as any[])await spaceInit(s.id);
 }

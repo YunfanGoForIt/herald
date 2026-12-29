@@ -47,6 +47,7 @@ export interface Task {
   updated: string;
   next_wake?: string | null;
   attempts?: number;
+  approved?: string | null;
   origin?: string;
   taint?: string;
   session_key?: string;
@@ -171,6 +172,7 @@ export interface Supervisor {
 }
 
 export interface AppState {
+  actor?: { userId: string; role: 'owner' | 'admin' | 'member' | 'guest'; adminView?: boolean; writableSpaces: string[] };
   /** Chat platforms a company scene can be built on (loaded channels with scenes.primary). */
   platforms?: { id: string; label: string; description?: string }[];
   spaces: Space[];
@@ -182,8 +184,10 @@ export interface AppState {
   documents?: DocumentRow[];
   usage?: UsageRow[];
   claudeTokens?: { day?: TokenStats; month?: TokenStats };
+  usageSummary?: { day?: TokenStats; month?: TokenStats };
   collab?: { settings?: CollabSettings; pending?: number; chats?: number };
   skills?: Skill[];
+  mcpCount?: number;
   execution?: Execution;
   /** Harnesses (server core/harness.ts harnessView): order, readiness, models and each one's own status. */
   harnesses?: { id: string; label: string; main: boolean; ready: boolean; reason: string | null; version?: string | null; status: Record<string, any> }[];

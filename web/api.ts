@@ -36,8 +36,19 @@ const enc = encodeURIComponent;
 export const api = {
   // Session
   authStatus: () => request<{
-    initialized: boolean; authenticated: boolean; feishu?: boolean; agent?: string; owner?: string; timeZone?: string;
+    initialized: boolean;
+    authenticated: boolean;
+    feishu?: boolean;
+    mode?: 'personal' | 'team';
+    loginExtensions?: string[];
+    providers?: { id: string; label: string; startUrl: string }[];
+    agent?: string;
+    orgName?: string;
+    tagline?: string;
+    owner?: string;
+    timeZone?: string;
     /** Only for a signed-in session. */
+    actor?: { userId: string; displayName?: string; role?: string; isOwner?: boolean; spaces?: string[] } | null;
     feishuLogin?: { configured: boolean; owner: string | null };
   }>('/auth/status'),
   feishuUnbind: () => request('/auth/feishu/unbind', 'POST', {}),

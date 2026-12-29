@@ -133,13 +133,20 @@ ssh -N -L 127.0.0.1:18760:127.0.0.1:18760 <用户>@<服务器>
 
 Caddyfile 还会写 JSON 请求日志并传递请求编号；放在 CDN 后面时要告诉 Caddy CDN 的地址段。这两件事见 [operations.md](operations.md)。
 
+### 同机运行多个实例
+
+为每个实例分配不同的 `HERALD_INSTANCE`、`HERALD_PORT` 和两个互不重叠的 /24 子网（`HERALD_SUBNET_INTERNAL`、`HERALD_SUBNET_GUEST`）。命名实例默认使用 `/opt/<实例名>/app`、`/srv/<实例名>`、`/etc/<实例名>`。安装程序将实例参数写入配置目录里的 `instance.env`。后续运行出口和重启脚本时传入同一实例名和自定义配置目录，反向代理指向对应端口。
+
+### 更新执行器镜像
+
+从旧版升级时，用本版 Dockerfile 重建或用 `image/Dockerfile.update` 更新 worker 镜像。OpenCode 和 Pi 在容器中运行，需要模型名、接口地址和密钥。OpenCode 使用 OpenAI 兼容接口，Pi 支持 OpenAI 与 Anthropic。通用 ACP 命令需要额外安装到容器中。
+
 ## 7. 首次运行：管理员账号
 
-不能让第一个打开页面的人成为管理员。所以在管理员建好之前，服务会生成一次性的**初始化令牌**，写进 `/srv/herald/control/setup-token`（权限 600），同时打印到日志：
+不能让第一个打开页面的人成为管理员。所以在管理员建好之前，服务会生成一次性的**初始化令牌**，写进 `/srv/herald/control/setup-token`（权限 600）：
 
 ```sh
 cat /srv/herald/control/setup-token
-journalctl -u herald | grep setup
 ```
 
 打开看板：
@@ -186,7 +193,7 @@ head -c 32 /dev/urandom > /tmp/herald-dev.key
 HERALD_DATA=/tmp/herald-dev HERALD_KEY=/tmp/herald-dev.key HERALD_BROKER_HOST=127.0.0.1 node core/main.ts
 ```
 
-`HERALD_BROKER_HOST=127.0.0.1` 让 broker 监听本机回环地址，而不是任务网络网关。初始化令牌会打印在终端里。打开 `http://127.0.0.1:18760`。
+`HERALD_BROKER_HOST=127.0.0.1` 让 broker 监听本机回环地址，而不是任务网络网关。从 `/tmp/herald-dev/control/setup-token` 读取初始化令牌。打开 `http://127.0.0.1:18760`。
 
 只改看板时，用假数据跑 Vite：
 

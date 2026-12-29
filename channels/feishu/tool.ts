@@ -10,6 +10,8 @@ import {larkDownload} from './lark.ts';
 import {runLark} from './lark.ts';
 import './capabilities.ts';
 const failWith = (message: string, statusCode: number) => Object.assign(new Error(message), {statusCode});
+// Matches core/access/who.ts isDashboardOwner (kept local to respect SDK-only imports).
+const isDashboardOwner = (o: any): boolean => o?.platform === 'dashboard' && o.isOwner !== false && (!o.userId || o.userId === 'owner');
 
 // ---------- the lark tool ----------
 
@@ -175,7 +177,7 @@ export async function larkTool(w: any, body: any) {
  // tools are shared: the knowledge library and session memory stay in the task's own space.
  const lspace = larkSpaceOf(space);
  if (origin.test) await checkTestDelivery(lspace, args);
- const owner = origin.isOwner || origin.platform === 'dashboard', authorized = w.task.mode === 'work' && !!w.task.approved;
+ const owner = origin.isOwner || isDashboardOwner(origin), authorized = w.task.mode === 'work' && !!w.task.approved;
  if (['auth', 'config', 'event', 'profile', 'update', 'completion', 'doctor'].includes(args[0])) throw failWith('该域仅供控制服务管理', 403);
  // Borrowed Feishu runs as the owner over another company's data, and QQ is open to anyone (private chats skip the
  // audience check): only the owner's own requests and work he approved may use it.
@@ -211,7 +213,7 @@ export async function larkTool(w: any, body: any) {
  let final = [...dlArgs];
  if (['minutes', 'vc', 'calendar'].includes(args[0]) && !help) must(w.task, 'lark.personalMeetings');
  // The user token is the owner's: requests from other people may read group conversations, never the owner's private chats.
- if (args[0] === 'im' && !help && !schema && !origin.isPrivate && origin.platform !== 'dashboard') {
+ if (args[0] === 'im' && !help && !schema && !origin.isPrivate && !isDashboardOwner(origin)) {
   const flag = (name: string) => { const i = final.indexOf(name); return i >= 0 ? final[i + 1] : undefined; };
   const appId = credential(lspace, 'feishu')?.appId || '';
   if (!(origin.isOwner || ownerAlias(origin))) {

@@ -134,29 +134,48 @@ async function sendCard(c: any, o: any, origin: any, files: any[], send: (payloa
 async function sendFeishu(c: any, origin: any, o: any, files: {path: string, name: string}[], roots: string[]) {
  const client = larkClient(c);
  let platformId: string | null = null;
+ let replyMessageId = origin.messageId ? String(origin.messageId) : null;
+ // Defense-in-depth: if an omt_… thread_id ever reaches sendFeishu, resolve it to the topic's earliest om_… message.
+ if (replyMessageId && replyMessageId.startsWith('omt_') && origin.chatId) {
+  const row: any = db.prepare(
+   "SELECT message_id FROM chat_messages WHERE chat_id=? AND thread_id=? AND message_id LIKE 'om_%' ORDER BY created ASC LIMIT 1"
+  ).get(origin.chatId, replyMessageId);
+  replyMessageId = row?.message_id ? String(row.message_id) : null;
+ }
  const inThread = !!origin.threadId || !!origin.inThread;
  // A reply to a message that already has a topic lands in that topic whatever reply_in_thread says, so a reply meant
  // for the group goes out as a fresh message instead.
  const hasTopic = async () => {
   const sentInTopic = db.prepare("SELECT 1 FROM outbox WHERE id!=? AND status='sent' AND json_extract(origin,'$.messageId')=? AND json_extract(origin,'$.inThread')=1 LIMIT 1")
-   .get(o.id, origin.messageId);
+   .get(o.id, replyMessageId);
   if (sentInTopic) return true;
   try {
-   const r: any = await client.im.message.get({path: {message_id: origin.messageId}});
+   const r: any = await client.im.message.get({path: {message_id: replyMessageId}});
    return !!(r?.data?.items?.[0]?.thread_id);
   } catch { return false; }
  };
  // Only om_… message IDs can be replied to; omt_… is a thread_id and Feishu rejects it with 400 99992354.
- const replyable = !!origin.messageId && !String(origin.messageId).startsWith('omt_');
+ const replyable = !!replyMessageId && !replyMessageId.startsWith('omt_');
  const reply = replyable && (inThread || !origin.chatId || !(await hasTopic()));
  const createDirect = (payload: any) => client.im.message.create({
   params: {receive_id_type: origin.chatId ? 'chat_id' : 'open_id'},
   data: {...payload, receive_id: origin.chatId || origin.openId},
  });
- const post = (payload: any): Promise<any> => reply
-   ? client.im.message.reply({path: {message_id: origin.messageId}, data: {...payload, reply_in_thread: inThread}})
-   : createDirect(payload);
- const canFallback = (d: any) => reply && !!(origin.chatId || origin.openId)
+ // For a fresh group post, anchor follow-up chunks and attachments under the first sent message's thread
+ // so one reply never splits into separate topics.
+ const shouldAnchorGroup = !reply && !origin.isPrivate && !!origin.chatId;
+ let anchorMessageId: string | null = null;
+ let anchorThreadId: string | null = null;
+ const post = (payload: any): Promise<any> => {
+  if (reply && replyMessageId) {
+   return client.im.message.reply({path: {message_id: replyMessageId}, data: {...payload, reply_in_thread: inThread}});
+  }
+  if (anchorMessageId) {
+   return client.im.message.reply({path: {message_id: anchorMessageId}, data: {...payload, reply_in_thread: true}});
+  }
+  return createDirect(payload);
+ };
+ const canFallback = (d: any) => (reply || !!anchorMessageId) && !!(origin.chatId || origin.openId)
   && (d?.code === 99992354 || d?.code === 230011 || d?.code === 230006 || /not exists|not a valid|withdrawn/i.test(String(d?.msg || '')));
  const send = async (payload: any) => {
   const unwrap = (r: any) => {
@@ -199,20 +218,32 @@ async function sendFeishu(c: any, origin: any, o: any, files: {path: string, nam
   catch (e: any) { failed.push(`${f.name}（${String(e?.response?.data?.msg || e?.message || e).slice(0, 120)}）`); }
  }
  if (failed.length) chunks.push(`附件未能上传：${failed.join('、')}`);
- for (let u = 0; u < uploads.length; u++) {
-  const sent = await send({...uploads[u], uuid: `${o.id}-f${u}`});
-  platformId = platformId || sent.message_id || null;
- }
-const fillEmptyMentions = (appId: string, text: string) => text.replace(/<at\s+user_id="([^"]+)"\s*>\s*<\/at>/g, (m, uid) => {
- const row: any = db.prepare('SELECT name FROM agents WHERE app_id=? AND open_id=?').get(appId, uid);
- return row?.name ? `<at user_id="${uid}">${row.name}</at>` : m;
-});
+ const fillEmptyMentions = (appId: string, text: string) => text.replace(/<at\s+user_id="([^"]+)"\s*>\s*<\/at>/g, (m, uid) => {
+  const row: any = db.prepare('SELECT name FROM agents WHERE app_id=? AND open_id=?').get(appId, uid);
+  return row?.name ? `<at user_id="${uid}">${row.name}</at>` : m;
+ });
+ // Send text chunks FIRST so the main text anchors a new topic and every follow-up chunk / attachment lands in that same thread.
  for (let i = 0; i < chunks.length; i++) {
   const filled = fillEmptyMentions(c.appId, chunks[i]);
   const payload = {content: JSON.stringify({zh_cn: {content: [[{tag: 'md', text: filled}]]}}), msg_type: 'post', uuid: i ? `${o.id}-${i}` : o.id};
   const sent = await send(payload);
   platformId = platformId || sent.message_id || null;
-  recordSent(c, origin, sent, filled);
+  const recordedOrigin = anchorMessageId
+   ? {...origin, messageId: anchorMessageId, threadId: origin.threadId || anchorThreadId || sent.thread_id || null}
+   : origin;
+  recordSent(c, recordedOrigin, sent, filled);
+  if (shouldAnchorGroup && !anchorMessageId && sent.message_id) {
+   anchorMessageId = String(sent.message_id);
+   anchorThreadId = sent.thread_id ? String(sent.thread_id) : null;
+  }
+ }
+ for (let u = 0; u < uploads.length; u++) {
+  const sent = await send({...uploads[u], uuid: `${o.id}-f${u}`});
+  platformId = platformId || sent.message_id || null;
+  if (shouldAnchorGroup && !anchorMessageId && sent.message_id) {
+   anchorMessageId = String(sent.message_id);
+   anchorThreadId = sent.thread_id ? String(sent.thread_id) : null;
+  }
  }
  return platformId;
 }

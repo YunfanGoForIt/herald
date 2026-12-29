@@ -3,7 +3,7 @@
 //
 // Entry points: contentText (message content → text), pollChats (the catch-up / fallback poll, run on a timer by
 // channel.ts), appScopes / feishuReceive (scope check and the config view's receive panel), isP2P, botMeta.
-import {db, credential, event, getSetting, now, AGENT, localIso, tzOffset, registerChat, type Inbound} from '../../core/sdk.ts';
+import {db, credential, event, getSetting, now, AGENT, localIso, tzOffset, registerChat, profile, type Inbound} from '../../core/sdk.ts';
 import {runLark} from './lark.ts';
 const H = 36e5, M = 60e3, DAY = 864e5;
 
@@ -167,7 +167,25 @@ const ownBotId = (space: string) => String((getSetting('botIdentity', {}) as any
 // ---------- polling ----------
 
 let polling = false;
-const THREAD_DAYS = 3, THREADS_PER_PASS = 12, threadRead = new Map<string, number>(), caughtUp = new Set<string>();
+const THREAD_DAYS = 3, THREADS_PER_PASS = 12, THREAD_READ_MAX = 5000, threadRead = new Map<string, number>(), caughtUp = new Set<string>();
+function markThreadRead(threadId: string, at: number) {
+ if (threadRead.has(threadId)) threadRead.delete(threadId);
+ threadRead.set(threadId, at);
+ while (threadRead.size > THREAD_READ_MAX) {
+  const oldest = threadRead.keys().next().value;
+  if (oldest === undefined) break;
+  threadRead.delete(oldest);
+ }
+}
+function pollEnabled(): boolean {
+ const env = process.env.HERALD_FEISHU_POLL;
+ if (env === '0') return false;
+ if (env === '1') return true;
+ const p = profile as any;
+ if (p?.feishu?.poll === false) return false;
+ if (p?.mode === 'team' || p?.IS_TEAM === true || process.env.HERALD_MODE === 'team') return false;
+ return true;
+}
 const POLL_BUDGET = 600, pollCalls = new Map<string, number[]>();
 /** Counts one read against the space's hourly budget; returns the reads in the last hour. */
 const pollSpend = (space: string) => {
@@ -198,10 +216,14 @@ function polledMessage(x: any, chatId: string, created: string, threadId: string
   created, isPrivate: false, source: 'poll', system: x.msg_type === 'system', backfill,
  } as Inbound;
 }
-/** Without pushed events, a chat quiet for an hour is read every 3 minutes, quiet for 6 hours every 5, instead of every pass. */
+/** Without pushed events, a chat quiet for an hour is read every 3 minutes, quiet for 6 hours every 5, instead of every pass.
+ *  A chat whose last poll failed with an authorization / missing_scope error backs off for 6 hours instead of burning quota. */
 function chatResting(ch: any) {
- const quietFor = ch.last_message ? Date.now() - Date.parse(ch.last_message) : 0;
  const since = ch.polled ? Date.now() - Date.parse(ch.polled) : Infinity;
+ if (ch.poll_error && /missing_scope|authorization|app_scope_not_applied|99991672/i.test(String(ch.poll_error)) && since < 6 * H) {
+  return true;
+ }
+ const quietFor = ch.last_message ? Date.now() - Date.parse(ch.last_message) : 0;
  return quietFor > 6 * H && since < 5 * M || quietFor > H && since < 3 * M;
 }
 // How often by the topic's last message: Herald's own topics every pass for the first hour, then 10 min, then hourly;
@@ -214,6 +236,7 @@ function threadInterval(th: any, age: number, tight: boolean) {
 }
 
 export async function pollChats(onMessage: OnPolled) {
+ if (!pollEnabled()) return;
  if (polling) return;
  polling = true;
  try {
@@ -301,7 +324,7 @@ async function readThreads(space: string, c: any, meta: any, ch: any, onMessage:
   .sort((a, b) => b.ours - a.ours || b.overdue - a.overdue)
   .slice(0, THREADS_PER_PASS);
  for (const th of threads) {
-  threadRead.set(th.thread_id, t0);
+  markThreadRead(th.thread_id, t0);
   pollSpend(space);
   const args = ['im', '+threads-messages-list', '--thread', th.thread_id, '--order', 'desc', '--page-size', '50', '--no-reactions', '--as', 'user'];
   const t = await runLark(space, args).catch((e: any) => ({ok: false, diagnostic: e.message}));

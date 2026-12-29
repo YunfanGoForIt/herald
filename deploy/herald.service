@@ -17,6 +17,7 @@ Environment=HERALD_KEY=/etc/herald/master.key
 Environment=TZ=UTC
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
 # Optional overrides (e.g. TZ=Europe/Berlin, HERALD_CONFIG=/etc/herald/profile.json); the agent's time zone itself comes from config/profile.json.
+EnvironmentFile=-/etc/herald/instance.env
 EnvironmentFile=-/etc/herald/env
 Restart=on-failure
 RestartSec=5

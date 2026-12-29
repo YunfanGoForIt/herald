@@ -1,7 +1,8 @@
 // Runs in flight and how they end: detached task containers watched to exit (watchContainer), the liveness patrol
 // (stuck or overtime runs are requeued), retries of recurring jobs and an executor's exit (driverExited).
 // Part of the scheduler facade (scheduler.ts).
-import {event} from '../store.ts';
+import {instance} from '../instance.ts';
+import {event, publishTaskState} from '../store.ts';
 import {EventEmitter} from 'node:events';
 import {inflight, patrolDecision} from './liveness.ts';
 import {rmSync} from 'node:fs';
@@ -62,7 +63,7 @@ export function startPatrol(){
 // Exited task containers nobody watches (a run that idled out after the service restarted): removed every ten minutes.
 const SWEEP_EVERY=10;
 // Marks task containers (and only them: the VPN or git helper containers must never be swept).
-export const TASK_LABEL='herald.task';
+export const TASK_LABEL=instance.prefix+'.task';
 let patrols=0;
 async function sweepExitedContainers(){
  const watched=new Set([...running.values()].map((p:any)=>p?.container).filter(Boolean));
@@ -92,6 +93,7 @@ async function requeueRun(t:any,verdict:'stalled'|'overtime'){
  if(!moved.changes)return;
  saveCheckpoint(t.id,t.executor,'note',`巡检：${why}，已停止本轮${block?'':'并重新排队，下一轮在原会话接着做（先检查已有产物，不重复已完成的操作）'}`);
  event('recovery',`巡检：${why}，${block?'已阻止并保留记录':'已停止本轮并重新排队续跑'}`,t.space_id,t.id);
+ publishTaskState(t.id);
  if(verdict==='overtime')cooldown.set(t.id,Date.now()+OVERTIME_COOLDOWN_MS);
  // Its token goes first: a /failure or /result the stopped executor still sends must not overwrite the status set here.
  db.prepare('DELETE FROM worker_tokens WHERE task_id=?').run(t.id);
@@ -109,6 +111,7 @@ export function retryRecurring(t:any,err:string){
  const at=new Date(Date.now()+WAKE_RETRY_MS).toISOString();
  db.prepare("UPDATE tasks SET status='scheduled',next_wake=?,error=?,updated=? WHERE id=?").run(at,`上一轮失败，1 小时后重试：${err.slice(0,600)}`,now(),t.id);
  event('progress',`${WAKE_RETRY_NOTE}（第 ${tries.n+1} 次）：${err.slice(0,200)}`,t.space_id,t.id);
+ publishTaskState(t.id);
  return true;
 }
 // The executor of a task ended (its own process, or an adopted driver after a restart). A task still marked running

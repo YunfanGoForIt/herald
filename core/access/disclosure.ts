@@ -1,9 +1,11 @@
+import {ownerReleased} from './authority.ts';
+export {ownerReleased} from './authority.ts';
 // Where data may flow. A task is tainted with the scopes it read (taint); a reply or message may go to a chat only when
 // that chat's audience may see all of them (disclosable), unless the owner released his own work. The knowledge
 // library follows the same rule: what a task may read and write.
 import {db} from '../store.ts';
 import {profile} from '../profile.mjs';
-import {fromHook, ownerApproved, ownerSeat} from './who.ts';
+import {fromHook, ownerSeat} from './who.ts';
 
 /** Spaces configured to share read-only context with `space` (profile.sharedContext: groups of space ids). */
 export function peerSpaces(space: string): string[] {
@@ -28,12 +30,6 @@ export function audience(origin: any) {
  return ownerSeat(origin) ? null : new Set([...(origin?.configSpace ? peerSpaces(origin.configSpace) : [origin?.configSpace]), 'shared']);
 }
 
-/** Work the owner started and approved is his to publish: he decides where his own material goes. */
-export function ownerReleased(task: any) {
- const o = JSON.parse(task.origin || '{}');
- return (task.mode === 'work' && !!task.approved && (o.isOwner === true || o.platform === 'dashboard')) || ownerApproved(task);
-}
-
 /** The owner's global-entry groups may see every company, but never private or owner-IM material. */
 export function disclosable(task: any, origin = JSON.parse(task.origin || '{}')) {
  const allowed = audience(origin);
@@ -47,8 +43,11 @@ export function disclosable(task: any, origin = JSON.parse(task.origin || '{}'))
 // ---- knowledge library scopes
 /** Every scope of the library: private, shared and one per scene. */
 export const libraryScopes = () => ['private', 'shared', ...(db.prepare("SELECT id FROM spaces WHERE id!='private'").all() as any[]).map(r => r.id)].filter((v, i, a) => a.indexOf(v) === i);
-/** Friends' guest scene reads nothing but its own (empty) scope — not even the shared pages. */
-export function readableScopes(space: string) {
+/** A Web membership grants one exact library. Even an assignment to 'private'
+ * does not give a member the owner's cross-company dashboard context. */
+export type LibraryReader = string | {scope: string};
+export function readableScopes(space: LibraryReader) {
+ if (typeof space !== 'string') return [space.scope];
  if (space === 'private') return libraryScopes();
  if (space === GLOBAL_GROUP_READER) return libraryScopes().filter(s => s !== 'private');
  if (space === 'guest') return ['guest'];
@@ -58,14 +57,16 @@ export function readableScopes(space: string) {
 
 export const GLOBAL_GROUP_READER = 'global-group';
 /** The space whose library a task reads as: a webhook's task (fromHook) only the shared scope, whatever its own space. */
-export function readSpace(t: any) {
+export function readSpace(t: any): LibraryReader {
  let origin: any = {};
  try { origin = JSON.parse(t?.origin || '{}'); } catch {}
  if (fromHook(origin)) return 'shared';
+ if (origin.platform === 'web') return {scope: t.space_id};
  return origin.globalGroup && !origin.isPrivate ? GLOBAL_GROUP_READER : t.space_id;
 }
 /** Where a task may write, given what it read: company material stays in that company; the owner's own work may go anywhere. */
 export function writableScopes(t: any) {
+ if (JSON.parse(t.origin || '{}').platform === 'web') return [t.space_id];
  if (ownerReleased(t)) return libraryScopes();
  const labels: string[] = JSON.parse(t.taint || '[]'); const within = (set: string[]) => labels.every(l => set.includes(l));
  if (t.space_id !== 'private') return [t.space_id, ...(within(['shared']) ? ['shared'] : [])];

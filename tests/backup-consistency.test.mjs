@@ -21,9 +21,13 @@ test('backup APIs discard an archive overlapping a knowledge edit, including an 
  const {kbSync, kbRead} = await import('../core/knowledge/kb.ts');
  const {backupRoutes} = await import('../core/api/backup.ts');
  const {documentsRoutes} = await import('../core/api/documents.ts');
+ const {setActor} = await import('../core/auth/guard.ts');
  t.after(() => db.close());
  kbSync();
  const app = fastify();
+ app.addHook('onRequest', async (req) => {
+  setActor(req, {userId: 'owner', displayName: 'owner', role: 'owner', spaces: [], isOwner: true});
+ });
  t.after(() => app.close());
  backupRoutes(app);
  documentsRoutes(app);

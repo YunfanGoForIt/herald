@@ -8,6 +8,40 @@
 
 ## [未发布]
 
+## [0.2.0] - 2026-12-30
+
+### 新增
+
+- **独立扩展开发**。运行 `node scripts/sdk.mjs init ../team-portal` 生成带本地类型包的服务端和看板示例。通过 `@herald/sdk` 和 `@herald/sdk/web` 使用宿主能力，支持版本化服务、任务事件、身份绑定和卸载清理。
+- **MCP 管理**。所有者可以导入、停用和测试服务，查看执行器支持的协议。导入时默认跳过重名配置，停用托管项会同时屏蔽同名的低优先级定义。
+- **任务与对话**。支持按用户权限分页查询历史，按编号或标题查找任务，保留分会话草稿和附件，并在对话中回答待办问题。
+- **模块化微内核与领域 SDK（`core/sdk/`、`#herald/sdk`、`@herald/web-sdk`）**：将超大模块按职责拆分为 `core/db/`、`core/api/chat/`、`core/knowledge/kb/`、`core/knowledge/memory/`、`core/broker/self-code/`、`core/conversation/inbound/`、`core/tasks/retention.ts`；新增基于 `zod` 的 `parseBody()`、事务化 `plugin_migrations`、`users.meta`、可插拔 `AuthProvider`、`inbound` 钩子与指令、`outboundChecks`、`routeTask`/`selectHarness`、`schedules`、`runtimeFacts`、`onEvent`/`emitCoreEvent`，以及前端页面/导航/设置标签/侧栏组件/引导步骤/认证/主题/插槽与 `HERALD_EXTENSIONS` 外部插件加载。
+- **通用模型中转引擎与新一代执行器（`core/protocols/`、`harnesses/{opencode,pi,acp}/`）**：统一覆盖 OpenAI `/v1/responses`、`/v1/chat/completions`、Anthropic `/v1/messages` 与 Gemini 流式协议，内置多 Key 冷却轮换、并发信号量、429 退避与快速切换、原子预算预留及 SSRF 校验；新增原生 OpenCode（`run` JSON 与 `acp`）、Pi（`rpc` 严格 LF JSONL 与 `json`）以及通用 ACP stdio 执行器。
+- **团队模式 RBAC、Web Chat 与多实例隔离**：新增 `mode: 'personal' | 'team'`、`users`/`user_identities`/`space_members`/`web_threads`（幂等迁移旧 `admin` 表）、核心 API 角色与空间鉴权、带在线感知与三层连发合并的 Web Chat、并行会话分叉（`~p<hex>`），以及 `INSTANCE_TAG` / `instanceShmDir()` 多实例部署隔离。
+- **暖纸 6 主题前端设计系统**：拆分模块化 `web/styles/`，内置 6 套配色主题（暖纸、森林鼠尾草、板岩靛蓝、杏色黄昏、极简墨灰、炭黑深色），新增零依赖 `<Markdown>` 渲染器、CJK 输入法防误触、可搜索 `SettingsShell`，全面升级 `Sidebar`、`Chat`、`Login`、`Models`、`Overview`、`Usage` 与 `Users` 页面。
+- **前后端严格类型检查与完整 CI**：根目录 `tsconfig.json` 与 `tsconfig.web.json` 全面启用 `strict: true`，新增 `core/profile.d.mts`，修复 `scripts/check` 中 `grep` 吞掉非零退出码的问题，新增 `deploy/egress/test_policy.py` 与依赖漏洞审计任务。
+- **团队门户示例扩展**：新增 `extensions/example-team-portal/`，演示零修改内核完成团队门户定制。
+
+### 变更
+
+- **性能与可靠性**：调优 SQLite WAL PRAGMA 并补齐高频表索引；上线夜间留存清理（`checkpoints`、`events`、`outbox`、`archive/*.jsonl`、备份与依赖缓存）；异步化 `kbSyncAsync`、`scrypt` 与维护扫描；`operations.ts` 改用 `AsyncLocalStorage`；限制内存 `Map` 规模，清理重复索引与遗留文件，完善 `SIGTERM`/`SIGINT` 优雅停机。
+- **渠道与提示词缓存**：新增 `resolveReplyTarget()` 反解已知 `omt_` 话题 ID，飞书多附件回复先文后图锚定同一话题，补充 `missing_scope` 6 小时退避与 `HERALD_FEISHU_POLL` 开关；固定 Claude Code `--tools` 集合并减少热续接轮次重复上下文。
+- **CLI 性能、体验与全英文提示**：小文件（≤8 MB）上传跳过预检并单遍流式计算 SHA-256，支持多文件并发上传（`put -j/--jobs`、`ask -f`），`follow()` 改为自适应退避轮询，增加请求超时与 `429`/`504` 重试，并行加载扩展与 `whoami` 项，为 `status` 与 `files` 增加 `--json`，服务端增加单块内存 SHA-256 与目录配额短缓存，补齐登录轮询 `pollSecret`，并将 CLI 帮助与说明全部统一为英文。
+- **防循环、降错与降噪**：在 `mcp/server.mjs` 内置全执行器通用防循环与重复报错熔断器（`createToolGuard`）；附件校验统一附带 `400`/`403`/`404` 状态码避免误报 500；Antigravity 遇到失效模型名自动降级至默认模型并过滤空参数内部 checkpoint 噪音；`ownerApproved` 工作任务不再注入误导静默的 `siblings`/`warm` 提示；增强 DeepSeek 400 `thinking` 块自动清理重试。
+
+### 安全
+
+- 临时下载链接改为拷贝已校验普通文件至 root 所有的 `control/downloads/` 并以 `O_NOFOLLOW` FD 流式输出，消除符号链接 TOCTOU。
+- CLI 上传/下载增加逐级 `lstatSync` 防符号链接逃逸、`O_NOFOLLOW` 以及按文件异步互斥锁。
+- `self_code` 与 `secret op=remove` 收紧为仅本人发起任务可改（本人批准的任务可执行 `secret` 的 `define`/`list`/`save`，覆盖已有非空字段仍需本人直接批准），补全敏感路径清单，禁止 `op=check` 在宿主机直接运行暂存测试文件，watchdog 回滚改为 JSON 计划消除 shell 拼接；加固 GitLab 归档解压与 GitHub/GitLab 编码路径穿越校验。
+- 修复出口代理 DNS rebinding TOCTOU（`server_connect`）与 DNS 异常 Fail-Open，收紧 `/git-upload-pack` 校验；加固 Antigravity `/gemini/*` 中继与 `/dev/shm` 令牌锁；微信/QQ 附件下载增加逐跳重定向 SSRF 校验；飞书 OAuth 补充 `oauth_state` Cookie 防 CSRF；`ops` SQL 强制 `LIMIT` 并屏蔽 `temp_downloads`。
+
+### 升级提示
+
+- 升级前备份数据库和资料目录。新增表和索引会在启动时自动迁移。使用 OpenCode 或 Pi 前重建或更新 worker 镜像。
+- 内置执行角色调整为 `work`、`listen`、`light`、`cli`。人类成员直接发起的日常工作默认委托执行，旧的 `memberWork` 开关已移除。旁听转交保留只读权限，回答问题与审批独立处理。
+- 使用扩展白名单并需要内网监控的部署，请将 `intranet` 加入清单。团队用户登录需要显式绑定本地账号。
+
 ## [0.1.8] - 2026-12-29
 
 ### 新增
@@ -169,7 +203,8 @@
 
 - 看板和服务端消息目前是中文，界面文字还没有抽出来做翻译。
 
-[未发布]: https://github.com/jgwy/herald/compare/v0.1.8...HEAD
+[未发布]: https://github.com/jgwy/herald/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/jgwy/herald/compare/v0.1.8...v0.2.0
 [0.1.8]: https://github.com/jgwy/herald/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/jgwy/herald/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/jgwy/herald/compare/v0.1.5...v0.1.6

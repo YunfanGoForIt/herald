@@ -50,7 +50,7 @@ It runs:
 - `node --check` of `core/*.mjs`, `core/*/*.mjs`, `channels/*/*.mjs`, `mcp/*.mjs`, `prompts/*.mjs`, `image/*.mjs`, `extensions/*/cli.mjs`, `extensions/*/cli.owner.mjs`, `harnesses/*/*.mjs`;
 - the import rules: under `extensions/`, `harnesses/` and `channels/*` (except `channels/cli`), any `.ts` or `.mjs` importing `core/`, `channels/`, `harnesses/`, `extensions/`, `prompts/` or `mcp/` other than `core/sdk.ts` / `core/sdk-base.ts` is reported (`SDK only: …`); server code importing `web/` is reported; web parts importing anything but `web/sdk` are reported.
 
-It needs `node_modules` (`pnpm install`). It checks only what is inside the repository: an extension loaded through `HERALD_EXTENSIONS` needs its own `tsc` run ([extensions.md](extensions.md#24-writing-the-extension-outside-the-kernel-tree)).
+It needs `node_modules` (`pnpm install`). It checks only what is inside the repository: an extension loaded through `HERALD_EXTENSIONS` can be checked with `node scripts/sdk.mjs check <directory>` ([extensions.md](extensions.md#24-writing-the-extension-outside-the-kernel-tree)).
 
 ## Running the service locally
 

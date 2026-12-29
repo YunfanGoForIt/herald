@@ -91,14 +91,39 @@ The broker stores only the SHA-256 of a token (`worker_tokens`), finds the task,
 
 ### 2.4 Writing the extension outside the kernel tree
 
-`index.ts` imports the SDK by the relative path `../../core/sdk.ts`. To develop in your own repository, keep the extension at `<repo>/extensions/<name>/` and put a symlink `<repo>/core -> <kernel>/core`. Node resolves modules by real path, so the extension and the service share the same `core/sdk.ts` (same database handle, same registries). For type checking, also link `channels`, `prompts` and `node_modules` from the kernel, then run the same `tsc` command `scripts/check` uses:
+Build a full-stack extension outside the kernel checkout. Run these commands from the installed Herald checkout with Node 26.
 
 ```sh
-node_modules/.bin/tsc --noEmit --allowImportingTsExtensions --module nodenext --moduleResolution nodenext \
-  --target es2022 --lib es2023 --skipLibCheck --types node extensions/<name>/*.ts 2>&1 | grep 'error TS' | grep -v TS7016
+node scripts/sdk.mjs init ../team-portal
+node scripts/sdk.mjs check ../team-portal
+export HERALD_EXTENSIONS="$(cd ../team-portal && pwd)"
+pnpm exec vite build
+pnpm start
 ```
 
-Load such a folder with `HERALD_EXTENSIONS=<repo>/extensions/<name>` (section 15). Do not symlink it into the kernel's `extensions/`: the loader skips symlinks.
+Open `/#/team-portal` in a development instance after signing in. The template adds a page, a protected `GET /api/team-portal/summary` endpoint and a versioned summary service. It counts only the spaces visible to the signed-in user. Import `@herald/sdk` on the server and `@herald/sdk/web` in the dashboard. The host resolves the modules to its own registry, database and React instance. Existing `#herald/sdk`, `@herald/web-sdk` and in-tree relative imports still work.
+
+The check command validates the manifest, compatibility, syntax and types without starting the plugin. For editor support, run `pnpm install` in the generated project. For an existing project, run `node scripts/sdk.mjs pack ../team-portal/vendor`, then install with `pnpm add -D ./vendor/herald-sdk-0.2.0.tgz`. The archive contains declarations and package metadata. The running host supplies the implementation. Rebuild the package when upgrading the host. Keep SDK imports and React external in your bundler.
+
+Use the same `HERALD_EXTENSIONS` when building and starting. It accepts a single plugin or a parent directory containing trusted plugins. The server loads `index.ts`, `index.mjs` or `index.js` in that order. The web entry may be `web/index.tsx`, `.jsx`, `.mjs` or `.js`. Rebuild after changing dashboard code. Only install trusted code, since extensions run in the control process.
+
+**Extension responsibilities and permissions**
+
+- Move branding, navigation, pages, settings and sign-in components into `defineWebExtension`. Read actor-specific data via `useExtensionState<T>(name)`. Filter it in the server hook `stateForActor(actor)`. Global `state()` is for unrestricted administrators.
+- Protect endpoints with `requireRole`, `requireSpaceAccess` and `requireTaskAccess`. Use `taskVisibility(actor, alias)` for lists. Execution choices go through `routeTask` and `selectHarness`. Check authority with `taskAuthority`, `can` and `must`. Use the task's current delegation when migrating older member settings.
+- Observe transitions in `onTaskEvent` and release resources via `start({signal})`. Migrations run synchronously, one transaction per version. Verify the upstream login before calling `startIdentitySession`. Owners link an existing local account via an authenticated POST. Provider and tenant scope each binding.
+- Keep organization-specific review systems and catalogs in a separate provider extension. Publish a versioned `services` contract. Look up the API when needed, pass the verified actor and share the interface between both plugins. If the provider is missing or incompatible, `getService` returns undefined and `requireService` throws a 503 error.
+
+```ts
+import {requireService, type Actor} from '@herald/sdk';
+
+interface Summary { summary(actor: Actor): {spaces: number} }
+export function visibleCount(actor: Actor) {
+  return requireService<Summary>('team-portal', 'summary', '^1.0.0').summary(actor).spaces;
+}
+```
+
+See `tests/external-sdk.test.mjs` for the complete external-project build and route checks and `tests/sdk-backend.test.mjs` for events, lifecycle, identity and rollback.
 
 ## 3. Folder layout
 
@@ -195,6 +220,32 @@ export default defineExtension({ /* every field is optional */ });
 
 `Worker` is the broker's view of a caller: `{task_id, space_id, task, ...}` where `w.task` is the full `tasks` row (`id`, `space_id`, `mode`, `approved`, `origin` as a JSON string, `executor`, `session_key`, `taint`, …).
 
+### Task routing, events and team permissions
+
+Register a role and its default effort in the extension entry point. The scheduler uses the same classification for harness selection and model choice. Explicit pins and existing owner routes take precedence. Background listening, knowledge maintenance and guest CLI tasks keep their built-in roles.
+
+```ts
+import {defineExtension, registerTaskRole} from '../../core/sdk.ts';
+
+registerTaskRole('triage', {label: 'Triage', defaultEffort: 'low'});
+export default defineExtension({
+  routeTask: task => task.title?.startsWith('[triage]') ? {role: 'triage'} : null,
+  selectHarness: (_task, role, candidates) =>
+    role === 'triage' && candidates.includes('local') ? 'local' : null,
+  authorize: (actor, action) =>
+    actor.role === 'guest' && action === 'usage.read' ? false : null,
+  onEvent(ev) {
+    if (ev.type === 'task.completed') console.info(ev.type, ev.taskId);
+  },
+});
+```
+
+- `selectHarness` receives only available harnesses allowed for the role, both at launch and on failover. Return `null` to keep the configured order.
+- `onEvent` receives notifications such as `task.queued`, `task.running`, `task.completed`, `task.scheduled` and `task.blocked`. Each includes `taskId`, `spaceId`, `ts` and a status summary. Delivery is in-process without replay after a restart. Extensions can publish custom events with `emitCoreEvent`.
+- `authorize(actor, action, resource)` runs synchronously. Built-in checks always apply. A veto (`false`) or exception from any plugin denies the request. Return `null` to defer. Dashboard checks include `role.check`, `space.read` and `space.write`. Task checks use the capability name passed to `can` or `must`. Use `requireTaskAccess(req, task, 'read')` or `'write'` on your own task endpoints.
+- Only owners and admins with access to all spaces receive global `state()` data. Implement `stateForActor(actor)` to opt in other users, including admins whose scope is narrowed by a plugin. Filter your queries by `actor.spaces` and enforce task ownership where applicable. Without this method, restricted clients receive no entry for the extension in `state.extensions`.
+- The login page uses extensions enabled on the server. An extension with `authProviders` displays login components only while at least one provider returns true from `enabled()`. A UI-only login extension can set `loginUi: true` on the server.
+
 ### 6.1 Identity
 
 | Field | Type | Meaning |
@@ -270,7 +321,8 @@ Environment variables of a task container are visible to whoever talks to that t
 | Field | Signature | Meaning |
 |---|---|---|
 | `connectors` | `Record<string, ConnectorDef>` | Cards on a scene's Connections page. `ConnectorDef = {label, scenes?, order?, status(space)}`. `scenes`: scene kinds (`private`, `company`, `guest`, `shared`), scene ids, or `'all'`; default `['private']`. `order`: `'first'` (before the kernel's cards) or `'last'`. `status(space)` returns `{configured, enabled, status: 'ok' \| 'needs_action' \| 'off', detail, required?, …}`. The card's body is the web part with the same id (section 9). |
-| `state` | `() => any` | Put into `/api/state` as `state.extensions[<name>]` for your web part. `null` without `state` or when it throws. |
+| `state` | `() => any` | Global data for unrestricted owners and admins. |
+| `stateForActor` | `(actor: Actor) => unknown` | Return user-scoped data for restricted clients, or for all clients if there is no `state()`. |
 | `status` | `() => string[]` | Extra lines for the `/状态` (status) chat command and self-install listings. Throws are ignored. |
 
 `state()` and `status()` results reach the browser; never include secrets.
@@ -447,9 +499,9 @@ export default { connectors: { acme: AcmeCard } } satisfies ExtensionWeb;
 | `system: ComponentType` | On the System page, next to the service facts. |
 | `task: ComponentType<{taskId: string}>` | In a task's detail, after its timeline (for example files the extension keeps for that task). |
 
-- Collected at build time (`pnpm build`) by `import.meta.glob('../extensions/*/web/index.tsx')`. Only folders inside the kernel's `extensions/` are bundled; extensions loaded through `HERALD_EXTENSIONS` or self-installed have no web part.
+- `pnpm build` bundles local extensions and external web parts named by `HERALD_EXTENSIONS` or `HERALD_PLUGIN_DIRS` in the build environment. Rebuild after adding a web part.
 - Shown only for extensions the server reports as loaded (present in `state.extensions`).
-- Server data: `useApp().state.extensions?.<name>` (your `state()`). Your own routes: `request(path, method?, body?)`, where `path` is relative to `/api`.
+- Server data: `useApp().state.extensions?.<name>` (`state()` or `stateForActor(actor)`). Your own routes: `request(path, method?, body?)`, where `path` is relative to `/api`.
 - Import only from `web/sdk.ts`: `api`, `request`, `useApp`, `useAsync`, `Button`, `useBusy`, `Field`, `Checkbox`, `SecretField`, `secretSaved`, `Badge`, `Card`, `Empty`, `Loading`, `ErrorNote`, `Note`, `Stat`, `Dialog`, `Tabs`, `Facts`, `Section`, `ConnectorCard`, `lines`, `RevokeButton`, `brand`, `formatTime`, the type `ExtensionWeb` and the dashboard's data types. `scripts/check` rejects imports of other `web/` modules and of server code from web parts, and server code importing `web/`.
 
 ## 10. CLI parts: `cli.mjs` and `cli.owner.mjs`
@@ -559,7 +611,7 @@ Use this path for small extensions the agent writes for itself. Extensions writt
 | SDK import `../../core/sdk.ts` | Resolves to the kernel | Needs a `core` symlink two levels up (`/opt/acme-herald/core -> <kernel>/core`) |
 | `profile.extensions` | Applies (a list loads only names in it) | Does not apply: always loaded |
 | `optIn: true` | Must be named in `profile.extensions` | Counts as named |
-| `web/index.tsx` | Bundled by `pnpm build` | Not bundled |
+| `web/index.tsx` | Bundled by `pnpm build` | Bundled when listed at build time |
 | `scripts/check` | Type-checks every `*.ts` in the folder, syntax-checks `cli.mjs` and `cli.owner.mjs`, checks SDK-only imports | Not checked: run `tsc` yourself (2.4) |
 | `cli.mjs`, `skills/`, `library/` | Work | Work |
 | npm packages | The kernel's `node_modules` (not part of the SDK) | Only the folder's own `node_modules` |

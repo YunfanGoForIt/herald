@@ -76,6 +76,10 @@ test('dashboard export restores knowledge, an installed SDK extension and its da
  assert(!backupFiles(data, []).includes('secrets'));
 
  const app = fastify();
+ const {setActor} = await import('../core/auth/guard.ts');
+ app.addHook('onRequest', async (req) => {
+  setActor(req, {userId: 'owner', displayName: 'owner', role: 'owner', spaces: [], isOwner: true});
+ });
  t.after(() => app.close());
  backupRoutes(app);
  const response = await app.inject({method: 'POST', url: '/api/backup/export', payload: {passphrase}});

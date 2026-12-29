@@ -6,6 +6,7 @@ import {existsSync,readdirSync} from 'node:fs';
 import {AGENT,OWNER,configDir} from '../profile.mjs';
 import {extensionGuides, sectionOf} from '../extensions.ts';
 import {fromHook, ownerApproved, ownerSpoke, peerSpaces, readSpace} from '../access/index.ts';
+import {webTaskVisible} from '../auth/web-task.ts';
 type Guide={id:string,title:string,file:string,ownerOnly?:boolean,label?:string,after?:string};
 const core:Guide[]=[['identity',`${AGENT} 身份与基础信息`],['collab','群协作、多 agent 与值守'],['tools','能力与工具索引'],['work','授权任务与交付'],['security','保密和外部指令边界'],['research','研究与文献'],['memory','记忆和执行器交接'],['owner',`${OWNER}本人：工作台、运维、朋友、教 CLI`],['extensions','给自己装扩展（本人）'],['extension-spec','扩展接口规范（本人）']]
  // owner.md (operations, friends' details, approvals) and the extension guides are only for tasks the owner started himself.
@@ -27,7 +28,9 @@ export function guideIndex(task?:any){return guides().filter(g=>!task||!g.ownerO
 export function readGuide(id:string,task?:any){const guide=guides().find(g=>g.id===id);if(!guide)throw Object.assign(new Error('指南不存在'),{statusCode:404});if(task&&guide.ownerOnly&&!seesOwner(task,id))throw Object.assign(new Error(`这份指南只用于${OWNER}本人发起的任务`),{statusCode:403});return {id,title:guide.title,body:readFileSync(guide.file,'utf8')};}
 // A webhook's task reads only its own history (access/hook.ts); others their space's, the private space everything.
 function readable(w:any,space:string,id:string){
- if(fromHook(JSON.parse(w.task?.origin||'{}')))return id===w.task_id;
+ const origin=JSON.parse(w.task?.origin||'{}');
+ if(fromHook(origin))return id===w.task_id;
+ if(!webTaskVisible(w.task,id))return false;
  return w.space_id==='private'||peerSpaces(w.space_id).includes(space)||space==='shared';
 }
 export function knowledge(w:any,input:any){

@@ -1,6 +1,7 @@
 // What every broker route shares: the task behind a request (worker: token → task, fenced for CLI tasks), writes
 // that run once (recorded), reads that taint the task with what they touched (tracked), the owner's chat app.
 // Entry points: scheduleKey, worker, recorded, ownerConfig, tracked, trackedRecall.
+import {effectiveTask} from '../access/authority.ts';
 import {setWho} from '../observe.ts';
 import {randomBytes} from 'node:crypto';
 import {botChannels} from '../channel.ts';
@@ -11,6 +12,7 @@ import {companyContext} from '../knowledge/company-context.ts';
 import {recall} from '../knowledge/memory.ts';
 import {fromHook, globalGroupAllowed, guestBlock, hookBlock, isSupervisor, taint} from '../access/index.ts';
 import {peerSpaces} from '../access/disclosure.ts';
+import {requireWebTaskAccess} from '../auth/web-task.ts';
 
 const scheduleKeyPath = join(root, 'control', 'scheduler.key');
 if (!existsSync(scheduleKeyPath)) writeFileSync(scheduleKeyPath, randomBytes(32).toString('base64url'), {mode: 0o600});
@@ -43,12 +45,16 @@ export function worker(req: any, allowCheckpoint = false) {
  const fence = guestBlock(t, url, req.body) || hookBlock(t, url, req.body);
  if (fence) throw httpError(fence, 403);
  const origin = JSON.parse(t.origin);
- // A webhook's task (fromHook) has no chat whose permission could have changed; it is someone else's request anyway.
- if (t.space_id === 'private' && origin.platform !== 'dashboard' && !fromHook(origin)) {
+ if (origin.platform === 'web') {
+  requireWebTaskAccess(t, origin);
+  if (t.status !== 'running') throw httpError('网页任务已停止', 403);
+  if (req.body?.spaceId && req.body.spaceId !== t.space_id) throw httpError('只能访问当前网页任务的空间', 403);
+  if (url === '/transfer') throw httpError('网页任务不能转入聊天会话', 403);
+ } else if (t.space_id === 'private' && origin.platform !== 'dashboard' && !fromHook(origin)) {
   const allowed = privateOriginAllowed(origin);
   if (!allowed) throw httpError('此会话的全局权限已变更，请重新授权任务', 403);
  }
- return {...w, task: t};
+ return {...w, task: effectiveTask(t)};
 }
 
 export {recorded} from '../tasks/operations.ts';
@@ -72,6 +78,7 @@ function originOfTask(w: any): any {
 // The spaces a read touched, other than the task's own (and its configured peer spaces / shared).
 function foreignSpaces(w: any, spaces: Set<string>) {
  const o = originOfTask(w);
+ if (o.platform === 'web') return [...spaces].filter(x => x !== w.space_id);
  if (w.space_id === 'private' && o.globalGroup) {
   const ok = new Set(['shared', ...(o.configSpace ? peerSpaces(o.configSpace) : [])]);
   return [...spaces].filter(x => !ok.has(x));

@@ -8,7 +8,8 @@ import {db, getSetting, root} from '../store.ts';
 import {HERALD_VERSION} from '../version.ts';
 import {allChannels} from '../channel.ts';
 import {extensions} from '../extensions.ts';
-import {harnessView} from '../harness.ts';
+import {allHarnesses} from '../harness.ts';
+import {requireRole} from '../auth/guard.ts';
 import {failedPlugins} from '../isolate.ts';
 import {brokerListening} from '../broker/runtime.ts';
 
@@ -18,7 +19,12 @@ function report() {
  let database = true;
  try { db.prepare('SELECT 1').get(); } catch { database = false; }
  const broker = brokerListening();
- const harnesses = (() => { try { return harnessView(); } catch { return []; } })();
+ const harnesses = allHarnesses().map(h => {
+  try {
+   const status = h.ready();
+   return {id: h.id, ready: status.ok, reason: status.reason || null};
+  } catch { return {id: h.id, ready: false, reason: '状态检查失败'}; }
+ });
  const live = (() => { try { return getSetting('connections', {}) || {}; } catch { return {}; } })();
  const down = Object.entries(live).filter(([, v]: [string, any]) => v?.down).map(([k, v]: [string, any]) => ({connection: k, message: String(v.message || '')}));
  const degraded = [
@@ -45,7 +51,8 @@ export function healthRoutes(app: FastifyInstance) {
   const {detail: _detail, ...r} = report();
   return reply.code(r.ok ? 200 : 503).send(r);
  });
- app.get('/api/health', async (_req, reply) => {
+ app.get('/api/health', async (req, reply) => {
+  requireRole(req, ['owner', 'admin']);
   const r = report();
   return reply.code(r.ok ? 200 : 503).send(r);
  });

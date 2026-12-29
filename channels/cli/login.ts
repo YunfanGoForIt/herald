@@ -1,6 +1,6 @@
 // Feishu login (OAuth web flow): dashboard sign-in, binding the owner, and CLI sign-in with the owner's approval of a
 // new friend. Part of the CLI server (server.ts).
-import {randomBytes} from 'node:crypto';
+import {randomBytes, timingSafeEqual} from 'node:crypto';
 import {db, now, event, credential, saveCredential, setSetting} from '../../core/store.ts';
 import {startSession, authenticated} from '../../core/api/auth.ts';
 import {notifyOwner} from '../../core/conversation/collab.ts';
@@ -9,8 +9,10 @@ import {fail, issueKey, perMinute, publicUrl} from './accounts.ts';
 /** How long a sign-in link (OAuth state, CLI login code) stays valid. */
 const LOGIN_TTL_MS = 10 * 60000;
 const FEISHU_TIMEOUT_MS = 15000;
+const MAX_PENDING_LOGINS = 1000;
+const OAUTH_STATE_COOKIE = 'oauth_state';
 type Pending = {purpose: 'dashboard' | 'bind' | 'cli', code?: string, expires: number};
-type CliLogin = {status: 'pending' | 'done' | 'waiting' | 'denied', key?: string, name?: string, message?: string, expires: number};
+type CliLogin = {status: 'pending' | 'done' | 'waiting' | 'denied', pollSecret: string, key?: string, name?: string, message?: string, expires: number};
 const states = new Map<string, Pending>();
 const cliLogins = new Map<string, CliLogin>();
 const sweep = () => {
@@ -18,6 +20,32 @@ const sweep = () => {
  for (const [k, v] of states) if (v.expires < t) states.delete(k);
  for (const [k, v] of cliLogins) if (v.expires < t) cliLogins.delete(k);
 };
+function boundedSet<V>(map: Map<string, V>, key: string, value: V) {
+ sweep();
+ while (map.size >= MAX_PENDING_LOGINS && !map.has(key)) {
+  const oldest = map.keys().next().value;
+  if (oldest === undefined) break;
+  map.delete(oldest);
+ }
+ map.set(key, value);
+}
+function readCookie(header: string | undefined, name: string): string {
+ for (const part of String(header || '').split(';')) {
+  const eq = part.indexOf('=');
+  if (eq < 0) continue;
+  if (part.slice(0, eq).trim() === name) return decodeURIComponent(part.slice(eq + 1).trim());
+ }
+ return '';
+}
+function stateMatches(expected: string, actual: string): boolean {
+ if (!expected || !actual) return false;
+ const a = Buffer.from(expected), b = Buffer.from(actual);
+ return a.length === b.length && timingSafeEqual(a, b);
+}
+function oauthCookie(value: string, maxAgeSec: number): string {
+ const secure = publicUrl().startsWith('https://') ? '; Secure' : '';
+ return `${OAUTH_STATE_COOKIE}=${encodeURIComponent(value)}; Path=/api/auth/feishu; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}${secure}`;
+}
 
 const loginApp = () => {
  const c = credential('private', 'feishu_login');
@@ -70,7 +98,10 @@ export function loginRoutes(app: any) {
    return reply.code(400).type('text/html').send(page('Sign-in link expired', 'Run herald login again in your terminal.'));
   }
   const state = randomBytes(18).toString('base64url');
-  states.set(state, {purpose, code: purpose === 'cli' ? code : undefined, expires: Date.now() + LOGIN_TTL_MS});
+  boundedSet(states, state, {purpose, code: purpose === 'cli' ? code : undefined, expires: Date.now() + LOGIN_TTL_MS});
+  if (purpose === 'dashboard' || purpose === 'bind') {
+   reply.header('set-cookie', oauthCookie(state, Math.floor(LOGIN_TTL_MS / 1000)));
+  }
   const u = new URL('https://accounts.feishu.cn/open-apis/authen/v1/authorize');
   u.searchParams.set('client_id', c.appId);
   u.searchParams.set('redirect_uri', redirectUri());
@@ -79,10 +110,24 @@ export function loginRoutes(app: any) {
  });
 
  app.get('/api/auth/feishu/callback', perMinute(20), async (req: any, reply: any) => {
-  const st = states.get(String(req.query?.state || ''));
-  states.delete(String(req.query?.state || ''));
+  const queryState = String(req.query?.state || '');
+  const cookieState = readCookie(req.headers?.cookie, OAUTH_STATE_COOKIE);
+  const st = states.get(queryState);
   const html = (t: string, b: string, code = 200) => reply.code(code).type('text/html').send(page(t, b));
-  if (!st || st.expires < Date.now()) return html('Sign-in expired', 'Please start again.', 400);
+  if (!st || st.expires < Date.now()) {
+   states.delete(queryState);
+   reply.header('set-cookie', oauthCookie('', 0));
+   return html('Sign-in expired', 'Please start again.', 400);
+  }
+  if ((st.purpose === 'dashboard' || st.purpose === 'bind') && !stateMatches(queryState, cookieState)) {
+   reply.header('set-cookie', oauthCookie('', 0));
+   return html('Invalid sign-in state', 'OAuth state mismatch. Please start sign-in again from this browser.', 403);
+  }
+  states.delete(queryState);
+  reply.header('set-cookie', oauthCookie('', 0));
+  if (st.purpose === 'bind' && !authenticated(req)) {
+   return html('需要先登录看板', `请先用密码登录 ${AGENT} 看板，再完成飞书绑定。`, 401);
+  }
   if (!req.query?.code) return html('Cancelled', 'Feishu returned no authorization.', 400);
   let user;
   try {
@@ -141,13 +186,19 @@ export function loginRoutes(app: any) {
   if (!loginApp()) throw fail('Feishu sign-in is not configured on the server; ask the owner for a key: herald login --key <key>', 409);
   sweep();
   const code = randomBytes(12).toString('base64url');
-  cliLogins.set(code, {status: 'pending', expires: Date.now() + LOGIN_TTL_MS});
-  return {code, url: `${publicUrl()}/api/auth/feishu/start?purpose=cli&code=${code}`};
+  const pollSecret = randomBytes(18).toString('base64url');
+  boundedSet(cliLogins, code, {status: 'pending', pollSecret, expires: Date.now() + LOGIN_TTL_MS});
+  return {code, pollSecret, url: `${publicUrl()}/api/auth/feishu/start?purpose=cli&code=${code}`};
  });
- app.get('/api/cli/login/poll', perMinute(120), async (req: any) => {
-  const l = cliLogins.get(String(req.query?.code || ''));
+ app.get('/api/cli/login/poll', perMinute(120), async (req: any, reply: any) => {
+  const code = String(req.query?.code || '');
+  const poll = String(req.query?.poll || '');
+  const l = cliLogins.get(code);
   if (!l) return {status: 'expired'};
-  if (l.status !== 'pending') cliLogins.delete(String(req.query.code));
+  if (!stateMatches(l.pollSecret, poll)) {
+   return reply.code(403).send({error: 'Invalid poll secret'});
+  }
+  if (l.status !== 'pending') cliLogins.delete(code);
   return {status: l.status, key: l.key, name: l.name, message: l.message};
  });
 }

@@ -4,8 +4,8 @@ import {mkdirSync,writeFileSync,readFileSync,existsSync,unlinkSync,rmSync} from 
 import {join} from 'node:path';
 import {saveAccount,claudeEnv} from './vault.ts';
 import {CLAUDE_BIN} from './bin.ts';
-import {event, now, root} from '../../core/sdk-base.ts';
-const exec=promisify(execFile),dir='/dev/shm/herald-claude-login',statusFile=join(root,'control','claude-login-status.json');
+import {event, now, root, instanceShmDir} from '../../core/sdk-base.ts';
+const exec=promisify(execFile),dir=instanceShmDir('claude-login'),statusFile=join(root,'control','claude-login-status.json');
 mkdirSync(dir,{recursive:true,mode:0o700});const state={phase:'starting',started:now(),pid:process.pid,method:'claude.ai'};
 const save=()=>writeFileSync(statusFile,JSON.stringify(state),{mode:0o600});save();
 const env={...claudeEnv(dir),BROWSER:'/bin/false'};

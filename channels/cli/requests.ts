@@ -3,13 +3,14 @@
 import {randomBytes} from 'node:crypto';
 import {mkdirSync, writeFileSync, statSync, rmSync} from 'node:fs';
 import {join} from 'node:path';
-import {db, root, now, event, sessionContainsTest} from '../../core/store.ts';
+import {committedBytes, withQuotaLock} from './quota.ts';
+import {db, now, event, publishTaskState, sessionContainsTest} from '../../core/store.ts';
 import {taskCreate, stopTask} from '../../core/tasks/scheduler.ts';
 import {harnessOf, mainHarness} from '../../core/harness.ts';
 import {AGENT, OWNER, localTime} from '../../core/profile.mjs';
 import {cliBusyText, cliPrompt, cliRedact, cliUserInfo} from '../../core/extensions.ts';
 import {tierOf} from '../../core/access/index.ts';
-import {GB, GUEST_FILE_CAP, MB, VISITOR_FILE_CAP, capOf, checkRequestLimits, chownToWorker, cliUser, duBytes, ensureWorkspace, fail, inWorkspace, maxActiveOf, requestsActive, requestsToday} from './accounts.ts';
+import {GB, GUEST_FILE_CAP, MB, VISITOR_FILE_CAP, attachmentWorkspace, capOf, checkFileSize, checkRequestLimits, chownToWorker, cliUser, duBytes, ensureWorkspace, fail, inWorkspace, invalidateDuCache, maxActiveOf, requestsActive, requestsToday} from './accounts.ts';
 /** Who is asking and what they may expect, by tier. */
 function requestHead(u: any, visitor: boolean) {
  if (u.role === 'owner') return `【命令行短请求】${OWNER}在自己电脑上用 herald 命令发来的请求。本轮内给出答复，不要安排后续唤醒或长期跟踪；耗时的工作提交后告诉他编号，他会自己查。`;
@@ -42,7 +43,7 @@ const MAX_UPLOADED_FILES = 50;
 /** Files sent inline with the request (base64) land in the requester's workspace under inbox/<tag>/; returns their /workspace paths. */
 function saveInlineFiles(u: any, space: string, tag: string, list: any[]) {
  if (list.length > MAX_INLINE_FILES) throw fail('At most 20 files per request', 400);
- const base = u.role === 'owner' ? join(root, 'spaces', space, 'workspace') : ensureWorkspace(u);
+ const base = attachmentWorkspace(u, u.role === 'owner' ? space : undefined);
  const inbox = join(base, 'inbox');
  const dir = join(inbox, tag);
  mkdirSync(inbox, {recursive: true, mode: 0o770});
@@ -52,11 +53,15 @@ function saveInlineFiles(u: any, space: string, tag: string, list: any[]) {
   for (const f of list) {
    const name = String(f?.name || '').split(/[\\/]/).pop()!.replace(/[^\w.\-一-龥]/g, '_').slice(0, 120);
    if (!name || name === '.' || name === '..' || typeof f.data !== 'string') throw fail('Invalid file', 400);
-   writeFileSync(join(dir, name), Buffer.from(f.data, 'base64'), {mode: 0o660});
+   if (files.includes(`/workspace/inbox/${tag}/${name}`)) throw fail('Duplicate attachment name: ' + name, 400);
+   const data = Buffer.from(f.data, 'base64');
+   checkFileSize(u, data.length);
+   writeFileSync(join(dir, name), data, {mode: 0o660});
    files.push(`/workspace/inbox/${tag}/${name}`);
   }
   const written = files.map(x => join(base, x.slice('/workspace/'.length)));
   for (const p of [inbox, dir, ...written]) chownToWorker(p);
+  invalidateDuCache(base);
   return {dir, files};
  } catch (err) {
   rmSync(dir, {recursive: true, force: true});
@@ -84,8 +89,42 @@ export function accountRoutes(app: any) {
  });
 }
 
+// Match inside this account before resolving handovers. Never pick the first of two prefixes.
+function ownTask(u: any, id: string) {
+ if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,35}$/i.test(id)) throw fail('Invalid request id', 400);
+ const matches = db.prepare(`SELECT * FROM tasks WHERE id LIKE ? AND json_extract(origin,'$.cliUser')=?
+  AND json_extract(origin,'$.cli')=1 LIMIT 2`).all(id+'%',u.id) as any[];
+ if (!matches.length) throw fail('Request not found', 404);
+ if (matches.length > 1) throw fail('Ambiguous request id. Use a longer prefix from herald status --json.', 409);
+ let cur = matches[0];
+ for (let hop = 0; hop < 3; hop++) {
+  const next = JSON.parse(cur.origin || '{}').handedTo;
+  const n: any = next && db.prepare("SELECT * FROM tasks WHERE id=? AND json_extract(origin,'$.cliUser')=?").get(next, u.id);
+  if (!n) break;
+  cur = n;
+ }
+ return cur;
+}
+
+function requestTarget(u: any, b: any) {
+ if (u.role !== 'owner' && (b.space != null || b.executor != null)) {
+  throw fail('Only the owner can choose a scene or executor', 403);
+ }
+ const prev = b.continue != null ? ownTask(u, b.continue) : null;
+ const space = u.role === 'owner' ? String(b.space ?? prev?.space_id ?? 'private') : 'guest';
+ if (prev && prev.space_id !== space) throw fail('Continue in the original scene or start a new request', 409);
+ if (!db.prepare("SELECT id FROM spaces WHERE id=? AND kind!='shared'").get(space)) throw fail('Unknown scene', 400);
+ const executor = b.executor != null ? String(b.executor) : null;
+ if (executor !== null && !harnessOf(executor)) throw fail('Unknown executor: ' + executor, 400);
+ return {space, executor, prev};
+}
+
 /** Short requests (herald ask / status / cancel). */
 export function requestRoutes(app: any) {
+ app.post('/api/cli/ask/prepare', async (req: any) => {
+  const {space, prev} = requestTarget(cliUser(req), req.body || {});
+  return {space, previousId: prev?.id};
+ });
  app.post('/api/cli/ask', {bodyLimit: 80 * MB}, async (req: any) => {
   let u = cliUser(req);
   const b = req.body || {};
@@ -93,8 +132,22 @@ export function requestRoutes(app: any) {
   if (!prompt || prompt.length > MAX_PROMPT_CHARS) throw fail('The request is empty or longer than 30,000 characters', 400);
   checkRequestLimits(u);
 
-  const space = u.role === 'owner' ? String(b.space || 'private') : 'guest';
-  if (!db.prepare("SELECT id FROM spaces WHERE id=? AND kind NOT IN ('shared')").get(space)) throw fail('Unknown scene', 400);
+  const {space, executor, prev} = requestTarget(u, b);
+  const uploaded = Array.isArray(b.uploaded) ? b.uploaded : [];
+  if (uploaded.length + (Array.isArray(b.files) ? b.files.length : 0) > MAX_UPLOADED_FILES) {
+   throw fail('At most 50 attachments per request', 400);
+  }
+  if (u.role === 'owner' && uploaded.length && (b.uploadSpace ?? 'private') !== space) {
+   throw fail('Attachments belong to another scene. Upload them again with the current CLI.', 409);
+  }
+  let sessionKey: string | null = null, test = u.role === 'owner' && b.test === true;
+  if (prev) {
+   sessionKey = prev.session_key;
+   if (JSON.parse(prev.origin).test || sessionContainsTest(sessionKey)) test = true;
+   else if (test && sessionKey) sessionKey += '~test' + randomBytes(6).toString('hex');
+  }
+  sessionKey ||= `cli-${u.id}-${randomBytes(6).toString('hex')}`;
+
   // Uploaded files land in the requester's workspace under inbox/<tag>/.
   const tag = localTime().replace(/[-: ]/g, '').slice(2) + '-' + randomBytes(8).toString('hex');
   const inline = Array.isArray(b.files) && b.files.length ? saveInlineFiles(u, space, tag, b.files) : null;
@@ -102,14 +155,17 @@ export function requestRoutes(app: any) {
   // Files sent beforehand with the resumable upload (herald ask -f uses it for anything large).
   let workspaceWarn = '';
   try {
-   if (Array.isArray(b.uploaded)) {
-    for (const x of b.uploaded.slice(0, MAX_UPLOADED_FILES)) {
-     const {abs, rel} = inWorkspace(u, String(x), true);
-     if (statSync(abs).isFile()) files.push('/workspace/' + rel);
-    }
+   for (const x of uploaded) {
+    const {abs, rel} = inWorkspace(u, String(x), true, u.role === 'owner' ? space : undefined);
+    const st = statSync(abs);
+    if (!st.isFile()) throw fail('Expected an uploaded file: ' + rel, 400);
+    if (files.includes('/workspace/' + rel)) throw fail('Duplicate attachment: ' + rel, 400);
+    checkFileSize(u, st.size);
+    files.push('/workspace/' + rel);
    }
    if (u.role !== 'owner') {
-    const used = await duBytes(ensureWorkspace(u), 20000);
+    const base = ensureWorkspace(u);
+    const used = await withQuotaLock(base, () => committedBytes(base));
     // Other asks or an account change may have won while du ran. taskCreate inserts
     // synchronously before its first await, so keep the rest of admission synchronous.
     u = cliUser(req);
@@ -127,18 +183,6 @@ export function requestRoutes(app: any) {
    throw err;
   }
 
-  // --continue reuses the conversation of an earlier request by the same person.
-  let sessionKey: string | null = null, test = u.role === 'owner' && b.test === true;
-  if (b.continue) {
-   const prev: any = db.prepare("SELECT session_key,json_extract(origin,'$.test') test FROM tasks WHERE id LIKE ? AND json_extract(origin,'$.cliUser')=? AND json_extract(origin,'$.cli')=1")
-    .get(String(b.continue).slice(0, 36) + '%', u.id);
-   if (!prev) throw fail('Request to continue not found', 404);
-   sessionKey = prev.session_key;
-   if (prev.test || sessionContainsTest(sessionKey)) test = true;
-   else if (test && sessionKey) sessionKey += '~test' + randomBytes(6).toString('hex');
-  }
-  sessionKey ||= `cli-${u.id}-${randomBytes(6).toString('hex')}`;
-
   const note = String(b.note || '').trim().slice(0, 300);
   const visitor = tierOf(u) === 'visitor';
   const friend = u.role !== 'owner' && !visitor;
@@ -149,8 +193,6 @@ export function requestRoutes(app: any) {
   const noteText = note ? `\n对方的任务说明（提交作业或记录时原样放进 note）：${note}` : '';
   const fileList = files.length ? `\n\n对方上传的文件：\n${files.map(f => '- ' + f).join('\n')}` : '';
   const full = `${head}${doIt}${busy}${testNote}${noteText}${fileList}\n\n${prompt}`;
-  // The owner may pin the executor for one request (otherwise the main executor runs it).
-  const executor = u.role === 'owner' && harnessOf(String(b.executor)) ? String(b.executor) : null;
   const origin = {
    platform: u.role === 'owner' ? 'dashboard' : 'cli', cli: true, cliUser: u.id, cliName: u.name,
    ...(note ? {note} : {}), ...(test ? {test: true} : {}), ...(executor ? {executor} : {}),
@@ -160,26 +202,13 @@ export function requestRoutes(app: any) {
   if (workspaceWarn) event('cli_message', workspaceWarn, space, id);
   if (executor) {
    db.prepare("UPDATE tasks SET executor=?,status='queued',approved=? WHERE id=?").run(executor, now(), id);
+   publishTaskState(id);
    const {spaceInit} = await import('../../core/tasks/scheduler.ts');
    await spaceInit(space);
   }
   return {id, space, files, executor: executor || mainHarness()};
  });
 
- const ownTask = (u: any, id: string) => {
-  const t: any = db.prepare("SELECT * FROM tasks WHERE id LIKE ? AND json_extract(origin,'$.cliUser')=? AND json_extract(origin,'$.cli')=1")
-   .get(String(id).slice(0, 36) + '%', u.id);
-  if (!t) throw fail('Request not found', 404);
-  // A request the owner handed to another executor (owner_config executor task=this) is answered by the new task.
-  let cur = t;
-  for (let hop = 0; hop < 3; hop++) {
-   const next = JSON.parse(cur.origin || '{}').handedTo;
-   const n: any = next && db.prepare("SELECT * FROM tasks WHERE id=? AND json_extract(origin,'$.cliUser')=?").get(next, u.id);
-   if (!n) break;
-   cur = n;
-  }
-  return cur;
- };
  // Extensions may redact what goes back to a CLI user (e.g. internal platform names for friends).
  const view = (u: any, t: any) => ({
   id: t.id, title: t.title, status: t.status, created: t.created, updated: t.updated,
@@ -206,8 +235,9 @@ export function requestRoutes(app: any) {
  });
  app.post('/api/cli/tasks/:id/cancel', async (req: any) => {
   const u = cliUser(req), t = ownTask(u, req.params.id);
-  if (!['queued', 'scheduled', 'running', 'awaiting_approval'].includes(t.status)) return {status: t.status};
+  if (!['queued', 'scheduled', 'running', 'awaiting_approval', 'paused'].includes(t.status)) return {status: t.status};
   db.prepare("UPDATE tasks SET status='cancelled',updated=? WHERE id=?").run(now(), t.id);
+  publishTaskState(t.id);
   await stopTask(t.id);
   event('progress', '命令行请求已取消', t.space_id, t.id);
   return {status: 'cancelled'};

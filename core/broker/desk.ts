@@ -1,28 +1,29 @@
 // The owner's desk in chat: everything the dashboard lets him do with tasks, done by talking to Herald.
 // Callers have already checked that the owner himself started this task (ownerSpoke).
-// pending lists every item waiting on him; task/answer/friend act on one of them.
-// Entry points: ownerInbox, announceQuestion, answerQuestion, changedBy, ownerDesk (owner_config actions pending / task /
-// answer / friend / op / grant / settings / wakes / executor).
+// Inbox helpers live in ./inbox.ts and the settings registry lives in ./desk-settings.ts; both are re-exported here.
 import {randomBytes} from 'node:crypto';
-import {db, event, hash, now, credential, getSetting, listSpaces} from '../store.ts';
-import {decide, enqueue, ownerDestination} from '../conversation/collab.ts';
-import {kick, spaceInit, stopTask, taskCreate} from '../tasks/scheduler.ts';
+import {db, event, hash, now, getSetting} from '../store.ts';
+import {decide, enqueue} from '../conversation/collab.ts';
+import {kick, stopTask, taskCreate} from '../tasks/scheduler.ts';
 import {setCliAccountStatus} from '../tasks/cli-account.ts';
-import {harnessOf, harnessOrder, harnessSettings, harnessView, mainHarness, setHarnessOrder, findHarness, routes, addRoute, removeRoute} from '../harness.ts';
-import {setSetting, collabSettings} from '../store.ts';
-import {saveCollabSettings} from '../conversation/collab.ts';
+import {harnessOf, harnessOrder, harnessView, mainHarness, setHarnessOrder, findHarness, routes, addRoute, removeRoute} from '../harness.ts';
 import {pendingApprovals, decideApproval} from '../access/approvals.ts';
-import {grantAction, grantRequest} from '../access/grants.ts';
-import {ownerOverview, isSupervisor} from '../access/index.ts';
-import {botChannels, channelOf} from '../channel.ts';
+import {grantAction} from '../access/grants.ts';
+import {ownerOverview} from '../access/index.ts';
 import {ownerConfig} from './context.ts';
 import {findCliAccount} from '../access/who.ts';
 import {longWakeStatus} from '../tasks/longwake.ts';
-import {AGENT, CLI_KEY_PREFIX, TZ_LABEL, OWNER, profile} from '../profile.mjs';
-import {CORE_FRIEND_OPS, extensionSettings, friendFields, friendOpList, friendOpOf} from '../extensions.ts';
+import {AGENT, CLI_KEY_PREFIX, OWNER, profile} from '../profile.mjs';
+import {CORE_FRIEND_OPS, friendFields, friendOpList, friendOpOf} from '../extensions.ts';
 import {extensionAction} from './install.ts';
 import {secretAction} from './secrets.ts';
+import {mcpAction} from './mcp.ts';
 import {selfCodeAction} from './self-code.ts';
+import {answerQuestion, changedBy, ownerInbox} from './inbox.ts';
+import {settingsAction} from './desk-settings.ts';
+
+export {ownerInbox, ownerInboxFor, ownerInboxVia, announceQuestion, announceRequest, startGranted, sweepRequests, answerQuestion, changedBy} from './inbox.ts';
+export {SETTINGS, settingsAction, type Setting} from './desk-settings.ts';
 
 const fail = (m: string, c = 400) => Object.assign(new Error(m), {statusCode: c});
 const origin = (t: any) => { try { return JSON.parse(t?.origin || '{}'); } catch { return {}; } };
@@ -30,103 +31,6 @@ const short = (s: any, n: number) => {
  const t = String(s ?? '').replace(/\s+/g, ' ').trim();
  return t.length > n ? t.slice(0, n) + '…' : t;
 };
-
-/** A company bot that can message the owner directly (Channel.ownerDM), other than the supervisor. */
-function companyBot(b?: {space: string, kind: string, config: any} | null) {
- if (!b?.config?.enabled || !b.config.ownerId || b.space === 'private') return null;
- if (isSupervisor(b.space, b.kind, b.config.appId) || !channelOf(b.kind)?.ownerDM) return null;
- return b;
-}
-
-/** Where anything for the owner goes. About one company's work (`company`: that company's bot, e.g. ownerConfig(origin)):
- *  that company's own bot, in a direct message — the owner has one account per tenant, and that company's links and
- *  documents only open there. Otherwise, or when that bot can't message him: his private chat with the
- *  main company's (supervisor) bot; failing that, the given bot. */
-export function ownerInbox(company?: {space: string, kind: string, config: any} | null) {
- const own = companyBot(company);
- if (own) return ownerDestination(own.space, own.kind, own.config);
- const s = getSetting('supervisor'), c = s && credential(s.spaceId, s.kind);
- if (c?.enabled) return ownerDestination(s.spaceId, s.kind, c);
- return company ? ownerDestination(company.space, company.kind, company.config) : null;
-}
-
-/** The owner's inbox for things about one task: its company's bot where it can message him. */
-export function ownerInboxFor(task: any) {
- return ownerInbox(task ? ownerConfig(origin(task)) : null);
-}
-
-/** The owner's inbox through a named company's bot (send_message via=…): a space id or the scene's name. */
-export function ownerInboxVia(via: string) {
- const want = String(via || '').trim();
- if (!want) return null;
- const space = listSpaces().find(s => s.id === want || s.name === want || s.name.includes(want))?.id || want;
- for (const kind of botChannels()) {
-  const own = companyBot({space, kind, config: credential(space, kind)});
-  if (own) return ownerDestination(own.space, own.kind, own.config);
- }
- const s = getSetting('supervisor');
- if (s?.spaceId === space) return ownerInbox();
- return null;
-}
-
-/** A task's blocking question (herald-tool question) also goes to the owner's chat; replying to it answers it. */
-export function announceQuestion(task: any, questionId: string, body: any) {
- const to = ownerInboxFor(task);
- const text = typeof body === 'string' ? body : String(body?.question || body?.text || JSON.stringify(body));
- const instructions = origin(task).test ? `问题编号 ${questionId}，可在任务详情中作答。` : '直接回复本条即可，任务会拿到你的回答接着做。';
- enqueue(
-  to,
-  `${AGENT} 在等你回答（任务「${short(task.title, 40)}」，${task.space_id}）：\n${text.slice(0, 2500)}\n\n${instructions}`,
-  {taskId: task.id, kind: 'ask', ref: questionId},
- );
-}
-
-/** A work request waiting for approval goes to the owner's chat; replying 批准/拒绝 to it decides it (inbound.ts). */
-export function announceRequest(taskId: string, who: string, where: string, text: string, fallback?: {space: string, kind: string, config: any} | null) {
- const to = ownerInbox(fallback);
- if (!to) return;
- const body = `${who} 在「${where}」请求：\n${text.slice(0, 1500)}\n\n回复本条「批准」或「拒绝」。任务 ${taskId.slice(0, 8)}`;
- enqueue(to, body, {taskId, kind: 'approval', ref: taskId});
-}
-
-/** A work request one of the owner's standing grants covers starts at once instead of waiting for him (grants.ts);
- *  returns the grant's name, or '' when none covers it (then announce it as before). */
-export async function startGranted(taskId: string, space: string) {
- const g = grantRequest(taskId);
- if (!g) return '';
- event('approval', `按预先授权「${g.name}」直接批准了请求`, space, taskId);
- await spaceInit(space);
- return g.name;
-}
-
-
-const REQUEST_EXPIRE_MS = 48 * 3600e3;
-const WAITING_REQUESTS_SQL = "SELECT t.*,MIN(o.created) first_notice,COUNT(o.id) notices FROM tasks t JOIN outbox o ON o.task_id=t.id AND o.kind='approval' "
- + "WHERE t.status='awaiting_approval' GROUP BY t.id";
-export function sweepRequests() {
- const rows = db.prepare(WAITING_REQUESTS_SQL).all() as any[];
- for (const t of rows) {
-  const age = Date.now() - Date.parse(t.first_notice);
-  if (age >= REQUEST_EXPIRE_MS) expireRequest(t);
- }
-}
-function expireRequest(t: any) {
- db.prepare("UPDATE tasks SET status='cancelled',error=?,updated=? WHERE id=? AND status='awaiting_approval'").run('两天内没有得到批准，已自动关闭', now(), t.id);
- event('task', '请求两天内没有得到批准，已自动关闭', t.space_id, t.id);
- const o = origin(t);
-
- if (!o.chatId || o.test || o.isOwner || !o.isPrivate) return;
- enqueue(o, `这项请求暂时没有处理，已关闭：「${short(t.title, 40)}」。还需要的话请再说一声。`, {taskId: null, kind: 'notice'});
-}
-
-export function answerQuestion(id: string, answer: string) {
- const q: any = db.prepare('SELECT * FROM questions WHERE id LIKE ?').get(id + '%');
- if (!q) throw fail('没有这个问题', 404);
- if (q.answer !== null) throw fail('这个问题已经回答过了', 409);
- db.prepare('UPDATE questions SET answer=? WHERE id=?').run(answer.slice(0, 10000), q.id);
- event('answer', '本人已回复任务问题', null, q.task_id);
- return q;
-}
 
 const findTask = (id: string, statuses: string[]) => {
  if (String(id || '').length < 6) throw fail('任务 id 至少 6 位前缀');
@@ -139,10 +43,10 @@ const findTask = (id: string, statuses: string[]) => {
 
 // Same transitions as the dashboard buttons.
 const OPS: Record<string, string[]> = {
- approve: ['awaiting_approval'], reject: ['awaiting_approval'],
- pause: ['queued', 'scheduled', 'running', 'blocked', 'awaiting_approval'],
+ approve: ['awaiting_approval', 'paused', 'blocked'], reject: ['awaiting_approval'],
+ pause: ['queued', 'scheduled', 'running', 'blocked'],
  cancel: ['queued', 'scheduled', 'running', 'blocked', 'awaiting_approval', 'paused'],
- resume: ['blocked', 'paused', 'awaiting_approval'],
+ resume: ['blocked', 'paused'],
 };
 
 const PENDING_LIST_LIMIT = 40;
@@ -151,9 +55,6 @@ const PENDING_HINT = '单项操作（如合并 PR）：action=op id approve=true
 const WAKES_HOW = '30 分钟以后的唤醒由 Cryochamber（长期唤醒舱）负责，更近的由内置调度器负责；舱没按时叫醒的，内置调度器 10 分钟后补上';
 const EXECUTOR_NOTE = '已经开始的任务（包括定时唤醒、暂停后继续的）留在原来的执行器，保持会话连贯；新任务用顺序里第一个可用的执行器，它不可用时依次由后面的接手';
 const RECENT_EXECUTOR_MS = 7 * 86400e3;
-
-/** Who changed a value, for the event log: the owner, or the main-company member whose task it is (runtime sets configBy). */
-export const changedBy = (w: any) => w?.task?.configBy ? `成员 ${w.task.configBy} ` : '本人';
 
 // Who a waiting request came from: a CLI friend, the sender, or the surface it came in on.
 function requester(t: any) {
@@ -185,7 +86,7 @@ function pendingList() {
 
 async function taskAction(b: any) {
  const op = String(b.op || '');
- if (!OPS[op]) throw fail('op 只能是 approve / reject / pause / cancel / resume');
+ if (!Object.hasOwn(OPS, op)) throw fail('op 只能是 approve / reject / pause / cancel / resume');
  const t = findTask(String(b.id || b.taskId || ''), OPS[op]);
  if (op === 'approve' || op === 'reject') decide(t, op === 'approve');
  else if (op === 'pause' || op === 'cancel') {
@@ -193,7 +94,8 @@ async function taskAction(b: any) {
   await stopTask(t.id);
   event('task', op === 'pause' ? '本人在对话里暂停了任务' : '本人在对话里取消了任务', t.space_id, t.id);
  } else {
-  db.prepare("UPDATE tasks SET status='queued',approved=?,error='',updated=? WHERE id=?").run(now(), now(), t.id);
+  if (!t.approved) throw fail('任务需要本人先批准', 409);
+  db.prepare("UPDATE tasks SET status='queued',error='',updated=? WHERE id=?").run(now(), t.id);
   event('task', '本人在对话里让任务继续', t.space_id, t.id);
   kick();
  }
@@ -411,133 +313,10 @@ export async function ownerDesk(w: any, b: any) {
  if (b.action === 'grant') return grantAction(w.task, b);
  if (b.action === 'settings') return settingsAction(w, b, changedBy(w));
  if (b.action === 'wakes') return {...longWakeStatus(), how: WAKES_HOW};
- if (b.action === 'secret') return secretAction(w, b);
+ if (b.action === 'secret') return await secretAction(w, b);
+ if (b.action === 'mcp') return await mcpAction(w, b);
  if (b.action === 'extension') return await extensionAction(w, b);
  if (b.action === 'self_code') return await selfCodeAction(w, b);
  if (b.action === 'executor') return b.use !== undefined || b.unroute !== undefined ? await assignAction(w, b) : executorAction(w, b);
  throw fail('未知操作');
-}
-
-// ---------------------------------------------------------------------------------------------
-// Settings the owner may change by talking to Herald (action=settings). Each entry: what it is, how to validate a
-// new value, and how to read and write it. Credentials, connections, isolation and the hard safety rules (deletions,
-// approval of paid or modifying work requested by others, disclosure between companies) are deliberately not here.
-// ---------------------------------------------------------------------------------------------
-type Setting = {desc: string, check: (v: any) => any, get: () => any, set: (v: any) => void};
-const int = (lo: number, hi: number) => (v: any) => {
- const n = Number(v);
- if (!Number.isInteger(n) || n < lo || n > hi) throw fail(`要是 ${lo}–${hi} 的整数`);
- return n;
-};
-const oneOf = (...xs: string[]) => (v: any) => {
- if (!xs.includes(String(v))) throw fail(`只能是 ${xs.join(' / ')}`);
- return String(v);
-};
-const bool = (v: any) => {
- if (v === true || v === 'true' || v === '开' || v === 'on') return true;
- if (v === false || v === 'false' || v === '关' || v === 'off') return false;
- throw fail('要是 true 或 false');
-};
-const collab = (k: string, desc: string, check: (v: any) => any): [string, Setting] => [
- `collab.${k}`,
- {desc, check, get: () => (collabSettings() as any)[k], set: v => saveCollabSettings({[k]: v})},
-];
-const effort = oneOf('low', 'medium', 'high', 'xhigh', 'max');
-// A Feishu emoji code (GLANCE, OK, THUMBSUP…).
-const emojiCode = (v: any) => {
- if (!/^[A-Za-z_]{2,40}$/.test(String(v))) throw fail('飞书表情代码，如 GLANCE、OK、THUMBSUP');
- return String(v);
-};
-const aliasList = (v: any) => {
- const a = Array.isArray(v) ? v : String(v).split(/[,，、\s]+/);
- const x = a.map(String).map(s => s.trim()).filter(Boolean);
- if (!x.length || x.length > 20) throw fail('1–20 个称呼');
- return x;
-};
-const ownerAliasList = (v: any) => {
- const a = typeof v === 'string' ? JSON.parse(v) : v;
- if (!Array.isArray(a) || a.length > 10) throw fail('列表，最多 10 项；每项 {platform, senderId}');
- return a.map((x: any) => {
-  if (!x || typeof x !== 'object' || !String(x.senderId || '').trim()) throw fail('每项要有 senderId');
-  return {platform: String(x.platform || 'feishu'), ...(x.appId ? {appId: String(x.appId)} : {}), senderId: String(x.senderId).trim()};
- });
-};
-const briefTime = (v: any) => {
- if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(String(v))) throw fail('格式 HH:MM');
- return String(v);
-};
-const mainExecutor = (v: any) => {
- const id = String(v);
- if (!harnessOf(id)) throw fail(`只能是 ${harnessOrder().join(' / ')}`);
- if (!harnessOf(id)!.ready().ok) throw fail(`${harnessOf(id)!.label} 还不能用`);
- return id;
-};
-const executorOrder = (v: any) => {
- const a = (Array.isArray(v) ? v : String(v).split(/[,，\s→>]+/)).map(String).filter(Boolean);
- if (!a.length || a.some(x => !harnessOf(x))) throw fail(`列表里只能有 ${harnessOrder().join(' / ')}`);
- return a;
-};
-const SETTINGS: Record<string, Setting> = Object.fromEntries([
- collab('qaEffort', '问答（只读）任务的思考强度', effort),
- collab('workEffort', '工作任务的思考强度', effort),
- collab('maxParallel', '同时运行的任务数上限', int(1, 6)),
- collab('maxOutputTokens', '单次答复的最大输出 token', int(1000, 32000)),
- collab('botRepliesPerHour', '每个群每小时最多回复其他机器人几次（一次运行花费每满 2 美元多算一次）', int(0, 60)),
- collab('contextMessages', '每条消息带上的最近聊天条数', int(5, 80)),
- collab('rotateTokens', '会话上下文超过多少 token 就换新会话（保留交接）', int(40000, 900000)),
- collab('pollSeconds', '群消息巡检间隔（秒）', int(30, 1800)),
- collab('compactMinutes', '会话闲置多少分钟后整理知识并压缩（0 关闭）', int(0, 58)),
- collab('compactMinTokens', '会话至少多少 token 才压缩', int(5000, 500000)),
- collab('episodeMinutes', '同一话题的连续消息合并的时间窗（分钟）', int(1, 1440)),
- collab('implicitReplies', '没被 @ 时是否也可以接话（旁听）', bool),
- collab('ambientMinutes', `没人提到 ${AGENT} 时，同一个群至少隔几分钟合并旁听一次（0 关闭）`, int(0, 240)),
- collab('ambientDailyMax', '每个群每天最多合并旁听几次', int(0, 200)),
- collab('ackEmoji', '接手任务时点的表情（飞书表情代码）', emojiCode),
- collab('okEmoji', '对「收到/好的」这类确认点的表情（飞书表情代码）', emojiCode),
- collab('socialEmoji', '对问候、感谢、夸奖点的表情（飞书表情代码）', emojiCode),
- collab('aliases', `群里哪些称呼算在叫 ${AGENT}（列表）`, aliasList),
- ['preferences.briefTime', {
-  desc: `每日简报时间（${TZ_LABEL} HH:MM）`, check: briefTime,
-  get: () => getSetting('preferences', {})?.briefTime, set: v => setSetting('preferences', {...getSetting('preferences', {}), briefTime: v}),
- }],
- ['ownerAliases', {
-  desc: '群里被当作本人一样放行个人资料查询的人（列表，{platform, senderId}）；只有本人能改',
-  check: ownerAliasList, get: () => getSetting('ownerAliases', []), set: v => setSetting('ownerAliases', v),
- }],
- ['ownerDirectGithub', {
-  desc: '本人发起的工作任务中，GitHub 合并 PR / 改 CI / 提交默认分支是否直接执行（默认开启；邀请协作者和公开仓库仍需逐项批准）；只有本人能改',
-  check: bool, get: () => getSetting('ownerDirectGithub', true) !== false, set: v => setSetting('ownerDirectGithub', v),
- }],
- ['executor.main', {
-  desc: '主执行器：新任务由谁执行（执行器顺序里的第一个）；已开始的任务留在原执行器', check: mainExecutor,
-  get: () => mainHarness(), set: v => setHarnessOrder([v, ...harnessOrder().filter(x => x !== v)]),
- }],
- ['executor.order', {
-  desc: '执行器顺序：第一个可用的执行新任务，它不可用（额度用完、模型服务故障、误拦）时依次由后面的接手（列表）', check: executorOrder,
-  get: () => harnessOrder(), set: v => setHarnessOrder(v),
- }],
-] as [string, Setting][]);
-
-const SETTINGS_ALSO = '朋友账号（action=friend）、执行器（action=executor）、规则（rule_add）、成员授权（member_work）有各自的操作；凭据、连接和安全底线（不删东西、他人付费或修改要批准、跨公司保密）不能通过对话修改';
-
-function settingsAction(w: any, b: any, by = '本人') {
- // Extensions add their own keys (extensions.ts); a core key is never replaced.
- // Extension budget keys sit after the brief time, the others at the end (the order settings were always listed in).
- const ext = Object.entries({...harnessSettings(), ...extensionSettings()}).filter(([k]) => !SETTINGS[k]);
- const core = Object.entries(SETTINGS), at = core.findIndex(([k]) => k === 'preferences.briefTime') + 1;
- const settings: Record<string, Setting> = Object.fromEntries([
-  ...core.slice(0, at),
-  ...ext.filter(([k]) => k.startsWith('budgets.')),
-  ...core.slice(at),
-  ...ext.filter(([k]) => !k.startsWith('budgets.')),
- ]);
- const all = () => Object.fromEntries(Object.entries(settings).map(([k, s]) => [k, {value: s.get(), desc: s.desc}]));
- if (!b.key) return {settings: all(), also: SETTINGS_ALSO};
- const key = String(b.key), s = settings[key];
- if (!s) throw fail(`没有这个设置：${key}。可改的有：${Object.keys(settings).join('、')}`, 404);
- if (b.value === undefined) return {key, value: s.get(), desc: s.desc};
- const before = s.get(), value = s.check(b.value);
- s.set(value);
- event('config', `${by}在对话里修改设置 ${key}：${JSON.stringify(before)} → ${JSON.stringify(value)}`);
- return {ok: true, key, before, after: s.get()};
 }

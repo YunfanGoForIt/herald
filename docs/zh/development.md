@@ -50,7 +50,7 @@ scripts/check        # 输出 "check: OK"，或最多 40 行问题
 - 对 `core/*.mjs`、`core/*/*.mjs`、`channels/*/*.mjs`、`mcp/*.mjs`、`prompts/*.mjs`、`image/*.mjs`、`extensions/*/cli.mjs`、`extensions/*/cli.owner.mjs`、`harnesses/*/*.mjs` 跑 `node --check`；
 - 引用规则：`extensions/`、`harnesses/`、`channels/*`（`channels/cli` 除外）下的 `.ts`、`.mjs` 引用 `core/`、`channels/`、`harnesses/`、`extensions/`、`prompts/`、`mcp/` 时，除了 `core/sdk.ts` / `core/sdk-base.ts` 一律报出（`SDK only: …`）；服务端代码引用 `web/` 报出；看板部件引用 `web/sdk` 以外的模块报出。
 
-它需要 `node_modules`（`pnpm install`）。它只查仓库里面的东西：经 `HERALD_EXTENSIONS` 加载的扩展要自己跑 `tsc`（见 [extensions.md](extensions.md) 第 2.4 节）。
+它需要 `node_modules`（`pnpm install`）。它只查仓库里面的东西：经 `HERALD_EXTENSIONS` 加载的扩展使用 `node scripts/sdk.mjs check <目录>` 验证（见 [extensions.md](extensions.md) 第 2.4 节）。
 
 ## 在本机跑服务
 

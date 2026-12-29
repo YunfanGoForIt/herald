@@ -41,7 +41,8 @@ function load() {
  return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
 }
 
-export const profile = merge(defaults, load());
+const configured = load();
+export const profile = merge(defaults, configured);
 export const AGENT = profile.agent.name, OWNER = profile.owner.name, TZ = profile.timezone.id, TZ_LABEL = profile.timezone.label;
 /** The owner as prompts introduce him: "name（nickname）" when a different nickname is set. */
 export const OWNER_FULL = OWNER + (profile.owner.nickname && profile.owner.nickname !== OWNER ? `（${profile.owner.nickname}）` : '');
@@ -84,3 +85,18 @@ export const utcLabel = () => { const o = tzOffset(); return `UTC${o < 0 ? '-' :
  *  look for it. Existing keys keep working whatever prefix they were issued with (they are looked up by hash). */
 export const CLI_KEY_PREFIX = String(profile.cli?.keyPrefix || 'hrd_');
 export const CLI_KEY_RE = CLI_KEY_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** Operating mode: 'personal' (single owner) or 'team' (multi-user RBAC & workspace portal). */
+export const MODE = (process.env.HERALD_MODE || profile.mode || 'personal') === 'team' ? 'team' : 'personal';
+export const IS_TEAM = MODE === 'team';
+/** Labels for the public sign-in page and extension UIs. */
+export const ORG = String(profile.orgName || AGENT);
+export const TAGLINE = String(profile.tagline || (IS_TEAM ? `${ORG} 团队工作台` : `${OWNER ? OWNER + '的' : ''}个人智能体`));
+export const resolvedAgentName = () => AGENT;
+/** Explicit admin identifiers from profile.admins (emails, usernames, or external IDs). */
+export const ADMINS = Array.isArray(profile.admins) ? profile.admins.map(String) : [];
+/** Primary dashboard HTTP port. */
+export const HERALD_PORT = Number(process.env.HERALD_PORT || process.env.HERALD_PORT || profile.port || 18760);
+if (!Number.isInteger(HERALD_PORT) || HERALD_PORT < 0 || HERALD_PORT > 65535) throw new Error('Invalid dashboard port');
+if (!configured.publicUrl) profile.publicUrl = `http://127.0.0.1:${HERALD_PORT}`;
+/** Optional external config/policy directory (e.g. mounted read-only in enterprise deployments). */
+export const HERALD_ETC_DIR = process.env.HERALD_ETC_DIR || '';

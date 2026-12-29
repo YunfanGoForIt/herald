@@ -12,6 +12,7 @@ test("an extension's MCP servers reach the tasks of their audience, after config
  process.env.HERALD_KEY = join(dir, 'test.key');
  writeFileSync(process.env.HERALD_KEY, randomBytes(32));
  const {db} = await import('../core/store.ts');
+ await import('../channels/cli/guest.ts');
  t.after(() => db.close());
  const {extensions} = await import('../core/extensions.ts');
  const {mcpServersFor} = await import('../core/container/mcp.ts');

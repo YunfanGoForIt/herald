@@ -1,40 +1,30 @@
 name: CI
-
 on:
   push:
-    branches: [main]
+    branches: [main, 'v*']
   pull_request:
-
 permissions:
   contents: read
-
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  check:
+  verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-
-      # package.json has no "packageManager" field; the lockfile is v9 and pnpm-workspace.yaml uses allowBuilds, so pnpm 10.
       - uses: pnpm/action-setup@v4
         with:
           version: 10
-
-      # package.json engines: node >= 26.13.0 (.nvmrc pins the major version).
       - uses: actions/setup-node@v4
         with:
-          node-version-file: .nvmrc
+          node-version: '26'
           cache: pnpm
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      # scripts/check runs tsc from node_modules, so it must come after the install.
-      - name: Check (types, SDK-only imports, .mjs syntax)
+      - run: pnpm install --frozen-lockfile
+      - name: Check types, component boundaries, syntax, egress and integration tests
         run: scripts/check
-
-      - name: Test
-        run: node --test tests/*.test.mjs
+      - run: pnpm exec vite build
+      - name: Audit locked dependencies
+        run: pnpm audit --audit-level=high
