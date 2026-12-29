@@ -19,7 +19,7 @@ import {join} from 'node:path';
 import {root, getSetting, setSetting, event} from '../store.ts';
 import {requireApproval,fingerprint,clip} from '../access/approvals.ts';
 import {profile,AGENT,OWNER} from '../profile.mjs';
-import {ownerSpoke,memberWork,taskAudience,taskOrigin} from '../access/index.ts';
+import {ownerApproved,ownerSpoke,memberWork,taskAudience,taskOrigin} from '../access/index.ts';
 import {enqueue} from '../conversation/collab.ts';
 import {ownerInbox} from '../broker/desk.ts';
 
@@ -130,7 +130,7 @@ export async function githubTool(w:any,b:any){
  const action=String(b.action||'get'),path=String(b.path||'');
  if(!['get','post','patch','put'].includes(action))throw fail(action==='delete'?`${AGENT} 不做任何 GitHub 删除操作（代码里写死），需要删除请${OWNER}自己操作`:'action 只能是 get、post、patch、put',action==='delete'?403:400);
  if(!path.startsWith('/')||path.includes('..')||path.length>500||path.includes('?'))throw Object.assign(new Error('path 为 /repos/<owner>/<仓库>/... 形式的 API 路径，查询参数放 query'),{statusCode:400});
- const owner=ownerSpoke(w.task),write=action!=='get',token=tokenFor(path),data=b.data&&typeof b.data==='object'?b.data:{};
+ const owner=ownerSpoke(w.task)||ownerApproved(w.task),write=action!=='get',token=tokenFor(path),data=b.data&&typeof b.data==='object'?b.data:{};
  const no=never(action,path,data);if(no)throw fail(no);
  if(write){
   if(!owner)throw fail(`GitHub 写操作（${OWNER}的账号）只接受${OWNER}本人的请求`);

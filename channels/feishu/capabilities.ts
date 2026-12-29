@@ -14,6 +14,6 @@ defineCapabilities({
   return m === 'GET' || authorizedWork(t) ? null : '原生 OpenAPI 的写入只在本人的已授权工作中执行';
  }},
  'lark.write': {who: '已授权的工作（下载除外）', check: (t, c) => authorizedWork(t) || c.download ? null : `写操作只在已授权工作中执行；他人请求请用 request_work 提交给${OWNER}`},
- 'lark.highRisk': {who: '本人授权的工作', check: (t, c) => ownerReleased(t) ? null : `该操作风险等级为 ${c.risk || '未知'}，需要${OWNER}明确批准：用 send_message question=true 说明要做什么`},
+ 'lark.highRisk': {who: '已授权的工作（含本人批准与成员办事）', check: (t, c) => authorizedWork(t) ? null : `该操作风险等级为 ${c.risk || '未知'}，需要${OWNER}明确批准：用 send_message question=true 说明要做什么`},
  'lark.ownerPrivateChats': {who: '本人', check: t => taskOrigin(t).isOwner || ownerAlias(taskOrigin(t)) ? null : `群聊中的他人请求不能读取${OWNER}的私聊`},
 });

@@ -4,7 +4,7 @@
 // Entry points: larkTool (tool 'lark', one lark-cli command for a task) and larkRisk, used by channel.ts; larkSpaceOf.
 import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {db, root, credential, getSetting, sessionHome, attachmentsFor, readFileIn, taskRoots, AGENT, OWNER, profile, ownerReleased, ownerAlias, taint, must} from '../../core/sdk.ts';
+import {db, root, credential, getSetting, sessionHome, attachmentsFor, readFileIn, taskRoots, AGENT, OWNER, profile, authorizedWork, ownerReleased, ownerAlias, taint, must} from '../../core/sdk.ts';
 import {isP2P} from './feishu.ts';
 import {larkDownload} from './lark.ts';
 import {runLark} from './lark.ts';
@@ -184,7 +184,7 @@ export async function larkTool(w: any, body: any) {
  let dlArgs = [...args];
  if (download) keepOutputName(dlArgs);
  // Owner-approved work may hand local files to the CLI (--file / @path): they are copied into the CLI's working directory first.
- const released = ownerReleased(w.task);
+ const released = ownerReleased(w.task) || authorizedWork(w.task);
  let inputs: {path: string, name: string}[] = [];
  if (released) inputs = localInputs(w.task, dlArgs);
  const fileToken = fileTokenCommand(args);

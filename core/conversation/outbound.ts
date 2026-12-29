@@ -81,15 +81,15 @@ const LEAKS:[string,RegExp][]=[
  ['平台访问细节',new RegExp(`平台凭据|platform credential|${TERMS?TERMS+'|':''}宿主机给的${PLATFORMS?`|${SELF}[^。！？\\n]{0,20}(?:${PLATFORMS})[^。！？\\n]{0,20}(?:凭据|token|令牌|登录态|AccessKey|\\bAK\\b|额度|配额|预算|余额)`:''}`,'i')],
 ];
 
-const ECHO_WINDOW_MS=10*60e3;
-const ECHO_SHARE=0.7;
+const ECHO_WINDOW_MS=3*60e3;
+const ECHO_SHARE=0.88;
 function echoOfSibling(o:any,body:string,opts:any){
  if((opts.kind||'result')!=='result'||!o?.chatId||o.isPrivate||isOwnerDestination(o)||opts.attachments?.length)return false;
  const mine=bigrams(body);
  if(mine.size<MIN_COMPARED_BIGRAMS)return false;
  const since=new Date(Date.now()-ECHO_WINDOW_MS).toISOString();
  const rows=db.prepare("SELECT body FROM outbox WHERE json_extract(origin,'$.chatId')=? AND coalesce(json_extract(origin,'$.threadId'),'')=? AND (task_id IS NULL OR task_id!=?) AND status IN ('sent','pending','sending','unknown') AND created>=? LIMIT 40").all(o.chatId,o.threadId||'',opts.taskId??'',since) as any[];
- return rows.some(r=>sharedShare(mine,bigrams(r.body))>=ECHO_SHARE);
+ return rows.some(r=>{const other=bigrams(r.body);return sharedShare(mine,other)>=ECHO_SHARE&&sharedShare(other,mine)>=ECHO_SHARE;});
 }
 export function isOwnerDestination(o:any){
  return !!(o?.privateOnly||o?.ownerDM||(o?.isPrivate&&o.senderId&&o.senderId===credential(o.configSpace,o.platform)?.ownerId));

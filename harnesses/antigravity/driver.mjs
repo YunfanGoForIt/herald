@@ -100,6 +100,12 @@ const {system, update} = sessionSystem(rules, join(agyState, 'system.json'), !re
 writeFileSync(join(gem, 'AGENTS.md'), system, {mode: 0o600});
 
 // Every tool call that touches files/shell goes through Herald's MCP server (container-isolated).
+// Remote HTTP MCP servers provided by extensions (e.g. multi-connection services) are attached alongside it.
+const remoteMcp = Object.fromEntries(
+ (task.mcpServers || [])
+  .filter(m => m?.name && m.url && m.name !== 'herald')
+  .map(m => [m.name, {serverUrl: m.url, headers: m.headers || {}}]),
+);
 const mcpConfig = {
  mcpServers: {
   herald: {
@@ -110,6 +116,7 @@ const mcpConfig = {
     HERALD_PROFILE: profileEnv().HERALD_PROFILE || '',
    },
   },
+  ...remoteMcp,
  },
 };
 const mcpConfigPath = join(gem, 'config', 'mcp_config.json');

@@ -15,7 +15,7 @@ import {dirname, join, relative, resolve} from 'node:path';
 import {promisify} from 'node:util';
 import {event, now, root} from '../store.ts';
 import {AGENT, OWNER, profile} from '../profile.mjs';
-import {ownerSpoke} from '../access/index.ts';
+import {ownerApproved, ownerSpoke} from '../access/index.ts';
 import {requireApproval} from '../access/approvals.ts';
 import {sessionHome, workspaceOf} from '../container/files.ts';
 import {enqueue} from '../conversation/collab.ts';
@@ -370,7 +370,7 @@ function scheduleRestartWatchdog(backupDir?: string, manifest?: BackupManifest) 
 
 export async function selfCodeAction(w: any, b: any) {
  const t = w.task;
- if (!ownerSpoke(t) || t.mode !== 'work' || !t.approved) {
+ if (!(ownerSpoke(t) || ownerApproved(t)) || t.mode !== 'work' || !t.approved) {
   throw fail(`只有${OWNER}发起的已授权工作任务可以管理或部署自身代码`, 403);
  }
  if ((profile as any).selfDeploy === false) {
@@ -474,6 +474,7 @@ export async function selfCodeAction(w: any, b: any) {
    sha256: check.sha256.slice(0, 16),
    checkOutput: check.checkOutput,
    restarting: b.restart !== false,
+   note: '已更新线上代码（未自动推送 GitHub；如需同步仓库，请再用 git_remote / github 提交推送）。',
   };
  }
 

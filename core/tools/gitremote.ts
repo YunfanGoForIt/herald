@@ -10,9 +10,12 @@ import {execFile} from 'node:child_process';
 import {readFileSync,existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {randomBytes} from 'node:crypto';
-import {root} from '../store.ts';
+import {root,event,getSetting} from '../store.ts';
 import {sessionHome} from '../container/files.ts';
-import {profile,OWNER} from '../profile.mjs';
+import {profile,OWNER,AGENT} from '../profile.mjs';
+import {ownerApproved,ownerSpoke} from '../access/index.ts';
+import {enqueue} from '../conversation/collab.ts';
+import {ownerInbox} from '../broker/desk.ts';
 
 const GATEWAY='172.30.77.1',PORT=2222,GITLAB=String(profile.gitlab.host||'').replace(/^https?:\/\//,'').replace(/[:/].*$/,''),TARGET=GITLAB+':22';
 const inIntranet=(host:string)=>(profile.network.intranetHosts||[]).some((h:string)=>host===h||host.endsWith('.'+h));
@@ -26,6 +29,10 @@ const HOSTS:Record<string,{keys:string,port:number,alias:string,label:string}>={
 // One git operation at a time per local repository (a second sync waits instead of writing alongside).
 const locks=new Map<string,Promise<unknown>>();
 const PROTECTED=/^(main|master|develop|release.*|prod.*|production|stable|hotfix.*)$/i;
+/** True when this task may push directly (non-force) to protected branches on the given host. */
+export function canPushProtectedBranch(task:any,host:string):boolean{
+ return host==='github'&&(ownerSpoke(task)||ownerApproved(task))&&getSetting('ownerDirectGithub',true)!==false;
+}
 
 export function startGitForwarder(){
  if(GITLAB){const server=net.createServer(client=>{
@@ -59,14 +66,16 @@ export async function gitRemoteTool(w:any,b:any){
  const ref=b.ref!==undefined?String(b.ref):'';if(ref&&!/^[\w./-]{1,200}$/.test(ref)||ref.includes('..'))throw Object.assign(new Error('ref 不合法'),{statusCode:400});
  const filter=b.filter?String(b.filter):'';if(filter&&!/^(blob:none|blob:limit=\d+[kmg]?|tree:0)$/.test(filter))throw Object.assign(new Error('filter 只支持 blob:none、blob:limit=<大小>、tree:0'),{statusCode:400});
  const paths=Array.isArray(b.paths)?b.paths.map(String):[];if(paths.length>50||paths.some((x:string)=>!/^[\w.@+/-]{1,200}$/.test(x)||x.includes('..')||x.startsWith('/')))throw Object.assign(new Error('paths 为仓库内的相对目录列表'),{statusCode:400});
- let cmd:string[]=[];
+ let cmd:string[]=[],isProtected=false;
  if(action==='clone')cmd=['clone',...(b.depth?['--depth',String(Math.max(1,Math.min(10000,Number(b.depth)||1)))]:[]),...(ref?['--branch',ref]:[]),...(filter?[`--filter=${filter}`]:[]),...(paths.length?['--no-checkout']:[]),'--',url,dir];
  else if(action==='ls-remote')cmd=['ls-remote','--',url,...(ref?[ref]:[])];
  else if(action==='fetch')cmd=['-C',dir,'fetch','--',url,ref?`+refs/heads/${ref}:refs/remotes/origin/${ref}`:'+refs/heads/*:refs/remotes/origin/*'];
  else if(action==='push'){
-  // Pushing uses the owner's identity: authorised work only, feature branches only, never forced.
+  // Pushing uses the owner's identity: authorised work only, never forced. Protected branches require owner GitHub direct mode.
   if(!(w.task.mode==='work'&&w.task.approved))throw Object.assign(new Error(`push 只在${OWNER}授权的工作中执行`),{statusCode:403});
-  if(!ref||PROTECTED.test(ref))throw Object.assign(new Error('push 需要指定功能分支（ref），不能推送到 main/master/release/prod 等受保护分支；合并请走 MR'),{statusCode:403});
+  if(!ref)throw Object.assign(new Error('push 需要指定目标分支（ref）'),{statusCode:400});
+  isProtected=PROTECTED.test(ref);
+  if(isProtected&&!canPushProtectedBranch(w.task,host))throw Object.assign(new Error('不能推送到 main/master/release/prod 等受保护分支；请推功能分支并走 MR/PR（本人 GitHub 任务在开启 ownerDirectGithub 时可直推）'),{statusCode:403});
   cmd=['-C',dir,'push','--',url,`HEAD:refs/heads/${ref}`];
  }
  const tmp='/tmp/k';
@@ -100,5 +109,9 @@ if [ "$ACTION" = clone ] && [ -n "$PATHS" ]; then cd "$DEST" && printf '%s\\n' "
  const exec1=()=>new Promise<{code:number,out:string}>(resolve=>{const p=execFile('docker',['run','--rm','-i','--init','--name',name,'--network','herald-internal','--read-only','--tmpfs','/tmp:rw,noexec,mode=1777,size=64m','--cap-drop','ALL','--security-opt','no-new-privileges','--pids-limit','128','--memory','1g','--cpus','1',...mounts,...env,'herald-git:1','sh','-c',script,'sh',hosts,...cmd],{timeout:Math.min(3600,Math.max(30,Number(b.timeoutSeconds)||900))*1000,maxBuffer:8*1024*1024},(e:any,stdout,stderr)=>{if(e?.killed)execFile('docker',['rm','-f',name],()=>{});resolve({code:e?(e.code??1):0,out:`${stdout}${stderr?'\n'+stderr:''}`.split(key).join('[redacted]')});});p.stdin?.end(key);});
  const job=(previous||Promise.resolve()).catch(()=>{}).then(exec1);if(lockKey){locks.set(lockKey,job);void job.finally(()=>{if(locks.get(lockKey)===job)locks.delete(lockKey);});}
  const started=Date.now(),r=await job;
+ if(action==='push'&&isProtected&&r.code===0){
+  event('github',`本人任务直推 GitHub 受保护分支 ${repo}@${ref}`,w.space_id,w.task_id);
+  enqueue(ownerInbox(),`本人任务直推 GitHub 分支：${repo} → ${ref}（任务 ${w.task_id.slice(0,8)}，${AGENT}）`,{kind:'notice',taskId:w.task_id});
+ }
  return {exitCode:r.code,elapsedSeconds:Math.round((Date.now()-started)/1000),repo,dir:action==='ls-remote'?undefined:dir,output:r.out.replace(/ssh:\/\/git@172\.30\.77\.1:2222\//g,`git@${GITLAB}:`).replace(/ssh:\/\/git@172\.30\.77\.1:2223\//g,'git@github.com:').replace(/^\*\*.*$/gm,'').trim().slice(-30000)};
 }

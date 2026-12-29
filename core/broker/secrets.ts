@@ -7,9 +7,14 @@
 //   match=<its first characters>: the server takes the value from the request, the model does not write it out again.
 // - Read only by server code: `secret('<name>', '<field>')` in the SDK (field 'value' when left out). The install approval
 //   lists the names an extension reads.
+import {existsSync, readFileSync, realpathSync, rmSync, statSync} from 'node:fs';
+import {relative, resolve} from 'node:path';
 import type {FastifyInstance} from 'fastify';
 import {credential, db, event, getSetting, now, saveCredential, setSetting} from '../store.ts';
-import {ownerSeat, ownerSpoke} from '../access/index.ts';
+import {ownerApproved, ownerSpoke} from '../access/index.ts';
+import {sessionHome, workspaceOf} from '../container/files.ts';
+import {enqueue} from '../conversation/collab.ts';
+import {ownerInbox} from './desk.ts';
 import {profile} from '../profile.mjs';
 
 const fail = (m: string, c = 400) => Object.assign(new Error(m), {statusCode: c});
@@ -102,26 +107,86 @@ export function removeSecret(nameIn: any, how: string) {
  return {ok: true, removed: name};
 }
 
-/** owner_config action=secret. Declaring a form is open to any task the owner started (it holds no value); the rest needs
- *  his own seat. Values never go out. */
+const MAX_SECRET_FILE_BYTES = 64 * 1024;
+function resolveTaskFile(t: any, p: string): string {
+ const raw = String(p || '').trim();
+ if (!raw || raw.includes('\0')) throw fail(`无效文件路径：${p}`);
+ const ws = workspaceOf(t), sess = sessionHome(t);
+ let base: string, sub: string;
+ if (raw === '/session' || raw.startsWith('/session/')) { base = sess; sub = raw.slice('/session'.length).replace(/^\/+/, ''); }
+ else if (raw === '/workspace' || raw.startsWith('/workspace/')) { base = ws; sub = raw.slice('/workspace'.length).replace(/^\/+/, ''); }
+ else { base = ws; sub = raw; }
+ if (!existsSync(base)) throw fail(`任务目录不存在：${base}`);
+ const candidate = resolve(base, sub);
+ if (!existsSync(candidate)) throw fail(`找不到文件：${raw}`, 404);
+ const realBase = realpathSync(base), real = realpathSync(candidate), rel = relative(realBase, real);
+ if (!rel || rel.startsWith('..')) throw fail(`文件路径越界：${raw}`, 403);
+ const st = statSync(real);
+ if (!st.isFile() || st.size > MAX_SECRET_FILE_BYTES) throw fail(`不是普通文件或超过 64 KB 上限：${raw}`, 400);
+ return real;
+}
+function dotGet(obj: any, path: string): any {
+ let cur = obj;
+ for (const k of String(path || '').split('.').filter(Boolean)) {
+  if (cur == null || typeof cur !== 'object') return undefined;
+  cur = cur[k];
+ }
+ return cur;
+}
+
+/** owner_config action=secret. Owner-initiated or owner-approved tasks may manage credentials (DM or group).
+ *  op=save accepts `file` (with optional jsonKey/jsonMap, auto-deleted unless keepFile=true), `values`/`value`, or
+ *  `match` (extracted from the task prompt). Secret values are never returned or logged. */
 export function secretAction(w: any, b: any) {
  const t = w.task, op = String(b.op || 'list');
- let o: any = {};
- try { o = JSON.parse(t.origin || '{}'); } catch {}
- if (!ownerSpoke(t)) throw fail('只有本人自己发起的任务能管理凭据', 403);
- const seat = ownerSeat(o) || o.platform === 'dashboard';
- // Dropping a field deletes its saved value, so that part needs his own seat too.
- if (op === 'define' && (seat || !b.drop?.length)) return define(b, t.id);
- if (!seat) throw fail('群里只能用 op=define 加字段；查看、保存、删除凭据只在本人私聊、看板或本人命令行里', 403);
+ if (!ownerSpoke(t) && !ownerApproved(t)) throw fail('只有本人发起或本人亲自批准的任务能管理凭据', 403);
+ if (op === 'define') return define(b, t.id);
  if (op === 'list') return {secrets: listSecrets(), how: '扩展里用 SDK 的 secret(\'<名字>\', \'<字段>\') 读取；值不会返回给任务'};
  if (op === 'remove') return removeSecret(b.name, '本人在对话里');
  if (op !== 'save') throw fail('op 只能是 list / define / save / remove');
+ const notifySaved = (keys: string[], how: string) => {
+  const to = ownerInbox();
+  if (to) enqueue(to, `凭据 ${b.name} 已更新（${how}；字段：${keys.join('、')}；值未进入聊天或日志）。`, {kind: 'notice', taskId: t.id});
+ };
+ if (b.file) {
+  const filePath = resolveTaskFile(t, String(b.file));
+  const raw = readFileSync(filePath, 'utf8');
+  let vals: Record<string, any> = {};
+  if (b.jsonMap && typeof b.jsonMap === 'object' && !Array.isArray(b.jsonMap)) {
+   let parsed: any;
+   try { parsed = JSON.parse(raw); } catch { throw fail(`文件不是合法 JSON：${b.file}`, 400); }
+   for (const [field, jp] of Object.entries(b.jsonMap)) {
+    const v = dotGet(parsed, String(jp));
+    if (v !== undefined && v !== null && String(v).trim()) vals[field] = v;
+   }
+  } else if (b.jsonKey) {
+   let parsed: any;
+   try { parsed = JSON.parse(raw); } catch { throw fail(`文件不是合法 JSON：${b.file}`, 400); }
+   const v = dotGet(parsed, String(b.jsonKey));
+   if (v === undefined || v === null || !String(v).trim()) throw fail(`JSON 中找不到字段：${b.jsonKey}`, 400);
+   vals[String(b.field || 'value')] = v;
+  } else {
+   vals[String(b.field || 'value')] = raw.trim();
+  }
+  const r = saveSecret(b.name, vals, '任务文件写入');
+  if (b.keepFile !== true) { try { rmSync(filePath, {force: true}); } catch {} }
+  notifySaved(Object.keys(vals), '任务文件写入');
+  return r;
+ }
+ if ((b.values && typeof b.values === 'object' && !Array.isArray(b.values)) || b.value !== undefined) {
+  const vals = b.values && typeof b.values === 'object' && !Array.isArray(b.values)
+   ? b.values
+   : {[String(b.field || 'value')]: b.value};
+  const r = saveSecret(b.name, vals, '任务直接写入');
+  notifySaved(Object.keys(vals), '任务直接写入');
+  return r;
+ }
  const match = String(b.match || '').trim();
- if (match.length < 6) throw fail('match 填这把凭据开头的 6 个以上字符，值由服务端从这条请求里取');
+ if (match.length < 6) throw fail('op=save 请传 file（+ 可选 jsonKey/jsonMap）、values / value，或 match（凭据开头 6 位以上字符）');
  const found = [...new Set(String(t.prompt).match(/[A-Za-z0-9_\-.~+/=]{8,}/g) || [])].filter(x => x.startsWith(match));
- if (!found.length) throw fail('这条请求里没有以它开头的凭据；请他重新发一次，或在看板 系统 → 凭据 里填', 404);
+ if (!found.length) throw fail('这条请求里没有以它开头的凭据；请重新发一次，或传 file/values，或在看板 系统 → 凭据 里填', 404);
  if (found.length > 1) throw fail('有多个以它开头的字符串，match 多给几位', 409);
- return saveSecret(b.name, {[String(b.field || 'value')]: found[0]}, '本人私聊里发来');
+ return saveSecret(b.name, {[String(b.field || 'value')]: found[0]}, '对话里发来');
 }
 
 /** Dashboard API (login-protected like the rest of /api). */

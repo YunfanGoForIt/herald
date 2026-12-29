@@ -8,6 +8,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.8] - 2026-12-29
+
+### Added
+
+- **CLI `--sha256` verification**: `herald get --sha256` prints the downloaded file's SHA-256 digest after saving, and `sha256Of` is now exposed in the CLI extension context (`channels/cli/herald.mjs`) so extension pull commands can verify checksums locally.
+- **File-based secret saves**: `secret` `op=save` accepts `file` (with `jsonKey`/`jsonMap`/`keepFile`), `values`/`value`, and `match`, removing temporary source files automatically after sealing.
+- **Remote HTTP MCP support for Antigravity**: forwards remote HTTP `task.mcpServers` entries (`url`) into `harnesses/antigravity/driver.mjs`.
+
+### Changed
+
+- **Aligned owner controls and approved work tasks**: owner controls in `core/broker/desk.ts` can be triggered in group chats (keeping task self-approval blocked on `self_code.deploy`), `ownerApproved` work tasks are aligned across `core/sdk.ts`, `core/access/disclosure.ts`, `core/access/policy.ts`, `core/tools/github.ts`, `core/tools/gitremote.ts`, `core/broker/self-code.ts`, and `channels/feishu/`.
+
+### Fixed
+
+- **Reduced false-positive outbound holds**: refined `ELSEWHERE` and release-claim checks in `core/conversation/sent-checks.ts` and tightened sibling echo detection in `core/conversation/outbound.ts` (3-minute window, 0.88 bigram overlap).
+
 ## [0.1.7] - 2026-12-28
 
 ### Added
@@ -153,7 +169,8 @@ First public release.
 
 - The dashboard and server messages are in Chinese; strings are not yet extracted for translation.
 
-[Unreleased]: https://github.com/jgwy/herald/compare/v0.1.7...HEAD
+[Unreleased]: https://github.com/jgwy/herald/compare/v0.1.8...HEAD
+[0.1.8]: https://github.com/jgwy/herald/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/jgwy/herald/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/jgwy/herald/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/jgwy/herald/compare/v0.1.4...v0.1.5
