@@ -504,6 +504,28 @@ export default { connectors: { acme: AcmeCard } } satisfies ExtensionWeb;
 - 服务端数据：`useApp().state.extensions?.<name>`（`state()` 或 `stateForActor(actor)`）。调用自己的路由：`request(path, method?, body?)`，`path` 相对 `/api`。
 - 只从 `web/sdk.ts` 引用：`api`、`request`、`useApp`、`useAsync`、`Button`、`useBusy`、`Field`、`Checkbox`、`SecretField`、`secretSaved`、`Badge`、`Card`、`Empty`、`Loading`、`ErrorNote`、`Note`、`Stat`、`Dialog`、`Tabs`、`Facts`、`Section`、`ConnectorCard`、`lines`、`RevokeButton`、`brand`、`formatTime`、类型 `ExtensionWeb` 和看板数据的类型。`scripts/check` 拒绝看板部件引用 `web/` 的其他模块或服务端代码，也拒绝服务端代码引用 `web/`。
 
+### 对话侧栏
+
+扩展可在 `extension.json` 的 `requiresSdk` 中声明 `web.chat-aside`，通过 `slots.chatAside` 向当前网页对话的侧栏添加组件。宿主成功读取消息后才挂载组件。切换对话或关闭面板会卸载组件，多个扩展共享一个面板。宽屏上的展开状态按账号保存在当前浏览器，窄屏抽屉默认关闭。
+
+`threadId` 和 `spaceId` 标识对话与空间。`canWrite` 可用于隐藏只读对话中的编辑控件。扩展接口仍需按请求身份核验对话权限。`onClose()` 可重复调用，关闭后焦点回到面板开关。
+
+```tsx
+import {defineWebExtension} from '@herald/sdk/web';
+
+export default defineWebExtension({
+  slots: {
+    chatAside: ({threadId, spaceId, canWrite, onClose}) => (
+      <section>
+        <p>{spaceId} / {threadId}</p>
+        {!canWrite && <p>只读</p>}
+        <button type="button" onClick={onClose}>完成</button>
+      </section>
+    ),
+  },
+});
+```
+
 ## 10. 命令行部件：`cli.mjs` 与 `cli.owner.mjs`
 
 公开的 `herald` 命令行只含通用命令。已登录的命令行每次运行都会请求 `GET /api/cli/client`，把拿到的扩展脚本注册到这一次进程里（只在内存中）：

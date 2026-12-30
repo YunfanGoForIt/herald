@@ -62,6 +62,8 @@ export interface ExtensionSlots {
   sceneBody?: ComponentType<{ spaceId: string }>;
   topbarRight?: ComponentType;
   sidebarFooter?: ComponentType;
+  /** Mounted for the active, readable chat. Authorize API requests separately on the server. */
+  chatAside?: ComponentType<{ threadId: string; spaceId: string; canWrite: boolean; onClose: () => void }>;
 }
 
 /** What an extension's web/index.tsx exports. Connector components get the scene id; ids match the server's `connectors`. */

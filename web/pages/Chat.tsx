@@ -8,6 +8,7 @@ import {
 import { request } from '../api';
 import { brand } from '../brand';
 import { canWrite as canWriteSpace, useApp } from '../context';
+import { useChatAside } from '../components/ChatAside';
 import { AgentAvatar } from '../components/Logo';
 import { Markdown } from '../components/Markdown';
 import { QuestionCard } from '../components/TaskRow';
@@ -100,6 +101,7 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
   const listRequest = useRef(0);
   const messageRequest = useRef(0);
   const currentThread = useRef('');
+  const [readableId, setReadableId] = useState('');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   useSyncExternalStore(drafts.subscribe, drafts.snapshot);
   const draft = drafts.read(activeId);
@@ -144,10 +146,12 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
     try {
       const res = await request<{ messages: ChatMessage[] }>(`/chat/threads/${encodeURIComponent(threadId)}/messages`);
       if (messageRequest.current !== id) return;
+      setReadableId(threadId);
       setMessages(res.messages || []);
       setError('');
     } catch (e: any) {
       if (messageRequest.current !== id) return;
+      setReadableId('');
       setMessages([]);
       setError(e.message || '加载消息失败');
     } finally {
@@ -164,6 +168,7 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
 
   useLayoutEffect(() => {
     currentThread.current = activeId;
+    setReadableId('');
     setMessages([]);
     setError('');
     setDragOver(false);
@@ -359,7 +364,11 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
       {writable.map(space => <option key={space.id} value={space.id}>{space.name}</option>)}
     </select>
   );
-  const shellClass = `chat-shell${railCollapsed ? ' is-rail-collapsed' : ''}`;
+  const asideThread = useMemo(() => activeThread && readableId === activeId
+    ? { id: activeId, spaceId: activeThread.spaceId, canWrite } : undefined,
+    [readableId, activeId, activeThread?.spaceId, canWrite]);
+  const aside = useChatAside(state, asideThread);
+  const shellClass = `chat-shell${railCollapsed ? ' is-rail-collapsed' : ''}${aside.docked ? ' has-aside' : ''}`;
   const railClass = `chat-rail${mobileRailOpen ? ' is-mobile-open' : ''}`;
 
   const toggleRail = () => {
@@ -372,7 +381,7 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
   };
 
   return (
-    <div className={shellClass}>
+    <div className={shellClass} ref={aside.shellRef}>
       {mobileRailOpen && <div className="chat-rail-scrim" onClick={() => setMobileRailOpen(false)} />}
 
       {!railCollapsed && (
@@ -486,12 +495,12 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
             <strong className="chat-header-title">{activeThread?.title || '对话'}</strong>
             {activeThread && <span className="badge">{spaceName(activeThread.spaceId)}</span>}
           </div>
-          {canWrite && <div className="chat-header-right">
-            <select value={mode} disabled={sending} onChange={e => drafts.update(activeId, { mode: e.target.value as 'work' | 'qa' })} aria-label="对话模式">
+          {(canWrite || aside.button) && <div className="chat-header-right">
+            {canWrite && <select value={mode} disabled={sending} onChange={e => drafts.update(activeId, { mode: e.target.value as 'work' | 'qa' })} aria-label="对话模式">
               <option value="work">执行模式</option>
               <option value="qa">问答模式</option>
-            </select>
-            {(!activeThread?.shared || activeThread.canManage) && <button
+            </select>}
+            {canWrite && (!activeThread?.shared || activeThread.canManage) && <button
               type="button"
               className="btn btn-secondary btn-small"
               aria-pressed={newSession}
@@ -504,6 +513,7 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
             >
               <RotateCcw size={13} />{newSession ? '撤销重置' : '新上下文'}
             </button>}
+            {aside.button}
           </div>}
         </header>
         {activeThread?.shared && (
@@ -706,6 +716,7 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
           </div>
         </footer> : activeThread && <footer className="chat-composer-wrap">当前对话只读</footer>}
       </section>
+      {aside.panel}
     </div>
   );
 }
