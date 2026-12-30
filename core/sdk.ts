@@ -29,8 +29,8 @@ export {can, must, authorizedWork, taskAuthority, requestSource, ownerSpoke, own
 export type {Audience, CliTier, RequestSource, TaskAuthority, Capability} from './sdk/access.ts';
 
 // ---- messaging: channels, outbound queue, inbound flush, choices, history
-export {enqueue, ownerDestination, notifyOwner, tokenStats, isOwnerDestination, record, registerChat, defineChannel, channelSetup, supportsCard, parseCardValues, channelOf, channelTool, refused, receiptReminder, restartConnectors, redrawSent, flushInbound, EARLIER_MS, earlierMessages, defineChoiceKind, choiceKind, choiceState, choicesOf} from './sdk/messaging.ts';
-export type {Inbound, Channel, ChannelSetupTarget, ChannelContext, Received, RichMessage, ChannelHooks, ChannelEvent, CardSubmission, CardForm, CardFeature, CardField, TimelineItem, Choice, ChoiceKind, ChoiceState} from './sdk/messaging.ts';
+export {enqueue, ownerDestination, notifyOwner, tokenStats, isOwnerDestination, record, registerChat, defineChannel, channelSetup, supportsCard, parseCardValues, channelOf, channelTool, refused, receiptReminder, restartConnectors, redrawSent, closeCards, flushInbound, EARLIER_MS, earlierMessages, defineChoiceKind, choiceKind, choiceState, choicesOf} from './sdk/messaging.ts';
+export type {Inbound, Channel, ChannelSetupTarget, ChannelContext, Received, RichMessage, CardCloseState, CloseCardsTarget, CloseCardsResult, ChannelHooks, ChannelEvent, CardSubmission, CardForm, CardFeature, CardField, TimelineItem, Choice, ChoiceKind, ChoiceState} from './sdk/messaging.ts';
 
 // ---- runtime: tasks, broker, secrets, prompts, CLI, kernel events
 export {recorded, taskCreate, kick, brokerURL, ownerInbox, changedBy, secret, redact, runExtensionTool, emitCoreEvent, runtimeFacts, extensionRouteTask, extensionSelectHarness, runPluginMigrations, registerTaskRole, taskRoleMeta, taskRoles, sceneWith, systemFor, sessionSystem, lineDiff, updateNote, cliUserOf, guestForwards, HERALD_VERSION, satisfies} from './sdk/runtime.ts';

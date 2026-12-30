@@ -2,7 +2,7 @@
 // survives a restart. The in-flight set is shared across reconnects, and completed rows keep no form data.
 import {db, credential, event, now, seal, unseal, hash, isOwnerDestination, choiceKind, choicesOf, choiceState,
  currentChannelRecipient, parseCardValues, type ChannelContext} from '../../core/sdk.ts';
-import {formName, richOf, settledCard, submittedCard, SETTLED_LABEL, TAP_PREFIX, MAX_REPLY_BUTTONS} from './cards.ts';
+import {formName, richOf, closedCard, settledCard, submittedCard, CLOSED_LABEL, SETTLED_LABEL, TAP_PREFIX, MAX_REPLY_BUTTONS} from './cards.ts';
 
 db.exec(`CREATE TABLE IF NOT EXISTS feishu_card_taps(
  outbox TEXT PRIMARY KEY REFERENCES outbox(id) ON DELETE CASCADE, space TEXT, app TEXT, payload TEXT, retry_at INTEGER);
@@ -45,6 +45,9 @@ export function cardActions(space: string, appId: string, ctx: ChannelContext, s
       (origin.senderId || origin.openId) !== senderId) return error('只有收到卡片的人可以操作');
   const choices = choicesOf(o);
   const r = richOf(o);
+  if (r?.closedState && CLOSED_LABEL[r.closedState]) {
+   return redraw('info', '这张卡片' + CLOSED_LABEL[r.closedState], closedCard(r, r.closedState));
+  }
   const identity = {messageId, chatId, senderId, tenantId, unionId};
   if (!choices.length && r?.form) {
    const form = r.form;
@@ -154,7 +157,11 @@ export function cardActions(space: string, appId: string, ctx: ChannelContext, s
     && saved.version === version(o) && prepare(o, saved.tap);
    if (typeof prepared === 'function') return run(o, prepared, saved!, true);
    db.prepare('UPDATE feishu_card_taps SET payload=NULL WHERE outbox=?').run(o.id);
-   if (prepared && prepared.card) await patch(String(o.platform_message_id), prepared.card.data);
+   const r = richOf(o);
+   const fallbackCard = prepared && prepared.card
+    ? prepared.card.data
+    : (r?.closedState && CLOSED_LABEL[r.closedState] ? closedCard(r, r.closedState) : null);
+   if (fallbackCard) await patch(String(o.platform_message_id), fallbackCard).catch(() => event('error', '卡片已失效，更新显示失败', space));
    else event('error', '卡片操作已失效或过期，已停止重试', space);
   }));
  }

@@ -155,11 +155,15 @@ function richText(r:RichMessage){
  return [r.title,r.subtitle,r.tag,r.image?.url,r.image?.alt,r.image?.caption,r.image?.key,r.headline,...r.lines||[],...fields,...timeline,r.more?.title,...r.more?.lines||[],
   ...form,r.form?.submit,...buttons,...links,r.note].filter(Boolean).join('\n');
 }
+const CARD_CLOSE_STATES = new Set(['superseded', 'expired', 'resolved', 'cancelled']);
 // Unsupported controls must not silently disappear from an interactive form.
 // Legacy channels without a capability declaration retain their own renderer.
 function canDeliverCard(platform: string, r: RichMessage) {
  if (typeof r.title !== 'string' || (r.subtitle !== undefined && typeof r.subtitle !== 'string')) return false;
  if (r.tag !== undefined && (typeof r.tag !== 'string' || r.tag.length > 40)) return false;
+ if (r.supersedeKey !== undefined && (typeof r.supersedeKey !== 'string' || !r.supersedeKey.trim() || r.supersedeKey.length > 120)) return false;
+ if (r.issuer !== undefined && (typeof r.issuer !== 'string' || !r.issuer.trim() || r.issuer.length > 80)) return false;
+ if (r.closedState !== undefined && !CARD_CLOSE_STATES.has(r.closedState)) return false;
  if (r.links && (!Array.isArray(r.links) || r.links.some(link=>{
   if (typeof link?.label !== 'string' || !link.label.trim() || link.label.length>200 ||
       typeof link.url !== 'string' || link.url.length>2048) return true;
