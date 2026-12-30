@@ -141,6 +141,7 @@ addColumns('outbox', [
  ['not_before', 'TEXT'],
  ['attempts', 'INTEGER NOT NULL DEFAULT 0'],
  ['retry_at', 'TEXT'],
+ ['delivered_as_card', 'INTEGER NOT NULL DEFAULT 0'],
 ]);
 addColumns('spaces', [
  ['platform', 'TEXT'],

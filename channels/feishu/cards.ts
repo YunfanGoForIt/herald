@@ -8,10 +8,16 @@
 // redrawn with the outcome. Only the owner may tap; a tap on a request already decided (typed, tapped or expired) only
 // redraws the card.
 // Entry points: cardFor (the card for one outbox row, or null), card-taps.ts (card.action.trigger), TAP_PREFIX.
-import {hash, isOwnerDestination, choiceKind, choicesOf, localTime, type CardForm, type Choice, type ChoiceState, type RichMessage, type TimelineItem} from '../../core/sdk.ts';
+import {hash, isOwnerDestination, choiceKind, choicesOf, localTime, type CardCloseState, type CardForm, type Choice, type ChoiceState, type RichMessage, type TimelineItem} from '../../core/sdk.ts';
 const TONE_TEMPLATE: Record<string, string> = {info: 'blue', decide: 'orange', done: 'green', fail: 'red', warn: 'yellow'};
 const SETTLED_TEMPLATE: Record<ChoiceState, string> = {open: 'orange', approved: 'green', rejected: 'grey', void: 'grey'};
 export const SETTLED_LABEL: Record<ChoiceState, string> = {open: '待处理', approved: '已批准', rejected: '已拒绝', void: '已失效'};
+export const CLOSED_LABEL: Record<CardCloseState, string> = {
+ superseded: '已由新版取代',
+ expired: '已过期',
+ resolved: '已处理结束',
+ cancelled: '已取消',
+};
 /** A field value up to this long sits in half a row; a longer one takes the whole row. */
 const HALF_FIELD_CHARS = 18;
 const MAX_LINES = 40;
@@ -200,6 +206,10 @@ export function cardFor(o: any, origin: any) {
  if (!r) return null;
  if (!forPeople(origin) && !(r.groupCard === true && origin?.chatId && !origin.isPrivate &&
      o.kind === 'message' && !r.form && !r.buttons?.length && !choicesOf(o).length)) return null;
+ if (r.closedState && CLOSED_LABEL[r.closedState]) {
+  const card = closedCard(r, r.closedState);
+  return Buffer.byteLength(JSON.stringify(card)) > MAX_CARD_BYTES ? null : card;
+ }
  const choices = isOwnerDestination(origin) ? choicesOf(o) : [];
  const formId = !choices.length && r.form ? o.id : undefined;
  const replies = (formId || choices.length ? [] : r.buttons || []).slice(0, MAX_REPLY_BUTTONS).map((b, i) => replyButton(b, i, o.id));
@@ -208,6 +218,14 @@ export function cardFor(o: any, origin: any) {
  const card = renderCard(r, [...choices.map(c => choiceButton(c, o.id)), ...replies, ...links], undefined, undefined, formId);
  if (Buffer.byteLength(JSON.stringify(card)) > MAX_CARD_BYTES) return null;
  return card;
+}
+
+/** A card whose interactive controls have been explicitly closed: typed localized status, grey header, no controls. */
+export function closedCard(r: RichMessage, state: CardCloseState) {
+ const label = CLOSED_LABEL[state];
+ const footer = `**${label}** · ${localTime(new Date(), 16).slice(5)}`;
+ const title = `${r.title}（${label}）`;
+ return renderCard({...r, title, note: undefined, buttons: undefined, form: undefined}, [], footer, 'grey');
 }
 
 /** The same card once its request is decided: the outcome as title and header colour, a closing line, no buttons and

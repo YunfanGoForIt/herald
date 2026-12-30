@@ -106,6 +106,7 @@ async function sendCard(c: any, o: any, origin: any, files: any[], send: (payloa
  try {
   const sent = await send({msg_type: 'interactive', content: JSON.stringify(card), uuid: o.id + '-card'});
   recordSent(c, origin, sent, o.body);
+  db.prepare('UPDATE outbox SET delivered_as_card=1 WHERE id=?').run(o.id);
   return {id: (sent.message_id || null) as string | null};
  } catch (e: any) {
   // Refused: the plain text still goes out, the card's problem is shown in the events. No answer: the card may have

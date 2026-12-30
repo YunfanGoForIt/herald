@@ -70,6 +70,8 @@ export type ChannelContext = {
  submitCardForm: (extension: string, submission: Omit<CardSubmission, keyof Connection>) => Promise<void>,
 };
 
+export type CardCloseState = 'superseded' | 'expired' | 'resolved' | 'cancelled';
+
 /** A message's structured form, beside its plain text (outbox.rich). A channel that can render it (Feishu cards) shows
  *  this to people; everyone else, and every agent, gets the plain text. tone: info, decide (waits on the reader), done,
  *  fail, warn. fields: key facts as label and value; more: a list folded away by default; links: opened as buttons. */
@@ -95,6 +97,12 @@ export type RichMessage = {
  timeline?: TimelineItem[],
  /** A form is delivered only to its named extension, separately from replies and approvals. */
  form?: CardForm,
+ /** Topic key grouping cards from the same issuer to the same recipient for explicit lifecycle closure. */
+ supersedeKey?: string,
+ /** Logical issuer id scoping explicit closure (defaults to form.extension for form cards). */
+ issuer?: string,
+ /** Typed closure state once this card's interactive controls have been explicitly closed. */
+ closedState?: CardCloseState,
 };
 
 /** What deliver throws when the platform answered and refused the message (bad receiver, no permission, content

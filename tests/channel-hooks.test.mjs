@@ -12,7 +12,8 @@ process.env.HERALD_DATA = join(root, 'data');
 process.env.HERALD_KEY = join(root, 'key');
 process.env.HERALD_PROFILE = JSON.stringify({agent: {name: 'Helper'}, mode:'team', extensions: []});
 writeFileSync(process.env.HERALD_KEY, randomBytes(32), {mode: 0o600});
-const {db, now, saveCredential, restartConnectors, enqueue, record, defineExtension, supportsCard, parseCardValues, redrawSent} = await import('../core/sdk.ts');
+const {db, now, saveCredential, restartConnectors, enqueue, record, defineExtension, supportsCard, parseCardValues, redrawSent, closeCards} = await import('../core/sdk.ts');
+const {deliverOutbox} = await import('../core/conversation/connectors.ts');
 const {addChannel} = await import('../core/channel.ts');
 const {extensions} = await import('../core/extension-loader.ts');
 const {default: feishu} = await import('../channels/feishu/channel.ts');
@@ -385,4 +386,215 @@ test('remote image references use a link without downloading data or losing card
   const id=enqueue(origin,'Report',{rich:{...item,image:{url,alt:'Chart'}}});
   assert.equal(db.prepare('SELECT rich FROM outbox WHERE id=?').get(id).rich,null);
  }
+});
+
+test('explicit card closure confirms interactive delivery, preserves controls on plain-text fallback, and rejects untyped states', async () => {
+ // Mark leftover pending rows from earlier tests so deliverOutbox drains cleanly in one pass.
+ db.prepare("UPDATE outbox SET status='blocked' WHERE status='pending'").run();
+ const deliverOne = async (rich, opts = {}, to = origin) => {
+  const id = enqueue(to, rich.title, {kind: 'notice', rich, ...opts});
+  await deliverOutbox();
+  return row(id);
+ };
+ const baseCard = {
+  title: 'Review',
+  supersedeKey: 'confirm-delivery',
+  issuer: 'survey',
+  buttons: [{label: 'Confirm', reply: 'Confirm'}],
+ };
+
+ // Reject untyped / free-form closure state in both enqueue and closeCards.
+ const badEnq = enqueue(origin, 'Bad', {kind: 'notice', rich: {...baseCard, closedState: 'free form text'}});
+ assert.equal(row(badEnq).rich, null);
+ const badClose = await closeCards({
+  platform: 'feishu', configSpace: space, appId: 'bot',
+  recipient: {chatId: 'chat', senderId: 'reader'},
+  issuer: 'survey', supersedeKey: 'confirm-delivery', state: 'free form text',
+ });
+ assert.equal(badClose.closed, 0);
+ assert.equal(badClose.skippedReason, 'invalid_target');
+
+ // Deliver card #1 as an interactive card.
+ const first = await deliverOne(baseCard);
+ assert.equal(first.status, 'sent');
+ assert.equal(first.delivered_as_card, 1);
+
+ // Held replacement must NOT close card #1.
+ extensions.push(defineExtension({name: 'hold-check', outboundChecks: (_o, body) => body.includes('secret-hold') ? ['held'] : []}));
+ let heldId;
+ try {
+  heldId = enqueue(origin, 'secret-hold', {kind: 'notice', rich: {...baseCard, title: 'secret-hold'}});
+  assert.equal(row(heldId).status, 'held');
+ } finally { extensions.pop(); }
+ const heldRes = await closeCards({
+  platform: 'feishu', configSpace: space, appId: 'bot',
+  recipient: {chatId: 'chat', senderId: 'reader'},
+  issuer: 'survey', supersedeKey: 'confirm-delivery', replacedByOutboxId: heldId, state: 'superseded',
+ });
+ assert.equal(heldRes.closed, 0);
+ assert.equal(heldRes.skippedReason, 'replacement_not_delivered');
+
+ // Scheduled (future not_before) replacement still pending must NOT close card #1.
+ const schedId = enqueue(origin, 'Future', {
+  kind: 'notice', rich: baseCard, notBefore: new Date(Date.now() + 3600_000).toISOString(),
+ });
+ await deliverOutbox();
+ assert.equal(row(schedId).status, 'pending');
+ const schedRes = await closeCards({
+  platform: 'feishu', configSpace: space, appId: 'bot',
+  recipient: {chatId: 'chat', senderId: 'reader'},
+  issuer: 'survey', supersedeKey: 'confirm-delivery', replacedByOutboxId: schedId, state: 'superseded',
+ });
+ assert.equal(schedRes.closed, 0);
+ assert.equal(schedRes.skippedReason, 'replacement_not_delivered');
+
+ // Plain-text fallback replacement (interactive card refused by platform) must leave card #1 intact.
+ rejectCard = true;
+ let fallbackRow;
+ try { fallbackRow = await deliverOne(baseCard); } finally { rejectCard = false; }
+ assert.equal(fallbackRow.status, 'sent');
+ assert.equal(fallbackRow.delivered_as_card, 0);
+ const fallbackRes = await closeCards({
+  platform: 'feishu', configSpace: space, appId: 'bot',
+  recipient: {chatId: 'chat', senderId: 'reader'},
+  issuer: 'survey', supersedeKey: 'confirm-delivery', replacedByOutboxId: fallbackRow.id, state: 'superseded',
+ });
+ assert.equal(fallbackRes.closed, 0);
+ assert.equal(fallbackRes.skippedReason, 'replacement_not_card');
+ assert.equal(JSON.parse(row(first.id).rich).closedState, undefined);
+
+ // Confirmed interactive card replacement closes card #1 cleanly.
+ const second = await deliverOne({...baseCard, title: 'Review v2'});
+ assert.equal(second.status, 'sent');
+ assert.equal(second.delivered_as_card, 1);
+ const closed = await closeCards({
+  platform: 'feishu', configSpace: space, appId: 'bot',
+  recipient: {chatId: 'chat', senderId: 'reader'},
+  issuer: 'survey', supersedeKey: 'confirm-delivery', replacedByOutboxId: second.id, state: 'superseded',
+ });
+ assert.equal(closed.closed, 1);
+ assert.deepEqual(closed.closedIds, [first.id]);
+ assert.equal(closed.patched, 1);
+ assert.equal(JSON.parse(row(first.id).rich).closedState, 'superseded');
+ assert.equal(JSON.parse(row(second.id).rich).closedState, undefined);
+
+ // Tapping the closed card #1 returns localized grey card without invoking inbound.
+ const beforeMsgs = messages.length;
+ const staleTap = await tap(first.platform_message_id, {value: {outbox: first.id, reply: 0}});
+ assert.equal(staleTap.toast.type, 'info');
+ assert.match(staleTap.toast.content, /已由新版取代/);
+ assert.equal(staleTap.card?.data?.header?.template, 'grey');
+ assert.equal(messages.length, beforeMsgs);
+});
+
+test('explicit card closure scales past 12 rows in send order, isolates issuers, and invalidates callbacks across failed patch and late retry', async () => {
+ const deliverCard = async rich => {
+  const id = enqueue(origin, rich.title, {kind: 'notice', rich});
+  await deliverOutbox();
+  return row(id);
+ };
+
+ // Two older cards from issuer 'survey' on topic 'busy-topic'
+ const old1 = await deliverCard({...survey, title: 'Survey #1', supersedeKey: 'busy-topic'});
+ const old2 = await deliverCard({...survey, title: 'Survey #2', supersedeKey: 'busy-topic'});
+
+ // 16 unrelated delivered cards after them (exceeds any global LIMIT 12)
+ for (let i = 0; i < 16; i++) {
+  await deliverCard({title: `Noise ${i}`, issuer: 'noise', supersedeKey: `noise-${i}`, buttons: [{label: 'Ok', reply: 'Ok'}]});
+ }
+
+ // Separate issuer ('other') on the exact same topic & recipient must remain untouched
+ const otherForm = {
+  title: 'Other Issuer',
+  supersedeKey: 'busy-topic',
+  form: {extension: 'other', action: 'keep', fields: [{name: 'note', label: 'Note', required: true}]},
+ };
+ const otherRow = await deliverCard(otherForm);
+
+ const res = await closeCards({
+  platform: 'feishu', configSpace: space, appId: 'bot',
+  recipient: {chatId: 'chat', senderId: 'reader'},
+  issuer: 'survey', supersedeKey: 'busy-topic', state: 'expired',
+ });
+ assert.equal(res.closed, 2);
+ assert.deepEqual(res.closedIds, [old1.id, old2.id]);
+ assert.equal(JSON.parse(row(otherRow.id).rich).closedState, undefined);
+
+ // Failed patch + late retry: local invalidation still blocks immediate taps AND queued replay.
+ const retryRow = await deliverCard({...survey, title: 'Retry Survey', supersedeKey: 'late-retry'});
+ const retryCard = cardFor(retryRow, origin);
+ const submitBtn = retryCard.body.elements.at(-1).elements.at(-1);
+ const action = {name: submitBtn.name, form_value: {note: 'queued before close'}};
+
+ const formsBefore = forms.length;
+ offline = true;
+ const queued = await tap(retryRow.platform_message_id, action);
+ assert.equal(queued.toast.type, 'info');
+ assert.ok(db.prepare('SELECT payload FROM feishu_card_taps WHERE outbox=?').get(retryRow.id).payload);
+
+ failPatch = true;
+ const closeFailedPatch = await closeCards({
+  platform: 'feishu', configSpace: space, appId: 'bot',
+  recipient: {chatId: 'chat', senderId: 'reader'},
+  issuer: 'survey', supersedeKey: 'late-retry', state: 'cancelled',
+ });
+ assert.equal(closeFailedPatch.closed, 1);
+ assert.equal(closeFailedPatch.patched, 0);
+ assert.equal(closeFailedPatch.patchFailed, 1);
+
+ // Even though remote patch failed, immediate callback is already rejected locally.
+ const afterFailedPatchTap = await tap(retryRow.platform_message_id, action);
+ assert.equal(afterFailedPatchTap.toast.type, 'info');
+ assert.match(afterFailedPatchTap.toast.content, /已取消/);
+
+ // Late retry when handler and patcher recover must NOT invoke onSubmit, clears payload, and patches closed card.
+ offline = false;
+ failPatch = false;
+ const patchesBeforeReplay = patches.length;
+ db.prepare('UPDATE feishu_card_taps SET retry_at=0 WHERE outbox=?').run(retryRow.id);
+ await connect();
+ await new Promise(resolve => setImmediate(resolve));
+ assert.equal(forms.length, formsBefore);
+ assert.equal(db.prepare('SELECT payload FROM feishu_card_taps WHERE outbox=?').get(retryRow.id).payload, null);
+ assert.equal(patches.length, patchesBeforeReplay + 1);
+ assert.equal(JSON.parse(patches.at(-1).data.content).header.template, 'grey');
+});
+
+test('closing an approval card UI preserves pending task and op_approval decisions', async () => {
+ const taskId = 'cafe1234-5678';
+ const opId = 'ab12cd';
+ db.prepare("INSERT OR IGNORE INTO spaces(id,name,kind,created) VALUES(?,?,'company',?)").run(space, 'Team', now());
+ db.prepare("INSERT INTO tasks(id,space_id,title,prompt,status,mode,origin,created,updated) VALUES(?,?,?,'','awaiting_approval','work','{}',?,?)")
+  .run(taskId, space, 'Approval Task', now(), now());
+ db.prepare("INSERT INTO op_approvals(id,task_id,tool,fingerprint,summary,status,created) VALUES(?,?,?,?,?,'pending',?)")
+  .run(opId, taskId, 'github', 'fp-1', 'Merge PR', now());
+
+ const ownerOrigin = {...origin, senderId: 'owner'};
+ const taskCardId = enqueue(ownerOrigin, 'Approval body', {
+  taskId, kind: 'approval', ref: taskId, rich: {title: 'Task Approval', issuer: 'approvals', supersedeKey: 'appr-1'},
+ });
+ const opCardId = enqueue(ownerOrigin, 'Op Approval body', {
+  taskId, kind: 'opapproval', ref: opId, rich: {title: 'Op Approval', issuer: 'approvals', supersedeKey: 'appr-1'},
+ });
+ await deliverOutbox();
+ const taskCardRow = row(taskCardId);
+ const opCardRow = row(opCardId);
+ assert.equal(taskCardRow.status, 'sent');
+ assert.equal(opCardRow.status, 'sent');
+ assert.equal(taskCardRow.delivered_as_card, 1);
+ assert.equal(opCardRow.delivered_as_card, 1);
+
+ const closed = await closeCards({
+  platform: 'feishu', configSpace: space, appId: 'bot',
+  recipient: {chatId: 'chat', senderId: 'owner'},
+  issuer: 'approvals', supersedeKey: 'appr-1', state: 'expired',
+ });
+ assert.equal(closed.closed, 2);
+
+ // Tapping closed approval card is blocked, while the underlying pending approval decisions stay intact.
+ const tapped = await tap(taskCardRow.platform_message_id, {value: {outbox: taskCardId, choice: 'yes'}}, 'owner');
+ assert.equal(tapped.toast.type, 'info');
+ assert.match(tapped.toast.content, /已过期/);
+ assert.equal(db.prepare('SELECT status FROM tasks WHERE id=?').get(taskId).status, 'awaiting_approval');
+ assert.equal(db.prepare('SELECT status FROM op_approvals WHERE id=?').get(opId).status, 'pending');
 });

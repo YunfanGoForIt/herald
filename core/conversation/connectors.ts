@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {db, credential, getSetting, setSetting, event, now, collabSettings} from '../store.ts';
 import {ownerDestination, enqueue} from './collab.ts';
 import {outboundCardProblems, prepareOutbound} from './outbound.ts';
-import {allChannels, botChannels, channelIds, channelOf, channelTool, type RichMessage} from '../channel.ts';
+import {allChannels, botChannels, channelIds, channelOf, channelTool, type CardCloseState, type RichMessage} from '../channel.ts';
 import {receive} from './inbound.ts';
 import {currentChannelRecipient} from '../team/policy.ts';
 import {channelHooks} from './channel-hooks.ts';
@@ -122,7 +122,7 @@ export async function deliverOutbox(){
    const ownerOnly=(t?.space_id==='private'&&origin.isPrivate)||origin.privateOnly;
    if(ownerOnly&&(!isSupervisor(origin.configSpace,origin.platform,c.appId)||!origin.isPrivate||origin.senderId!==c.ownerId||origin.chatId!==c.privateChatId)){blockOutbox(o.id,'私人结果投递边界不匹配');continue;}
    if(origin.ownerDM&&origin.openId!==c.ownerId){blockOutbox(o.id,'本人私信对象不匹配');continue;}
-   db.prepare("UPDATE outbox SET status='sending' WHERE id=?").run(o.id);
+   db.prepare("UPDATE outbox SET status='sending',delivered_as_card=0 WHERE id=?").run(o.id);
    try{
     const files=JSON.parse(o.attachments||'[]') as {path:string,name:string}[];
     // Attachments are read only from the sending task's own folders (checked again here, at the moment of reading).
@@ -183,4 +183,179 @@ export async function redrawSent(outboxId: string, rich: RichMessage, body: stri
   event('delivery', '更新卡片失败', origin.configSpace, o.task_id || null);
   return false;
  } finally { redrawing.delete(o.id); }
+}
+
+const VALID_CLOSE_STATES = new Set<CardCloseState>(['superseded', 'expired', 'resolved', 'cancelled']);
+
+export type CloseCardsTarget = {
+ platform: string;
+ configSpace: string;
+ appId: string;
+ recipient: {chatId?: string; openId?: string; senderId?: string};
+ issuer: string;
+ supersedeKey?: string;
+ outboxIds?: string[];
+ /** Optional replacement outbox id: closure proceeds only once it is confirmed delivered as an interactive card. */
+ replacedByOutboxId?: string;
+ state: CardCloseState;
+};
+
+export type CloseCardsResult = {
+ closed: number;
+ patched: number;
+ patchFailed: number;
+ closedIds: string[];
+ skippedReason?: 'invalid_target' | 'replacement_not_delivered' | 'replacement_not_card' | 'replacement_scope_mismatch';
+};
+
+function recipientMatches(origin: any, recipient: CloseCardsTarget['recipient']): boolean {
+ if (recipient.chatId && origin?.chatId !== recipient.chatId) return false;
+ if (recipient.openId && (origin?.openId || origin?.senderId) !== recipient.openId) return false;
+ if (recipient.senderId && (origin?.senderId || origin?.openId) !== recipient.senderId) return false;
+ return true;
+}
+
+function issuerOfRich(rich: any): string {
+ return String(rich?.issuer || rich?.form?.extension || '');
+}
+
+/**
+ * Explicitly closes previously delivered interactive cards matching workspace, app, recipient, and issuer.
+ * - When `replacedByOutboxId` is supplied, requires confirmed interactive card delivery (`status='sent'` and
+ *   `delivered_as_card=1`) so held, suppressed, scheduled, retrying, or plain-text-fallback sends leave old controls intact.
+ * - Matches scope in SQL (no global LIMIT truncation) and processes rows in original send order.
+ * - Persists the typed `closedState` locally before any network patch so callbacks and retries are invalidated immediately
+ *   even if patching fails, while leaving pending approval decisions (`op_approvals` / `tasks`) untouched.
+ */
+export async function closeCards(target: CloseCardsTarget): Promise<CloseCardsResult> {
+ const empty = (skippedReason?: CloseCardsResult['skippedReason']): CloseCardsResult => ({
+  closed: 0, patched: 0, patchFailed: 0, closedIds: [], ...(skippedReason ? {skippedReason} : {}),
+ });
+ if (!target || !VALID_CLOSE_STATES.has(target.state)) return empty('invalid_target');
+ const platform = String(target.platform || '').trim();
+ const configSpace = String(target.configSpace || '').trim();
+ const appId = String(target.appId || '').trim();
+ const issuer = String(target.issuer || '').trim();
+ const recipient = target.recipient || {};
+ const hasRecipient = !!(recipient.chatId || recipient.openId || recipient.senderId);
+ const supersedeKey = target.supersedeKey ? String(target.supersedeKey).trim() : '';
+ const outboxIds = Array.isArray(target.outboxIds) ? target.outboxIds.map(String).filter(Boolean) : [];
+ if (!platform || !configSpace || !appId || !issuer || !hasRecipient || (!supersedeKey && !outboxIds.length)) {
+  return empty('invalid_target');
+ }
+
+ let replacementRowId: number | null = null;
+ const replacedBy = target.replacedByOutboxId ? String(target.replacedByOutboxId).trim() : '';
+ if (replacedBy) {
+  const rep: any = db.prepare('SELECT rowid, * FROM outbox WHERE id=?').get(replacedBy);
+  if (!rep || rep.status !== 'sent' || !rep.platform_message_id) {
+   return empty('replacement_not_delivered');
+  }
+  if (Number(rep.delivered_as_card) !== 1) {
+   return empty('replacement_not_card');
+  }
+  let repOrigin: any = null, repRich: any = null;
+  try { repOrigin = JSON.parse(rep.origin || '{}'); repRich = rep.rich ? JSON.parse(rep.rich) : null; } catch {}
+  if (!repOrigin || !repRich || repOrigin.platform !== platform || repOrigin.configSpace !== configSpace
+    || String(repOrigin.appId) !== appId || !recipientMatches(repOrigin, recipient)
+    || issuerOfRich(repRich) !== issuer || (supersedeKey && repRich.supersedeKey !== supersedeKey)) {
+   return empty('replacement_scope_mismatch');
+  }
+  replacementRowId = Number(rep.rowid);
+ }
+
+ const where: string[] = [
+  "status='sent'",
+  'platform_message_id IS NOT NULL',
+  'rich IS NOT NULL',
+  'delivered_as_card=1',
+  "json_extract(origin,'$.platform')=?",
+  "json_extract(origin,'$.configSpace')=?",
+  "json_extract(origin,'$.appId')=?",
+  "COALESCE(json_extract(rich,'$.issuer'), json_extract(rich,'$.form.extension'))=?",
+  "json_extract(rich,'$.closedState') IS NULL",
+ ];
+ const params: any[] = [platform, configSpace, appId, issuer];
+
+ if (recipient.chatId) {
+  where.push("json_extract(origin,'$.chatId')=?");
+  params.push(recipient.chatId);
+ }
+ if (recipient.openId) {
+  where.push("COALESCE(json_extract(origin,'$.openId'), json_extract(origin,'$.senderId'))=?");
+  params.push(recipient.openId);
+ }
+ if (recipient.senderId) {
+  where.push("COALESCE(json_extract(origin,'$.senderId'), json_extract(origin,'$.openId'))=?");
+  params.push(recipient.senderId);
+ }
+ if (supersedeKey) {
+  where.push("json_extract(rich,'$.supersedeKey')=?");
+  params.push(supersedeKey);
+ }
+ if (outboxIds.length) {
+  where.push(`id IN (${outboxIds.map(() => '?').join(',')})`);
+  params.push(...outboxIds);
+ }
+ if (replacedBy && replacementRowId !== null) {
+  where.push('id!=? AND rowid<?');
+  params.push(replacedBy, replacementRowId);
+ }
+
+ const rows = db.prepare(
+  `SELECT rowid, * FROM outbox WHERE ${where.join(' AND ')} ORDER BY COALESCE(sent, created) ASC, rowid ASC`
+ ).all(...params) as any[];
+
+ const ch = channelOf(platform);
+ const c = ch && credential(configSpace, ch.id);
+ const canPatch = !!(ch?.redraw && c?.enabled && String(c.appId) === appId);
+
+ const closedRows: {row: any; serialized: string}[] = [];
+ // Phase 1: Invalidate all matched cards synchronously in SQLite before awaiting any network edit.
+ for (const o of rows) {
+  let origin: any = null, oldRich: RichMessage | null = null;
+  try { origin = JSON.parse(o.origin || '{}'); oldRich = JSON.parse(o.rich); } catch { continue; }
+  if (!origin || !oldRich || origin.test || oldRich.closedState) continue;
+  const closedRich: RichMessage = {
+   ...oldRich,
+   closedState: target.state,
+   buttons: undefined,
+   form: undefined,
+   note: undefined,
+  };
+  delete closedRich.buttons;
+  delete closedRich.form;
+  delete closedRich.note;
+  const serialized = JSON.stringify(closedRich);
+  const updated = db.prepare(
+   "UPDATE outbox SET rich=? WHERE id=? AND status='sent' AND platform_message_id=? AND json_extract(rich,'$.closedState') IS NULL"
+  ).run(serialized, o.id, o.platform_message_id);
+  if (updated.changes) closedRows.push({row: o, serialized});
+ }
+
+ // Phase 2: Best-effort remote redraw in original send order; failures never restore old controls.
+ let patched = 0, patchFailed = 0;
+ for (const {row, serialized} of closedRows) {
+  if (!canPatch || redrawing.has(row.id)) {
+   if (canPatch) patchFailed++;
+   continue;
+  }
+  redrawing.add(row.id);
+  try {
+   await ch!.redraw!(c, row.platform_message_id, {...row, rich: serialized});
+   patched++;
+  } catch {
+   patchFailed++;
+   event('delivery', '关闭卡片远程更新失败（本地回调已失效）', configSpace, row.task_id || null);
+  } finally {
+   redrawing.delete(row.id);
+  }
+ }
+
+ return {
+  closed: closedRows.length,
+  patched,
+  patchFailed,
+  closedIds: closedRows.map(x => String(x.row.id)),
+ };
 }
