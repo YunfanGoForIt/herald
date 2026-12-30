@@ -54,7 +54,7 @@ export function readableScopes(space: LibraryReader) {
  if (space === 'shared') return ['shared'];
  return [...peerSpaces(space), 'shared'];
 }
-
+// Global groups use the private execution space but can only read non-private library scopes.
 export const GLOBAL_GROUP_READER = 'global-group';
 /** The space whose library a task reads as: a webhook's task (fromHook) only the shared scope, whatever its own space. */
 export function readSpace(t: any): LibraryReader {

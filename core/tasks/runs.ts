@@ -2,6 +2,7 @@
 // (stuck or overtime runs are requeued), retries of recurring jobs and an executor's exit (driverExited).
 // Part of the scheduler facade (scheduler.ts).
 import {instance} from '../instance.ts';
+import {expireTaskAuthorizations} from '../auth/task-authorization.ts';
 import {event, publishTaskState} from '../store.ts';
 import {EventEmitter} from 'node:events';
 import {inflight, patrolDecision} from './liveness.ts';
@@ -12,13 +13,16 @@ import {saveCheckpoint} from './continuity.ts';
 import {spawn} from 'node:child_process';
 import {join} from 'node:path';
 import {taskEnded} from '../extensions.ts';
+import {releaseSkills} from '../knowledge/skills.ts';
 import {TAIL_CHARS} from './container-env.ts';
 import {cooldown, kick} from './dispatch.ts';
 import {exec, running, stopTask} from './lifecycle.ts';
 // ---- Detached containers (container harnesses) ----
 // The task input as a file in the session folder, owner-only for the task user (uid 10001); the runner deletes it once read.
 export const INPUT_FILE='.herald-input.json';
-
+// The session folder is writable from inside the container: whatever sits at that name (a symlink a task planted to
+// the database or a key) is removed first, and the file is written without following links (writeFileIn). A plain
+// root write here would have overwritten and chowned any host file.
 export function writeTaskInput(home:string,input:any){
  rmSync(join(home,INPUT_FILE),{force:true,recursive:true});
  writeFileIn(home,INPUT_FILE,JSON.stringify(input));
@@ -73,6 +77,7 @@ async function sweepExitedContainers(){
  }
 }
 export async function patrol(at=Date.now()){
+ expireTaskAuthorizations(at);
  if(++patrols%SWEEP_EVERY===0)await sweepExitedContainers();
  for(const t of db.prepare("SELECT * FROM tasks WHERE status='running'").all() as any[]){
   const p=running.get(t.id);
@@ -119,6 +124,7 @@ export function retryRecurring(t:any,err:string){
 export function driverExited(id:string,space:string,p:any,code:any,tail:string){
  clearTimeout(p.cliTimer);
  if(running.get(id)!==p)return;
+ releaseSkills(id,p.attempt);
  taskEnded(id);
  running.delete(id);
  db.prepare('DELETE FROM worker_tokens WHERE task_id=?').run(id);

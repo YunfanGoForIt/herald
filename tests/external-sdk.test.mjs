@@ -4,7 +4,7 @@ import {execFileSync} from 'node:child_process';
 import {mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, symlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {randomBytes} from 'node:crypto';
-import {join} from 'node:path';
+import {join,resolve} from 'node:path';
 import Fastify from 'fastify';
 import {build} from 'vite';
 
@@ -40,6 +40,8 @@ test('external checkout → typecheck → same SDK registry → restricted route
  const archive=join(portal,pkg.devDependencies['@herald/sdk'].slice(5));
  execFileSync('tar',['-xzf',archive,'-C',dest,'--strip-components=1']);
  for(const dep of ['@types','fastify','react','zod']) symlinkSync(join(process.cwd(),'node_modules',dep),join(modules,dep),'dir');
+ const driver=join(portal,'web','type-test.tsx');
+ writeFileSync(driver, "import {instanceShmDir} from '@herald/sdk/driver'; export const temp=()=>instanceShmDir();");
  execFileSync('node_modules/.bin/tsc',['-p',portal,'--skipLibCheck','false'],{encoding:'utf8'});
  mkdirSync(consumer);
  writeFileSync(join(consumer,'extension.json'),JSON.stringify({name:'report',description:'Second plugin',version:'1.0.0',herald:'>=0.2'}));
@@ -54,8 +56,11 @@ test('external checkout → typecheck → same SDK registry → restricted route
  const plugins = await loadExtensions();
  assert.deepEqual(plugins.map(e=>e.name).sort(),['report','team-portal']);
  const host = await import('../core/sdk.ts');
+ host.db.prepare("INSERT INTO users(id,display_name,role,created,updated) VALUES('member','Member','member',?,?)").run(host.now(),host.now());
+ host.db.prepare("INSERT INTO space_members VALUES('shared','member','member',?)").run(host.now());
  // Keep the published import surface available for existing component checkouts.
- for (const key of ['INSTANCE_TAG','instanceShmDir','listeners','resolvedAgentName','personalOnboarded','registerTaskRole',
+ for (const key of ['teamContext','bindChannelMember','teamTasks','webChat','supportsSdk','hookLimits','executionProfiles',
+   'savePersonalSkill','readPersonalSkill','listPersonalSkills','removePersonalSkill','effectiveCacheTtlMs','INSTANCE_TAG','instanceShmDir','listeners','resolvedAgentName','personalOnboarded','registerTaskRole',
    'can','disclosable','redact','taint','ownerInbox','ownerReleased','notifyOwner','ownerDestination','kick']) {
   assert.ok(Object.hasOwn(host,key),key);
  }
@@ -77,6 +82,10 @@ test('external checkout → typecheck → same SDK registry → restricted route
   assert.notEqual(scope.sql,'1');
   assert.deepEqual(scope.params,spaces);
  }
+ const workspace = () => app.inject({url:'/api/team-portal/workspace', headers:{'x-fixture':'member'}});
+ assert.deepEqual((await workspace()).json(),{sharedSpaces:[], conversations:[], active:[]});
+ host.db.prepare("UPDATE users SET status='disabled' WHERE id='member'").run();
+ assert.equal((await workspace()).statusCode,403);
  const bundle=await build({logLevel:'error',build:{write:false,minify:false}});
  assert.ok(bundle.output.some(chunk=>chunk.type==='chunk'&&chunk.code.includes('Visible spaces:')));
 });
@@ -84,9 +93,68 @@ test('external checkout → typecheck → same SDK registry → restricted route
 test('SDK check rejects incompatible versions and invalid precompiled entrypoints without executing them',()=>{
  const file=join(consumer,'extension.json');
  const manifest=JSON.parse(readFileSync(file,'utf8'));
+ assert.ok(JSON.parse(sdk('features')).features.includes('chat.shared'));
+ writeFileSync(file,JSON.stringify({...manifest,requiresSdk:['nonexistent.required']}));
+ assert.throws(()=>sdk('check',consumer),e=>String(e.stderr).includes('nonexistent.required'));
  writeFileSync(file,JSON.stringify({...manifest,herald:'^9.0.0'}));
  assert.throws(()=>sdk('check',consumer),e=>String(e.stderr).includes('9.0.0'));
  writeFileSync(file,JSON.stringify(manifest));
  writeFileSync(join(consumer,'index.mjs'),'export default {');
  assert.throws(()=>sdk('check',consumer),e=>e.status!==0);
+});
+
+test('standalone typed entry points work without a parent package scope',async()=>{
+ const dir=join(root,'independent');
+ mkdirSync(dir);
+ writeFileSync(join(dir,'extension.json'),JSON.stringify({name:'independent',version:'1.0.0',description:'Standalone',herald:'>=0.2'}));
+ writeFileSync(join(dir,'index.ts'),`
+  import {defineExtension, type Actor} from '@herald/sdk';
+  const view = (user: Actor) => ({role:user.role});
+  export default defineExtension({stateForActor:view});
+ `);
+ assert.match(sdk('check',dir),/SDK check: OK/);
+ const {readExtension}=await import('../core/extension-loader.ts');
+ const extension=await readExtension(dir);
+ assert.deepEqual(extension.stateForActor({role:'member'}),{role:'member'});
+});
+
+test('external host harness is discovered and its driver can resolve the lightweight SDK',async()=>{
+ const directory=join(root,'runners','sample-driver');
+ mkdirSync(join(directory,'web'),{recursive:true});
+ writeFileSync(join(directory,'harness.json'),JSON.stringify({name:'sample-driver',description:'Driver',version:'1.0.0',herald:'>=0.2.1',requiresSdk:['harness.driver']}));
+ writeFileSync(join(directory,'harness.ts'),`
+  import {defineHarness} from '@herald/sdk';
+  export default defineHarness({
+   id:'sample-driver',label:'Sample',ready:()=>({ok:true}),hasSession:()=>false,
+   launch:{where:'host',driver:import.meta.dirname+'/driver.mjs'},
+  });
+ `);
+ writeFileSync(join(directory,'web/index.tsx'),`
+  import {defineWebExtension} from '@herald/sdk/web';
+  export default defineWebExtension({connectors:{sample:()=> <span>External driver settings</span>}});
+ `);
+ writeFileSync(join(directory,'driver.mjs'),`
+  import {root,instanceShmDir} from '@herald/sdk/driver';
+  import {statSync} from 'node:fs';
+  const dir=instanceShmDir();
+  if (!root || dir!==instanceShmDir() || statSync(dir).mode & 0o077) process.exit(2);
+  console.log('driver initialized');
+ `);
+ process.env.HERALD_HARNESSES=join(root,'runners');
+ const {harnessDirs}=await import('../core/extension-paths.ts');
+ assert.throws(()=>harnessDirs(['/host/sample-driver'],directory,''),/duplicate/);
+ assert.deepEqual(harnessDirs(['/host/sample-driver'],directory,'sample-driver'),[directory]);
+ const invalid=join(directory,'login.mjs');
+ writeFileSync(invalid,'export const broken = ;');
+ assert.throws(()=>sdk('check-harness',directory),err=>err.status!==0);
+ rmSync(invalid);
+ assert.match(sdk('check-harness',process.env.HERALD_HARNESSES),/SDK check: OK/);
+ const {loadHarnesses,harnessOf}=await import('../core/harness.ts');
+ await loadHarnesses();
+ const harness=harnessOf('sample-driver');
+ assert.equal(harness.dir,directory);
+ assert.match(execFileSync(process.execPath,['--import',resolve('core/sdk/register.ts'),harness.launch.driver],
+  {encoding:'utf8',cwd:directory}),/driver initialized/);
+ const bundle=await build({logLevel:'error',build:{write:false,minify:false}});
+ assert.ok(bundle.output.some(chunk=>chunk.type==='chunk' && chunk.code.includes('External driver settings')));
 });

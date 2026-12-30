@@ -1,4 +1,4 @@
-
+// Rotate topic sessions and ignore sticker-only messages during passive listening.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync, writeFileSync} from 'node:fs';
@@ -23,6 +23,8 @@ test('a follow-up in a thread resumes its conversation until a finished task rot
  db.prepare("INSERT INTO outbox(id,task_id,origin,body,created,kind,status,platform_message_id) VALUES(?,?,'{}','answer',?,'result','sent','om1')").run(randomUUID(), task, now());
  db.prepare("INSERT INTO chat_messages(id,space_id,app_id,chat_id,message_id,text,thread_id,created,source) VALUES(?,'co','app','g1','om1','answer','th1',?,'event')").run(randomUUID(), now());
  assert.equal(sessionKeyFor('co', origin, 'fallback'), 'firstkey');
+ const rebound = {...origin, teamAdmission: 'delegated', teamUserId: 'member-two'};
+ assert.equal(sessionKeyFor('co', rebound, 'fallback'), sessionBase('co', rebound));
  const other = {...origin, senderId: 'another-member'};
  assert.equal(sessionKeyFor('co', other, 'fallback'), sessionBase('co', other));
  rotateSession(sessionBase('co', origin));
@@ -73,7 +75,7 @@ test('memory folders are per audience; tests get none', async () => {
  const task = (o) => ({id: 'm', space_id: 'co', mode: 'qa', origin: JSON.stringify(o)});
  const own = (o) => ({id: 'm', space_id: 'private', mode: 'qa', origin: JSON.stringify(o)});
  assert.match(memoryDirFor(own({isOwner: true, chatId: 'p1', isPrivate: true, platform: 'chat'})), /spaces\/private\/agent-memory\/owner$/);
-
+ // In a company group the owner's turn uses that group's memory: his private memory never reaches a group.
  assert.match(memoryDirFor(task({isOwner: true, chatId: 'g9', platform: 'chat'})), /spaces\/co\/agent-memory\/chat-/);
  const g1 = memoryDirFor(task({chatId: 'g1', platform: 'chat'})), g2 = memoryDirFor(task({chatId: 'g2', platform: 'chat'}));
  assert.notEqual(g1, g2);

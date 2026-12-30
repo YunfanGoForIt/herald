@@ -1,4 +1,4 @@
-
+// Global group library lookups exclude the private scope.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync, writeFileSync} from 'node:fs';

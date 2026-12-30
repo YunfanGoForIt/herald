@@ -3,7 +3,8 @@ import {OWNER} from '../profile.mjs';
 import {normalizeRole, spacesForUser, type Actor} from './guard.ts';
 
 export function actorForUserId(userId: string): Actor | null {
- const uid = String(userId || 'owner');
+ if (!userId) return null;
+ const uid = String(userId);
  const row: any = db.prepare('SELECT id, username, display_name, role, status FROM users WHERE id=?').get(uid);
  if (row) {
   if (row.status && row.status !== 'active') return null;
@@ -27,4 +28,16 @@ export function actorForUserId(userId: string): Actor | null {
   };
  }
  return null;
+}
+
+/** A retained SDK identity can lose access, never gain spaces from an earlier narrower view. */
+export function refreshActor(actor: Actor): Actor {
+ if (!actor?.userId) throw Object.assign(new Error('请先登录'),{statusCode:401});
+ const live = actorForUserId(actor.userId);
+ if (!live || live.role !== actor.role) {
+  throw Object.assign(new Error('账号或权限已变更，请重新登录'),{statusCode:403});
+ }
+ const granted = new Set(actor.spaces);
+ live.spaces = live.spaces.filter(id => granted.has(id));
+ return live;
 }

@@ -8,12 +8,15 @@
 // deliver (sendFeishu), react, poll, the lark tool, the config view, preload and routes.
 import * as lark from '@larksuiteoapi/node-sdk';
 import {createReadStream, fstatSync} from 'node:fs';
-import {db, hash, now, getSetting, setSetting, event, collabSettings, credential, record, registerChat, openFileIn, defineChannel, refused, AGENT, type Inbound} from '../../core/sdk.ts';
+import {db, hash, now, getSetting, setSetting, event, credential, record, registerChat, openFileIn, defineChannel, refused, AGENT, type Inbound} from '../../core/sdk.ts';
 import {contentText, pollChats, botMeta, feishuReceive} from './feishu.ts';
 import {preloadFeishu} from './attachments.ts';
 import {feishuRoutes} from './routes.ts';
 import {checkTestDelivery, larkTool, larkRisk} from './tool.ts';
-import {cardFor, onCardAction, TAP_PREFIX} from './cards.ts';
+import {cardFor} from './cards.ts';
+import {cardActions} from './card-taps.ts';
+import {documentComments} from './doc-comments.ts';
+import {reactions} from './reactions.ts';
 // One SDK client per bot, so its tenant token is cached instead of fetched again for every message and reaction.
 const clients = new Map<string, any>();
 
@@ -51,27 +54,9 @@ function larkClient(c: any) {
  return client;
 }
 
-// Pick-up signal: a reaction on the message Herald took (狗头 by default); 收到/好的 get Get, greetings/thanks/praise 红心眼. Falls back to OnIt if Feishu rejects the emoji.
-const rejectedEmoji = new Set<string>();
-async function react(c: any, messageId: string, emoji = collabSettings().ackEmoji || 'GLANCE'): Promise<boolean> {
- // A card tap has no message of its own; the card shows the outcome instead.
- if (String(messageId).startsWith(TAP_PREFIX)) return false;
- const use = rejectedEmoji.has(emoji) ? 'OnIt' : emoji;
- try {
-  const client = larkClient(c);
-  const r: any = await client.im.messageReaction.create({path: {message_id: messageId}, data: {reaction_type: {emoji_type: use}}});
-  if (r?.code !== 0) throw new Error(String(r?.msg || r?.code));
-  return true;
- } catch (e: any) {
-  const detail = String(e?.response?.data?.msg || e?.message || '').slice(0, 160);
-  if (use !== 'OnIt' && await react(c, messageId, 'OnIt')) {
-   rejectedEmoji.add(emoji);
-   event('collab', `飞书不接受表情 ${emoji}（${detail}），已改用 OnIt；可在群协作设置里换成其他表情代码`);
-   return true;
-  }
-  if (use === 'OnIt' && emoji === 'OnIt') event('collab', '添加表情失败，机器人可能缺少 im:message.reactions:write_only 权限：' + detail);
-  return false;
- }
+async function patchCard(c: any, messageId: string, card: any) {
+ const r: any = await larkClient(c).im.message.patch({path: {message_id: messageId}, data: {content: JSON.stringify(card)}});
+ if (r?.code !== 0) throw new Error(`飞书更新卡片失败：${r?.msg || r?.code}`);
 }
 
 const IMAGE_EXT = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'tiff', 'tif', 'heic'];
@@ -270,6 +255,7 @@ const LOGGED_BOT_EVENTS = 5;
 
 export default defineChannel({
  id: 'feishu',
+ cards: ['subtitle','image','timeline','buttons','buttonLayout','text','select','multiSelect','checkbox'],
  label: '飞书机器人',
  appName: '飞书',
  description: '公司的飞书机器人：长连接收消息，表情作回执，监督机器人承载本人私聊和全局群。',
@@ -292,7 +278,7 @@ export default defineChannel({
    await ctx.receive(m, x);
   };
 
-  const infoClient = new lark.Client({appId: c.appId, appSecret: c.appSecret, loggerLevel: lark.LoggerLevel.error});
+  const infoClient = larkClient(c);
   // The bot's own open_id is how group @mentions are recognised. One failed lookup at start used to leave it empty until
   // the next restart, so @Herald in that company went unanswered meanwhile (the error swallowed). Now: the last
   // known identity is kept in settings and used meanwhile, the error is shown, and the lookup retries every 10 minutes.
@@ -343,7 +329,19 @@ export default defineChannel({
     event('error', String(e?.message).slice(0, 300), space);
    });
   };
+  const current = () => {
+   const live = credential(space, 'feishu');
+   return !stopped && live?.enabled && live.appId === c.appId;
+  };
+  const comments = documentComments(ctx, infoClient, c.appId, () => meta.openId);
+  const taps = cardActions(space, c.appId, ctx, () => meta.openId, (id, card) => patchCard(c, id, card));
+  const replay = () => {
+   if (current()) void taps.replay().catch(() => event('error', '恢复卡片操作失败', space));
+  };
+  replay();
+  const retry = setInterval(replay, 30000).unref();
   const dispatcher = new lark.EventDispatcher({}).register({
+   'drive.notice.comment_add_v1': async d => { if (current()) await comments(d); },
    'im.message.receive_v1': onMessage,
    'im.message.message_read_v1': async () => {},
    'im.message.reaction.created_v1': async (d: any) => {
@@ -364,15 +362,15 @@ export default defineChannel({
    },
    // A button on one of Herald's cards (批准 / 拒绝): answered within Feishu's 3 s with a toast and the redrawn card.
    'card.action.trigger': async (d: any) => {
-    const inject = (m: Inbound, x: any) => handle(space, c, m, x);
-    try { return await onCardAction(c, d, meta.openId, inject); }
-    catch (e: any) {
-     event('error', '卡片按钮处理失败：' + String(e?.message).slice(0, 300), space);
+    if (!current()) return;
+    try { return await taps.onCardAction(d); }
+    catch {
+     event('error', '卡片按钮处理失败', space);
      return {toast: {type: 'error', content: '没能处理，请直接回复文字'}};
     }
    },
   });
-  const stop = {stop: () => { stopped = true; ws.close({force: true}); }};
+  const stop = {stop: () => { stopped = true; clearInterval(retry); ws.close({force: true}); }};
   void ws.start({eventDispatcher: dispatcher})
    .then(() => ctx.status('长连接已启动，等待平台事件'))
    .catch(() => ctx.status('连接失败，请检查应用配置与事件订阅'));
@@ -381,13 +379,12 @@ export default defineChannel({
  },
  deliver: (c, origin, o, files, roots) => sendFeishu(c, origin, o, files, roots),
  idempotentDelivery: true,
- react: (c, messageId, emoji) => react(c, messageId, emoji),
+ ...reactions(larkClient),
  // A card the bot sent, redrawn in place (a running digest): Feishu patches cards sent with update_multi.
  redraw: async (c, messageId, o) => {
   const card = cardFor(o, JSON.parse(o.origin || '{}'));
   if (!card) throw new Error('这条消息不是卡片，不能更新');
-  const r: any = await larkClient(c).im.message.patch({path: {message_id: messageId}, data: {content: JSON.stringify(card)}});
-  if (r?.code !== 0) throw new Error(`飞书更新卡片失败：${r?.msg || r?.code}`);
+  await patchCard(c, messageId, card);
  },
  // The app's own messages: the bot may take them back itself (the owner's identity can't unless he admins the group).
  unsend: async (c, messageId) => {

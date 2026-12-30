@@ -14,8 +14,8 @@ import {channelTool} from '../../channel.ts';
 import {inbox, usageReport, decide} from '../../conversation/collab.ts';
 import {ownerDesk} from '../desk.ts';
 import {ownToolCall, ownToolList} from '../owntools.ts';
-import {CONTAINER_PATH, exec} from '../../tasks/scheduler.ts';
-import {extensionCall, toolManifest, searchProvider, ownerActionOf, ownerActionList, containerExtras} from '../../extensions.ts';
+import {exec} from '../../tasks/scheduler.ts';
+import {extensionCall, toolManifest, searchProvider, ownerActionOf, ownerActionList} from '../../extensions.ts';
 import {delegatedTask, ownerSpoke, grantWrite, grantCovers} from '../../access/index.ts';
 import {can, must, guestCoreTools} from '../../access/index.ts';
 
@@ -24,7 +24,7 @@ import {worker, recorded, tracked} from '../context.ts';
 
 // owner_config actions served by ownerDesk (desk.ts).
 const DESK_ACTIONS = ['pending', 'task', 'answer', 'friend', 'executor', 'extension', 'secret', 'mcp', 'op', 'grant', 'settings', 'wakes', 'self_code'];
-const OWNER_RULES_KEPT = 120;
+const OWNER_RULES_KEPT = 120;   // Merged and pruned by tidyRules.
 /** A new rule reaches the tasks already under way in its scope with their next tool result: a task's rules are fixed
  *  when its run starts, and otherwise a running task keeps doing what a new rule just forbade. */
 function tellRunning(rule: any, from: string) {
@@ -42,13 +42,8 @@ function tellRunning(rule: any, from: string) {
 const PENDING_APPROVALS_SQL = "SELECT substr(id,1,8) id,space_id,title,created FROM tasks WHERE status='awaiting_approval' ORDER BY created DESC LIMIT 20";
 
 const SHELL_MAX_COMMAND_CHARS = 100000;
-const SHELL_MAX_SECONDS = 1800;
+const SHELL_MAX_SECONDS = 1800;   // Longer work runs as a background job.
 const SHELL_MAX_BUFFER = 4 * 1024 * 1024;
-
-// PATH inside the task's container: the extensions' extra paths first, then the image's own, without duplicates.
-function containerPath(task: any) {
- return [...new Set([...containerExtras(task, task.executor).path, ...CONTAINER_PATH.split(':')])].join(':');
-}
 
 // The command reaches bash on stdin, never in argv: with `bash -c <command>`, a `pkill -f <pattern>` (or a
 // `ps | grep <pattern>` + kill) inside the command matched the shell running it and killed it (exit 143).
@@ -78,10 +73,11 @@ export function exitNote(exitCode: number, timeoutSeconds: number, timedOut: boo
  return '';
 }
 
+// docker exec inherits the exact PATH supplied on docker run, including trusted shims and user tools.
 // Runs a command in the task's container; a failure (non-zero exit, timeout) becomes the result, it never throws.
 export async function runInContainer(task: any, command: string, timeoutSeconds: number) {
  const run = exec('docker', [
-  'exec', '-i', '-e', 'HOME=/session/home', '-e', 'PATH=' + containerPath(task), '-e', 'NODE_PATH=/opt/authoring/node_modules', task.container,
+  'exec', '-i', '-e', 'HOME=/session/home', '-e', 'NODE_PATH=/opt/authoring/node_modules', task.container,
   'timeout', '--signal=TERM', String(timeoutSeconds), 'bash', '-c', SHELL_WRAPPER,
  ], {timeout: (timeoutSeconds + 10) * 1000, maxBuffer: SHELL_MAX_BUFFER});
  const started = Date.now();
@@ -136,7 +132,8 @@ export function toolsRoutes(broker: FastifyInstance) {
    const text = String(b.text || '').trim().slice(0, 600);
    if (!text) return reply.code(400).send({error: '规则内容为空'});
    const rules = getSetting('ownerRules', []) || [];
-
+   // replaces: the ids this rule merges. It takes their scope (the daily tidy runs in the private space, where
+   // scopeOf would turn a company's or a chat's rule into a private one) and they go in the same step.
    const replaces = (Array.isArray(b.replaces) ? b.replaces : []).map(String);
    const merged = rules.filter((r: any) => replaces.includes(r.id));
    if (replaces.length && merged.length !== replaces.length) return reply.code(400).send({error: 'replaces 里有不存在的规则编号'});
@@ -256,7 +253,7 @@ export function toolsRoutes(broker: FastifyInstance) {
   if (b.tool === 'history') return tracked(w, taskHistory, b);
   if (b.tool === 'company') return tracked(w, companyContext, b);
   if (b.tool === 'inbox') return tracked(w, inbox, b);
-  if (b.tool === 'skills') return b.name ? readSkill(b.name) : skillCatalog();
+  if (b.tool === 'skills') return b.name ? readSkill(b.name, w.task) : skillCatalog(w.task);
   if (!mutating) return performTool(w, b, saveDoc);
   return recorded(w, b, id => {
    if (!ct?.daily && delegatedTask(w.task) && grantCovers(w.task, String(b.tool))) grantWrite(w.task, String(b.tool), writeSummary(b), 0, id);

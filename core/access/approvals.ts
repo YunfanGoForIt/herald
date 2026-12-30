@@ -24,7 +24,9 @@ db.exec(`CREATE TRIGGER IF NOT EXISTS void_stopped_task_approvals AFTER UPDATE O
 db.prepare(`UPDATE op_approvals SET status='closed',decided=?,note='任务已停止，操作批准作废'
  WHERE status IN ('pending','approved') AND task_id IN (SELECT id FROM tasks WHERE status IN ('cancelled','paused'))`).run(now());
 
-
+// Every refusal here happens before the operation ran: retrySafe tells the write record (recorded() in
+// core/tasks/operations.ts) that a later identical call may go ahead, e.g. once the owner has approved. Without it a 409
+// "still waiting" was stored as an unknown outcome and the same call was refused even after the owner said yes.
 const fail = (m: string, c = 403) => Object.assign(new Error(m), {statusCode: c, retrySafe: true});
 let notify: (text: string, ref: string, taskId: string) => void = () => {};
 /** Wired by the runtime: how an approval request reaches the owner (his private chat). */
@@ -122,7 +124,10 @@ export function expireOperationApprovals(ttl = APPROVAL_TTL_MS) {
    )
   )`).run(now(), approvalCutoff(ttl)).changes);
 }
-
+/** Anything waiting two days for his decision is void, quietly: an operation's approval (with the follow-up above,
+ *  approving a stale one would still run it long after the asking task ended) and a whole request waiting to start.
+ *  Expiration is silent. A request he
+ *  was told about is closed by desk.ts sweepRequests instead, two days after that notice, with a word to the asker. */
 export function expireApprovals() {
  const before = approvalCutoff();
  const ops = expireOperationApprovals();

@@ -1,12 +1,11 @@
-// Idle session compaction: ~50 min after a session's last turn the 1h prompt cache is still warm, so /compact is cheap.
+// Schedule idle maintenance while the previous model's prompt cache is still warm.
 import {collabSettings, db, event, getSetting, setSetting} from '../store.ts';
 import {running, spaceInit} from './scheduler.ts';
 import {available, canRunTasks, harnessOf} from '../harness.ts';
 import {compactInstructions} from '../../prompts/tasks.mjs';
-import {distill} from './distill.ts';
+import {distill, idleWindow} from './distill.ts';
 
 const SQL_IDLE_SESSIONS = "SELECT session_key key,space_id space,MAX(updated) last FROM tasks WHERE session_key IS NOT NULL AND executor!='' AND mode!='distill' GROUP BY session_key HAVING last BETWEEN ? AND ?";
-const SQL_LAST_EXECUTOR = "SELECT executor FROM tasks WHERE session_key=? AND mode!='distill' ORDER BY updated DESC LIMIT 1";
 const SQL_SESSION_OPEN_TASK = "SELECT id FROM tasks WHERE session_key=? AND status IN ('queued','scheduled','running','awaiting_approval')";
 const SQL_LATEST_USAGE = "SELECT usage,mode FROM tasks WHERE session_key=? AND usage IS NOT NULL ORDER BY updated DESC LIMIT 1";
 const SQL_DISTILLED_AFTER = "SELECT id FROM tasks WHERE session_key=? AND mode='distill' AND status='complete' AND updated>?";
@@ -26,14 +25,17 @@ export async function idleCompaction() {
  // only the compaction itself, which runs here and now, waits for a free slot.
  const busy = running.size >= st.maxParallel || [...running.keys()].some(k => k.startsWith('compact:'));
  const done = getSetting('compacted', {});
+ const runs = getSetting('sessionRuns', {}) || {};
  const lo = new Date(Date.now() - (st.compactMinutes + 8) * 60000).toISOString();
- const hi = new Date(Date.now() - st.compactMinutes * 60000).toISOString();
+ const hi = new Date().toISOString();
  for (const r of db.prepare(SQL_IDLE_SESSIONS).all(lo, hi) as any[]) {
-  const lastExec = (db.prepare(SQL_LAST_EXECUTOR).get(r.key) as any)?.executor;
   if (done[r.key] === r.last || sessionBusy(r.key)) continue;
+  const window = idleWindow(r.key, r.space, r.last, runs[r.key] || null);
+  const {executor: lastExec, warm, ageMs, compactBy} = window;
+  if (!warm || ageMs < Math.min(st.compactMinutes * 60000, compactBy)) continue;
   // Before the summary replaces the conversation, the same session writes what is worth keeping into the knowledge library.
   // Don't starve other idle sessions out of their warm cache window while one distill is queued or running.
-  if (await distill(r.key, r.space, r.last)) continue;
+  if (await distill(r.key, r.space, r.last, window)) continue;
   if (busy) return;
   const h = harnessOf(lastExec);
   if (r.key.includes('~') || !h?.compact || !available(h.id)) {
@@ -46,7 +48,7 @@ export async function idleCompaction() {
   done[r.key] = r.last;
   setSetting('compacted', done);
   if (ctx < st.compactMinTokens) continue;
-
+  // Keep the conversation warm after distillation. A later cold, large session can rotate.
   if (db.prepare(SQL_DISTILLED_AFTER).get(r.key, r.last)) continue;
   const p: any = h.compact({
    sessionKey: r.key,

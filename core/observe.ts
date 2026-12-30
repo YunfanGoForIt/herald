@@ -11,7 +11,7 @@ import {root} from './store.ts';
 
 const DIR = join(root, 'logs');
 const LOG_DAYS = 30;
-const SECRETISH = /(key|token|secret|password|passphrase|code|sig|signature|auth)/i;
+const SECRETISH = /(key|token|secret|password|passphrase|code|sig|signature|auth|claim|invite)/i;
 
 /** A request id: the caller's X-Request-Id when it looks like one (a proxy's), else a fresh one. */
 export function requestId(req: any): string {

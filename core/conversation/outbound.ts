@@ -2,7 +2,8 @@
 // stripMarker, plainPaths, alreadySent (a final answer that repeats what send_message said), unbackedClaims,
 // ownerDestination / notifyOwner. Part of the collab facade (collab.ts).
 import {randomUUID} from 'node:crypto';
-import {type RichMessage} from '../channel.ts';
+import {channelOf, type RichMessage} from '../channel.ts';
+import {validCardForm} from './card-fields.ts';
 import {db, credential, getSetting, event, now, root} from '../store.ts';
 import {dirname, resolve} from 'node:path';
 import {extensionOutboundChecks, outboundRewrite} from '../extensions.ts';
@@ -58,7 +59,7 @@ const TERMS=alt(PRIV.secretTerms);
 const SELF_NAMES=alt(PRIV.selfNames);
 // Multi-word ones (e.g. a framework's full name) are a leak wherever they appear; short ones only when it says it is one.
 const SELF_PHRASES=alt((PRIV.selfNames||[]).filter((n:string)=>/\s/.test(n)));
-
+// Short internal names can also appear as execution labels.
 const SELF_AS_RUNTIME=SELF_NAMES?`(?<![A-Za-z])(?:${SELF_NAMES})(?![A-Za-z])\\s*(?:蜂群|集群|执行器|引擎|后端|底座|模型|子代理|分身|agent|harness|swarm)`:'';
 // This server's own folders: the data root, the install folder around the app (e.g. /opt/<name> for /opt/<name>/app,
 // else the app folder), the containers' fixed MCP mount and the /dev/shm scratch dirs. Only folders two or more levels
@@ -73,15 +74,15 @@ const LEAKS:[string,RegExp][]=[
  ['密钥或凭据',new RegExp(String.raw`sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{15,}|`+CLI_KEY_RE+String.raw`[A-Za-z0-9]{8,}|AKIA[0-9A-Z]{12,}|Bearer\s+[A-Za-z0-9._~+\/-]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|(?:app_?secret|password|passwd|secret_?key|access_?key)\s*[:=]\s*\S{6,}`,'i')],
  ['服务器内部路径或地址',new RegExp(`${PATHS}|claude-install|${SERVER?SERVER+'|':''}herald-tool|mcp__|claude-mcp|policy\\.mjs|CLAUDE\\.md`)],
  ['内部标记或规则',/【(?:旁听|来源|权限|补交|先回执|QQ 规则|同一聊天里还没结束的任务)】|此参数不允许由执行容器提供/],
-
+ // Suppress internal orchestration and bookkeeping messages.
  ['内部编排或记账',/主控指令|给\s*\S{1,20}\s*的(?:数学)?提示[:：]|\[(?:省步数说明|静默以外[^\]]{0,12})\]|本轮(?:的)?(?:额度|预算|步数)(?:已)?用(?:尽|完)|任务消息额度|路由验证|回复目标写成|线程绑定写死/],
-
+ // Only match explicit internal instructions to avoid filtering conversational phrasing.
  ['自述的规则推理',/(?<!`)\[静默\](?!`)|(?<!`)【静默】(?!`)/],
  // Off unless the deployment hides which models and frameworks run its agent (profile privacy.hideSelf).
  ...(PRIV.hideSelf?[['自身模型、框架或运行环境',new RegExp(`${SELF}\\s*(?:现在|目前|当前|这会儿|今天|本身|其实|已经)?\\s*(?:是|就是|用的?|使用|基于|跑在|运行在|底层|背后|换成了?|切到了?)[^。！？\\n]{0,24}(?:Claude|Opus|Sonnet|Haiku|Anthropic|Agent SDK|GPT-?\\d|gpt-\\d|Codex|DeepSeek|Gemini${SELF_NAMES?'|'+SELF_NAMES:''})${SELF_PHRASES?'|'+SELF_PHRASES:''}${SELF_AS_RUNTIME?'|'+SELF_AS_RUNTIME:''}|底层(?:用的|是|模型|框架)(?![^。！？\\n]{0,16}(?:不便|不方便|不能说|不好说|不说|保密|不透露|不公开))|(?:我的|我自己的|我这边的?|${esc(AGENT)} ?的)\\s*(?:harness|系统提示词?|执行容器|隔离容器|工作容器|执行环境|宿主机|工具清单|MCP)|(?:我|我这路|我这边|我这里)[^。！？\\n]{0,16}(?:子代理|subagent|执行单元)`,'i')] as [string,RegExp]]:[]),
  ['平台访问细节',new RegExp(`平台凭据|platform credential|${TERMS?TERMS+'|':''}宿主机给的${PLATFORMS?`|${SELF}[^。！？\\n]{0,20}(?:${PLATFORMS})[^。！？\\n]{0,20}(?:凭据|token|令牌|登录态|AccessKey|\\bAK\\b|额度|配额|预算|余额)`:''}`,'i')],
 ];
-
+// Suppress near-duplicate replies across tasks in the same group thread.
 const ECHO_WINDOW_MS=3*60e3;
 const ECHO_SHARE=0.88;
 function echoOfSibling(o:any,body:string,opts:any){
@@ -95,7 +96,8 @@ function echoOfSibling(o:any,body:string,opts:any){
 export function isOwnerDestination(o:any){
  return !!(o?.privateOnly||o?.ownerDM||(o?.isPrivate&&o.senderId&&o.senderId===credential(o.configSpace,o.platform)?.ownerId));
 }
-
+// Only check configured company markers against scopes actually read by this task.
+// Global groups can see all companies. Exclude the public dashboard address.
 const MARKERS=Object.entries((profile as any).companyMarkers||{})
  .filter(([k,v])=>!k.startsWith('_')&&Array.isArray(v)) as [string,string[]][];
 // A name the asker used in the request itself may be echoed back (a QQ group asking for one company's member list).
@@ -144,7 +146,44 @@ function sendHeldToOwner(o:any,body:string,error:string,problems:string[],taskId
 function richText(r:RichMessage){
  const fields=(r.fields||[]).map(f=>`${f.label} ${f.value}`);
  const links=(r.links||[]).map(l=>`${l.label} ${l.url}`);
- return [r.title,...r.lines||[],...fields,...r.more?.lines||[],...links,r.note||''].join('\n');
+ const timeline=(r.timeline||[]).flatMap(x=>[x.time,x.label,x.detail,x.badge,...x.items||[]]);
+ const form=(r.form?.fields||[]).flatMap(f=>[
+  f.label,'placeholder' in f && f.placeholder,...(Array.isArray(f.initial)?f.initial:[f.initial]),
+  ...(f.type === 'select' || f.type === 'multiSelect' ? f.options.flatMap(option=>[option.label,option.value]) : []),
+ ]);
+ const buttons=(r.buttons||[]).map(b=>b.label);
+ return [r.title,r.subtitle,r.tag,r.image?.url,r.image?.alt,r.image?.caption,r.image?.key,r.headline,...r.lines||[],...fields,...timeline,r.more?.title,...r.more?.lines||[],
+  ...form,r.form?.submit,...buttons,...links,r.note].filter(Boolean).join('\n');
+}
+// Unsupported controls must not silently disappear from an interactive form.
+// Legacy channels without a capability declaration retain their own renderer.
+function canDeliverCard(platform: string, r: RichMessage) {
+ if (typeof r.title !== 'string' || (r.subtitle !== undefined && typeof r.subtitle !== 'string')) return false;
+ if (r.tag !== undefined && (typeof r.tag !== 'string' || r.tag.length > 40)) return false;
+ if (r.links && (!Array.isArray(r.links) || r.links.some(link=>{
+  if (typeof link?.label !== 'string' || !link.label.trim() || link.label.length>200 ||
+      typeof link.url !== 'string' || link.url.length>2048) return true;
+  const url=URL.parse(link.url);
+  return !url || !['http:','https:'].includes(url.protocol) || !!url.username || !!url.password;
+ }))) return false;
+ if (r.image) {
+  if (typeof r.image.alt !== 'string' || !r.image.alt.trim() || (r.image.caption !== undefined && typeof r.image.caption !== 'string')) return false;
+  if (r.image.url !== undefined) {
+   if (r.image.key !== undefined || typeof r.image.url !== 'string' || r.image.url.length > 2048) return false;
+   const url = URL.parse(r.image.url);
+   if (!url || url.protocol !== 'https:' || url.username || url.password) return false;
+  } else if (typeof r.image.key !== 'string' || !/^[a-zA-Z0-9_.-]{1,256}$/.test(r.image.key)) return false;
+ }
+ if (r.timeline && (!Array.isArray(r.timeline) || r.timeline.some(item => typeof item?.label !== 'string'
+   || (item.items !== undefined && (!Array.isArray(item.items) || item.items.some(text=>typeof text!=='string')))))) return false;
+ if (r.form && !validCardForm(r.form)) return false;
+ const features = channelOf(platform)?.cards;
+ if (!features) return true;
+ if (!features.length) return false;
+ return (!r.image || features.includes('image')) && (!r.subtitle || features.includes('subtitle'))
+  && (!r.buttons?.length || features.includes('buttons')) && (!r.buttonLayout || features.includes('buttonLayout'))
+  && (!r.timeline?.length || features.includes('timeline'))
+  && (!r.form || r.form.fields.every(f=>features.includes(f.type || 'text')));
 }
 // hold: problems the caller found itself (unbackedClaims), held like the outbound check's own.
 // rich: the same message in structured form, for channels that render it (core/channel.ts RichMessage); body stays the full text.
@@ -152,7 +191,8 @@ type EnqueueOpts={taskId?:string|null,kind?:string,ref?:string|null,replyTo?:str
 // Feishu (and others) take everything up to the next space into an auto-link, so 「https://x/y：说明」 linked the words
 // too. A URL followed directly by a non-ASCII character gets a space; code blocks stay.
 const URL_THEN_TEXT=/(https?:\/\/[A-Za-z0-9\-._~:/?#[\]@!$&'*+,;=%]+)(?=[^\x00-\x7f])/g;
-
+// Replace internal paths with readable labels outside owner chats. Keep CLI download paths
+// and exclude URL components and host names.
 const CONTAINER_PATH=/`?(?<![\w.~:/-])\/(library|workspace|session|herald)(?![\w.-])(?:\/[^\s`'"<>）)】，。；：:!！?？]*)?`?/g;
 const PATH_WORDS:Record<string,string>={library:'知识库',workspace:'工作区',session:'工作区',herald:'系统内部'};
 export function plainPaths(text:string){
@@ -160,6 +200,29 @@ export function plainPaths(text:string){
 }
 export function spaceAfterUrls(text:string){
  return String(text).split(/(```[\s\S]*?```|`[^`\n]*`)/).map((part,i)=>i%2?part:part.replace(URL_THEN_TEXT,'$1 ')).join('');
+}
+export function prepareOutbound(o:any,body:string,input?:RichMessage){
+ body=spaceAfterUrls(stripMarker(body));
+ // Anyone but the owner: the extensions' outbound rewrites first (e.g. aliases for names that must not go out).
+ const owner=isOwnerDestination(o);
+ const rewrite=(text:string)=>{
+  if(owner)return text;
+  const output=outboundRewrite(text,o);
+  return o.cli?output:plainPaths(output);
+ };
+ body=rewrite(body);
+ if(!input)return {body};
+ try {
+  const rich:RichMessage=JSON.parse(rewrite(spaceAfterUrls(JSON.stringify(input))));
+  // A text rewrite must not retarget a form or change the meaning of an option.
+  if ((input.form || rich.form) && JSON.stringify(input.form) !== JSON.stringify(rich.form)) return {body};
+  if(canDeliverCard(o.platform,rich))return {body,rich};
+ } catch { /* Invalid structured data falls back to the checked body. */ }
+ return {body};
+}
+export function outboundCardProblems(origin:any,task:any,body:string,rich?:RichMessage){
+ const asked=String(task?.prompt||'').slice(0,ASKED_MAX);
+ return outboundProblems(origin,rich?body+'\n'+richText(rich):body,asked,taintOf(task),task);
 }
 export function enqueue(origin:any,body:string,opts:EnqueueOpts={}){
  const id=randomUUID();
@@ -172,21 +235,14 @@ export function enqueue(origin:any,body:string,opts:EnqueueOpts={}){
  if(!origin)return null;
  const o={...origin};
  if(opts.replyTo!==undefined)o.messageId=opts.replyTo;
- body=spaceAfterUrls(stripMarker(body));
- // Anyone but the owner: the extensions' outbound rewrites first (e.g. aliases for names that must not go out).
- let rich=opts.rich&&JSON.parse(spaceAfterUrls(JSON.stringify(opts.rich)));
- if(!isOwnerDestination(o)){
-  body=outboundRewrite(body,o);
-  if(rich)rich=JSON.parse(outboundRewrite(JSON.stringify(rich),o));
-  if(!o.cli){body=plainPaths(body);if(rich)rich=JSON.parse(plainPaths(JSON.stringify(rich)));}
- }
+ const prepared=prepareOutbound(o,body,opts.rich);
+ body=prepared.body;
+ const rich=prepared.rich;
  const echo=echoOfSibling(o,body,opts);
  const raw=rawData(o,body,opts);
  body=stripLeadingSilentLines(body);
  const silent=(SILENT.test(body)&&!opts.attachments?.length)||echo||raw;
- const asked=String(task?.prompt||'').slice(0,ASKED_MAX);
- const checked=rich?body+'\n'+richText(rich):body;
- const problems=silent?[]:[...outboundProblems(o,checked,asked,taintOf(task),task),...opts.hold||[]];
+ const problems=silent?[]:[...outboundCardProblems(o,task,body,rich),...opts.hold||[]];
  const status=silent?'silent':problems.length?'held':'pending';
  const error=raw?'答复只是一段原始数据（接口返回的 JSON），未发到群里':echo?'另一个任务刚在这个群里发过几乎一样的内容，未重复发送':silent?'回复里带了静默标记，未发送':problems.length?'外发检查拦下：'+problems.join('、'):'';
  const attachments=opts.attachments?.length?JSON.stringify(opts.attachments):null;
@@ -196,7 +252,7 @@ export function enqueue(origin:any,body:string,opts:EnqueueOpts={}){
  return id;
 }
 
-
+// Withhold machine-only output in groups unless the requester explicitly asks for it.
 const ASKS_FOR_DATA=/json|yaml|配置|原样|原文|格式|schema|返回值|输出/i;
 function rawData(o:any,body:string,opts:any){
  // Inside a topic thread it may be the asked-for answer (a question about a format): only the main group is spared.

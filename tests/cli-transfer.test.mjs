@@ -143,7 +143,7 @@ test('status <id> --json prints one complete snapshot from the task route, inclu
   const result = cp.spawnSync(process.execPath,['--input-type=module','-e',before,'channels/cli/herald.mjs','status',input.id,'--json',...args],
    {input:response.body,encoding:'utf8', timeout:5000, env:{XDG_CONFIG_HOME:xdg,PATH:process.env.PATH}});
   assert.equal(result.status,code,result.stderr);
-  assert.deepEqual(JSON.parse(result.stdout),input);
+  assert.deepEqual(JSON.parse(result.stdout),code === 124 ? {...input, timedOut:true} : input);
  }
  await run([],0);
  await run(['--timeout','0.02'],124);
@@ -332,4 +332,6 @@ test('CLI rejects incomplete attachment sets before upload, stops for paused tas
  assert.match(run('paused',['status','ab123456'],1),/cancel ab123456-aaaa/);
  assert.match(run('blocked',['status','ab123456'],1),/ask -c ab123456-aaaa/);
  for (const mode of ['slow','retry']) assert.match(run(mode,['status','ab123456','-t','0.08'],124),/Timed out/);
+ assert.deepEqual(JSON.parse(run('slow',['status','ab123456','--json','-t','0.08'],124)),
+  {id:'ab123456', status:'unknown', timedOut:true});
 });

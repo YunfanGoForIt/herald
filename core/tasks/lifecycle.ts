@@ -2,6 +2,7 @@
 // leftovers, and after a restart adopt live executors or requeue/block the rest (recoverTasks, adopt, adoptContainer).
 // Part of the scheduler facade (scheduler.ts).
 import {instance} from '../instance.ts';
+import {sweepSkillRuns} from '../knowledge/skills.ts';
 import {event, publishTaskState} from '../store.ts';
 import {sessionKeyFor, currentChatBranch} from '../conversation/collab.ts';
 import {EventEmitter} from 'node:events';
@@ -40,6 +41,7 @@ const SQL_INSERT_TASK='INSERT INTO tasks(id,space_id,title,prompt,status,mode,or
 function insertTask(space:string,title:string,prompt:string,mode:string,origin:any,approved:boolean,sessionKey?:string|null,operation?:{id:string;task_id:string}){
  if(origin.cliUser&&!activeCliTier(origin.cliUser))throw Object.assign(new Error('命令行账号已停用'),{statusCode:403});
  const id=randomUUID();
+ if(origin.sharedThread&&!origin.sharedTurnId)origin={...origin,sharedTurnId:id};
  if(operation)origin={...origin,approvedOperation:{id:operation.id,task_id:operation.task_id,continuation:id}};
  db.prepare(SQL_INSERT_TASK).run(
   id,space,title,prompt,approved?'queued':'awaiting_approval',mode,JSON.stringify(origin),
@@ -183,6 +185,7 @@ export function adopt(t:any){
  const w:any=new EventEmitter();
  Object.assign(w,{
   pid:t.driver_pid,
+  attempt:t.attempts,
   exitCode:null,
   executor:t.executor,
   taskId:t.id,
@@ -205,7 +208,7 @@ export function adopt(t:any){
 // The detached container of a container harness (Codex …) left running by the previous server process: watched
 // until it exits, then handled like any exit (the result itself already reached the broker).
 export function adoptContainer(t:any){
- const w=watchContainer(t.container,{executor:t.executor,taskId:t.id,sessionKey:sessionKeyOf(t),space:t.space_id,background:t.mode==='distill',adopted:true});
+ const w=watchContainer(t.container,{executor:t.executor,taskId:t.id,attempt:t.attempts,sessionKey:sessionKeyOf(t),space:t.space_id,background:t.mode==='distill',adopted:true});
  w.on('close',(code:any,tail:string)=>driverExited(t.id,t.space_id,w,code,tail||''));
  running.set(t.id,w);
  rearmCliLimit(t,w);
@@ -230,6 +233,7 @@ export async function recoverTasks(){
   .then(ok=>{if(!ok)event('error','Cryochamber 长期唤醒舱没有启动，长期任务暂由内置调度器负责');})
   .catch(e=>event('error','Cryochamber 长期唤醒舱启动失败：'+String(e?.message||e).slice(0,200)+'；长期任务暂由内置调度器负责'));
  await recoverRunningTasks();
+ sweepSkillRuns();
  startPatrol();
  for(const s of db.prepare("SELECT id FROM spaces WHERE kind!='shared'").all() as any[])await spaceInit(s.id);
 }

@@ -1,10 +1,11 @@
+import {teamPolicy} from '../team/policy.ts';
 // Who is asking. Every permission decision starts from these: the owner himself, his own seat (his private chat), a
 // main-company member, a member working under the owner's standing grant, a CLI friend or visitor, or anyone else.
 // What each of them may do: policy.ts. Where data may flow: disclosure.ts. When to ask the owner: approvals.ts.
 import {isDashboardOwner, ownerSpoke, requestSource, taskAuthority} from './authority.ts';
 export {isDashboardOwner, ownerSpoke, ownerApproved} from './authority.ts';
 import {db, getSetting} from '../store.ts';
-import {profile} from '../profile.mjs';
+import {profile, IS_TEAM} from '../profile.mjs';
 
 /** Who a task works for, as tools and prompts see it: a CLI friend (guest scene), the owner himself, or anyone else
  *  (members, agents, patrols). */
@@ -23,8 +24,7 @@ export function isAdminId(senderId: string | null | undefined, ownerId?: string 
  if (!id) return false;
  if (ownerId && id === ownerId) return true;
  const p = profile as any;
- const team = p?.mode === 'team' || p?.IS_TEAM === true || process.env.HERALD_MODE === 'team';
- if (!team) return false;
+ if (!IS_TEAM) return false;
  const configured: string[] = Array.isArray(p?.admins)
   ? p.admins.map((x: any) => String(x || '').trim()).filter(Boolean)
   : String(process.env.HERALD_ADMINS || '').split(',').map(x => x.trim()).filter(Boolean);
@@ -61,7 +61,7 @@ export function ownerOverview(t: any): boolean {
 }
 /** A main-company member (a person, not a bot, not an overheard round) asked for this task: may set values. */
 export function memberConfig(t: any): boolean {
- if (!MAIN_SPACE || t.space_id !== MAIN_SPACE || t.mode === 'distill' || ownerSpoke(t)) return false;
+ if (!MAIN_SPACE || t.space_id !== MAIN_SPACE || t.mode === 'distill' || ownerSpoke(t) || !teamPolicy(t.space_id).memberConfig) return false;
  let o: any = {}; try { o = JSON.parse(t.origin || '{}'); } catch {}
  return requestSource(t) === 'chat' && !o.requestedFromListen && !o.cli && o.senderType !== 'app' && !!(o.senderId || o.openId);
 }
@@ -74,7 +74,8 @@ export function isSupervisor(space: string, kind: string, appId: string) {
 }
 
 export function globalGroupAllowed(space: string, kind: string, c: any, _chatId: string) {
- return isSupervisor(space, kind, c.appId);
+ // Team groups always run under their configured workspace policy.
+ return !IS_TEAM && isSupervisor(space, kind, c.appId);
 }
 
 // CLI accounts (cli_users.role): owner (everything), friend (asks, files and what extensions offer; 'guest' is the

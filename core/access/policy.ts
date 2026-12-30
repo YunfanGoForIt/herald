@@ -1,3 +1,4 @@
+import {teamContext} from '../team/context.ts';
 import {authorizedWork, requestSource, sourceOf, taskOrigin} from './authority.ts';
 export {authorizedWork, taskOrigin} from './authority.ts';
 // What a task may do: one table of capabilities, each with who may use it and the answer the agent gets when it may
@@ -99,14 +100,15 @@ export function can(task: any, capability: string, ctx: Ctx = {}): string | null
  if (denied || !extensions.some(e => e.authorize)) return denied;
  const o = taskOrigin(task);
  const role = taskAudience(task);
- const actor = o.platform === 'web' && o.userId ? actorForUserId(o.userId) : {
+ const user = o.platform === 'web' ? o.userId : o.teamUserId;
+ const actor = user ? actorForUserId(user) : {
   userId: o.userId || o.cliUser || o.senderId || (role === 'owner' ? 'owner' : ''),
   displayName: o.senderName || '', role, isOwner: role === 'owner',
   spaces: task.space_id ? [task.space_id] : [],
  };
  // The request body may contain credentials. Authorizers see only routing metadata.
  const resource = {
-  spaceId: task.space_id, taskId: task.id, mode: task.mode, tool: ctx.tool,
+  team: teamContext(task), spaceId: task.space_id, taskId: task.id, mode: task.mode, tool: ctx.tool,
   action: ctx.body?.action, operation: ctx.body?.op, targetSpace: ctx.target?.configSpace,
  };
  return !actor || pluginAuthorize(actor, capability, resource) === false ? '扩展授权策略拒绝了此操作' : null;

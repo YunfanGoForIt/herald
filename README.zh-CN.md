@@ -2,7 +2,7 @@
 
 [English](README.md) | **简体中文**
 
-Herald 是一套自托管的智能体平台：一个内核把飞书 / QQ / 微信、命令行和网页看板接到同一个调度器上，每个任务在独立容器里由可插拔的执行器（harness：Claude Code、Codex、Antigravity）完成。任务在容器之外的每个动作都要经过服务端的代理层（broker）检查；扩展可以添加工具、HTTP 路由和聊天渠道，不必改动内核。
+Herald 是一套自托管的智能体平台：一个内核把飞书 / QQ / 微信、命令行和网页看板接到同一个调度器上，每个任务在独立容器里由可插拔的执行器（Claude Code、Codex、Antigravity、OpenCode、Pi 或 ACP）完成。任务在容器之外的每个动作都要经过服务端的代理层（broker）检查；扩展可以添加工具、HTTP 路由和聊天渠道，不必改动内核。
 
 部署里一切「属于你」的东西都放在内核之外：`config/profile.json`、自己的人设与指南、技能、MCP 服务和扩展。智能体的名字可以配置（`agent.name`，默认 "Herald"）。
 
@@ -10,7 +10,8 @@ Herald 是一套自托管的智能体平台：一个内核把飞书 / QQ / 微�
 
 - **多个入口，一个智能体**：飞书、QQ、微信渠道，单文件命令行客户端（`channels/cli/herald.mjs`）和 React 看板，都接到同一个调度器。
 - **每个任务一个容器**：任务在隔离的执行容器里运行，没有直接外网；读网页经只读的出口代理，容器本身不持有凭据。
-- **可插拔的执行器**：Claude Code、Codex、Antigravity 平级，在看板里排序；主执行器额度用完、被误拦或模型服务故障时，按顺序交给下一个，并交接对话和产物。
+- **共享对话**。邀请成员加入工作空间。成员可在共享对话中阅读已发布的消息，各自使用独立的执行会话。
+- **模型路由**。在看板里设置执行器顺序，通过执行档案为不同角色和工作空间指定服务商与模型。扩展可以从符合条件的档案中选择，并观察用量和缓存命中情况。
 - **所有对外动作经 broker**：发消息、知识库、Git、扩展工具都通过 HTTP 交给控制服务，按身份、场景和授权放行或拒绝。
 - **场景（space）**：一家公司、一个私人空间或访客区，各自有凭据、知识库、会话和工作目录。读过的资料给任务打上来源标记，服务端据此拦截跨场景泄露。
 - **审批**：高风险或不可逆的操作等主人批准；任务本身也可以从 `awaiting_approval` 开始。
@@ -56,7 +57,9 @@ pnpm start                                            # = node core/main.ts；�
 
 ## 独立扩展开发
 
-运行 `node scripts/sdk.mjs init ../team-portal` 创建带本地 SDK 类型包的示例项目。用 `node scripts/sdk.mjs check ../team-portal` 检查清单与类型。参见[扩展开发指南](docs/zh/extensions.md)和 [v0.2.0 发布附件](https://github.com/jgwy/herald/releases/tag/v0.2.0)。
+运行 `node scripts/sdk.mjs init ../team-portal` 创建带本地 SDK 类型包的示例项目。用 `node scripts/sdk.mjs check ../team-portal` 检查清单与类型。参见[扩展开发指南](docs/zh/extensions.md)和 [v0.2.1 发布附件](https://github.com/jgwy/herald/releases/tag/v0.2.1)。
+
+运行 `node scripts/sdk.mjs features` 查看宿主提供的接口。在 `extension.json` 的 `requiresSdk` 中声明扩展所需的能力。独立渠道可用 `node scripts/sdk.mjs check-channel <目录>` 检查，再通过 `HERALD_CHANNELS` 加载。[技能评审](examples/example-skill-review/README.md)和[实例协作](examples/example-fleet/README.md)是按需启用的独立扩展。
 
 ## 文档
 
@@ -79,7 +82,7 @@ pnpm start                                            # = node core/main.ts；�
 
 ## 状态
 
-Herald **0.2.0** 仍处于早期：接口、SDK 和数据库结构在小版本之间可能变化。看板和服务端自己的提示信息目前是中文，界面文字还没有抽取出来做翻译。默认提示词是英文，智能体的答复语言取 `config/profile.json` 里的 `language`。
+Herald **0.2.1** 仍处于早期：接口、SDK 和数据库结构在小版本之间可能变化。看板和服务端自己的提示信息目前是中文，界面文字还没有抽取出来做翻译。默认提示词是英文，智能体的答复语言取 `config/profile.json` 里的 `language`。
 
 ## 安全
 
@@ -98,13 +101,13 @@ Herald 由东南大学的 **Zhengming Zhang**（[montyzhang.com](https://montyzh
   author  = {Zhang, Zhengming},
   title   = {Herald: A Self-Hosted AI Agent Platform},
   year    = {2026},
-  version = {0.2.0},
+  version = {0.2.1},
   url     = {https://github.com/jgwy/herald},
   license = {AGPL-3.0-only}
 }
 ```
 
-> Zhang, Z. (2026). *Herald: A self-hosted AI agent platform* (Version 0.2.0) [Computer software]. https://github.com/jgwy/herald
+> Zhang, Z. (2026). *Herald: A self-hosted AI agent platform* (Version 0.2.1) [Computer software]. https://github.com/jgwy/herald
 
 ## 许可证
 

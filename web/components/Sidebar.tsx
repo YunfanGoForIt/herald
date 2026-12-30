@@ -1,6 +1,7 @@
+import { useState } from 'react';
 import {
   BarChart3, Building2, Library, ListChecks, LogOut, MessageSquare, MessagesSquare,
-  Plus, Puzzle, Settings, ShieldCheck, User, Users, LayoutDashboard, BookOpen, type LucideIcon,
+  Plus, Puzzle, Settings, ShieldCheck, User, Users, LayoutDashboard, BookOpen, PanelLeftClose, PanelLeftOpen, type LucideIcon,
 } from 'lucide-react';
 import { AgentAvatar } from './Logo';
 import { brand, tagline } from '../brand';
@@ -50,7 +51,9 @@ export function Sidebar({
 }) {
   const { state, spaces, connections } = useApp();
   const navOverrides = extensionNavOverrides(state);
-  const extPages = extensionPages(state).filter(p => !p.hidden);
+  const [collapsed, setCollapsed] = useState<boolean>();
+  const rail = navOverrides.rail !== undefined && (collapsed ?? navOverrides.rail);
+  const toggleLabel = rail ? '展开侧栏' : '收起侧栏';
   const sidebarWidgets = extensionSidebarWidgets(state);
   const footerSlots = extensionSlots(state, 'sidebarFooter');
   const theme = extensionTheme(state);
@@ -64,16 +67,19 @@ export function Sidebar({
     collab: state.collab?.pending || 0,
   };
 
-  const primaryPages = GLOBAL_PAGES
-    .filter(p => SIDEBAR_CORE_IDS.includes(p.id) && !navOverrides.hide.has(p.id))
-    .map(p => ({ ...p, label: navOverrides.rename[p.id] || p.label }));
+  const primaryPages = [
+    ...GLOBAL_PAGES.filter(p => SIDEBAR_CORE_IDS.includes(p.id)),
+    ...extensionPages(state).filter(p => !p.hidden),
+    ...(showUsers ? [{ id: 'users', label: '成员管理', icon: Users }] : []),
+  ].filter(p => !navOverrides.hide.has(p.id))
+    .map(p => ({ ...p, label: navOverrides.rename[p.id] || p.label, icon: p.icon || Puzzle }));
 
   const showSettings = hasAdminView(state) && !navOverrides.hide.has('settings') && !navOverrides.hide.has('system');
   const settingsActive = current === 'settings' || current === 'system' || current === 'usage' || current === 'collab';
 
   return (
-    <aside className={open ? 'sidebar open' : 'sidebar'}>
-      <button type="button" className="brand" onClick={() => onNavigate(navOverrides.defaultPage || 'chat')}>
+    <aside className={`sidebar${open ? ' open' : ''}${rail ? ' sidebar-rail' : ''}`}>
+      <button type="button" className="brand" aria-label={brand.agent} title={brand.agent} onClick={() => onNavigate(navOverrides.defaultPage || 'chat')}>
         {BrandLogo ? (
           <BrandLogo size={32} />
         ) : (
@@ -84,6 +90,13 @@ export function Sidebar({
           <small>{theme.tagline || tagline()}</small>
         </span>
       </button>
+      {navOverrides.rail !== undefined && (
+        <button type="button" className="nav-item sidebar-toggle" aria-label={toggleLabel} title={toggleLabel}
+          aria-expanded={!rail} onClick={() => setCollapsed(!rail)}>
+          {rail ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
+          <span>{toggleLabel}</span>
+        </button>
+      )}
 
       <div className="sidebar-scroll">
         <nav className="nav" aria-label="主导航">
@@ -91,6 +104,9 @@ export function Sidebar({
             <button
               type="button"
               key={p.id}
+              title={p.label}
+              aria-label={p.label}
+              aria-current={current === p.id ? 'page' : undefined}
               className={current === p.id ? 'nav-item active' : 'nav-item'}
               onClick={() => onNavigate(p.id)}
             >
@@ -101,30 +117,6 @@ export function Sidebar({
               )}
             </button>
           ))}
-          {extPages.map(p => {
-            const Icon = p.icon || Puzzle;
-            return (
-              <button
-                type="button"
-                key={p.id}
-                className={current === p.id ? 'nav-item active' : 'nav-item'}
-                onClick={() => onNavigate(p.id)}
-              >
-                <Icon size={17} />
-                <span>{p.label}</span>
-              </button>
-            );
-          })}
-          {showUsers && !navOverrides.hide.has('users') && (
-            <button
-              type="button"
-              className={current === 'users' ? 'nav-item active' : 'nav-item'}
-              onClick={() => onNavigate('users')}
-            >
-              <Users size={17} />
-              <span>{navOverrides.rename.users || '成员管理'}</span>
-            </button>
-          )}
         </nav>
 
         {sidebarWidgets.length > 0 && (
@@ -143,7 +135,9 @@ export function Sidebar({
                 type="button"
                 key={s.id}
                 className={current === 'scene' && sceneId === s.id ? 'nav-item active' : 'nav-item'}
-                onClick={() => onNavigate('scene/' + s.id)}
+                aria-current={current === 'scene' && sceneId === s.id ? 'page' : undefined}
+                aria-label={s.name}
+                onClick={() => onNavigate('scene/' + encodeURIComponent(s.id))}
                 title={s.platform ? `${s.name} · ${PLATFORM[s.platform]}` : s.name}
               >
                 <Icon size={17} />
@@ -152,7 +146,7 @@ export function Sidebar({
               </button>
             );
           })}
-          {hasAdminView(state) && <button type="button" className="nav-item subtle" onClick={onNewScene}>
+          {hasAdminView(state) && <button type="button" className="nav-item subtle" title="新建公司空间" onClick={onNewScene}>
             <Plus size={17} />
             <span>新建公司空间</span>
           </button>}
@@ -160,11 +154,14 @@ export function Sidebar({
       </div>
 
       <div className="sidebar-foot">
-        {footerSlots.map((Slot, i) => <Slot key={i} />)}
+        {footerSlots.length > 0 && <div className="sidebar-slots">{footerSlots.map((Slot, i) => <Slot key={i} />)}</div>}
         {showSettings && (
           <button
             type="button"
             className={settingsActive ? 'nav-item active' : 'nav-item'}
+            title={navOverrides.rename.settings || '设置'}
+            aria-label={navOverrides.rename.settings || '设置'}
+            aria-current={settingsActive ? 'page' : undefined}
             onClick={() => onNavigate('settings')}
           >
             <Settings size={17} />
@@ -173,7 +170,7 @@ export function Sidebar({
           </button>
         )}
         <span className={online ? 'live live-on' : 'live'}>{online ? '实时连接' : '连接中断，重连中'}</span>
-        <button type="button" className="nav-item" onClick={onLogout}>
+        <button type="button" className="nav-item" title="退出登录" onClick={onLogout}>
           <LogOut size={16} />
           <span>退出登录</span>
         </button>

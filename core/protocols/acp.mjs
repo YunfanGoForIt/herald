@@ -322,7 +322,7 @@ export function createAcpClient(opts) {
    * @param {{name?: string, version?: string}} [clientInfo]
    * @param {{protocolVersion?: number, clientCapabilities?: Record<string, any>, timeoutMs?: number, signal?: AbortSignal}} [initOpts]
    */
-  async initialize(clientInfo = {name: 'herald', version: '0.2.0'}, initOpts = {}) {
+  async initialize(clientInfo = {name: 'herald', version: '0.2.1'}, initOpts = {}) {
    const {protocolVersion = 1, clientCapabilities = {}, timeoutMs: t, signal} = initOpts;
    const result = await request('initialize', {protocolVersion, clientCapabilities, clientInfo}, {timeoutMs: t, signal});
    mcpCapabilities = result?.agentCapabilities?.mcpCapabilities;

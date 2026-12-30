@@ -191,3 +191,41 @@ Herald 给自己的子进程设置、不需要你设置的：`HERALD_PROFILE`（
 ## 在看板里的设置
 
 有些行为在看板里设置，不在文件里：执行器顺序、各角色的模型和思考强度；群协作：并行任务数（默认 4）、每群每小时回复其他 agent 的次数（默认 8）、带入的聊天上下文条数（默认 20）、换新会话的阈值（默认 60 000 token）、巡检间隔；每日简报时间（「偏好」，默认按 profile 时区的 `20:00`）；成员办事和预先授权（通过和智能体对话设置）。它们存在 `settings` 表里，随备份一起保存。
+
+## 外部登录与团队邀请
+
+两种功能默认关闭。在控制服务中分别设置环境变量，值为逗号分隔的 `authProviders[].id`，重启后生效。
+
+- `HERALD_OWNER_CLAIM_PROVIDERS` 允许在首次初始化时通过指定提供方验证身份，再输入 `<数据目录>/control/setup-token` 认领主所有者账号。原有密码和动态验证码初始化仍可使用。无密码所有者需保留可用的登录提供方，更换前先绑定并验证备用身份。
+- `HERALD_TEAM_INVITE_PROVIDERS` 在团队模式下启用「成员与权限 → 邀请外部账号」。所有者或全局管理员指定提供方、租户、成员或访客角色及空间权限，还可限定外部账号。空租户只匹配空租户。邀请码只显示一次，24 小时内有效，可在成员页撤销。受邀人完成外部验证后输入邀请码。
+
+登录扩展先验证上游响应与浏览器发起的认证请求，再以稳定的 `{subject, tenant}` 调用 `ctx.identityBound(identity)`。已有绑定时调用 `ctx.startIdentitySession(reply, identity)`，新身份调用 `ctx.prepareIdentityClaim(reply, identity)` 后跳转到 `/`。看板通过 HttpOnly Cookie 在 5 分钟内关联已验证身份，用户通过 POST 确认。扩展自行处理同源 POST 时可调用 `ctx.claimInitialOwner(reply, setupToken, identity)` 或 `ctx.acceptInvitation(reply, token, identity)`。令牌只放请求体。
+
+`dashboardInitialized()` 和兼容接口 `personalOnboarded()` 表示管理员已初始化。个人引导由 `personalOnboardingComplete(userId)` 查询、`completePersonalOnboarding(userId)` 标记完成。
+
+## 授权完成后继续任务
+
+扩展在 `extension.json` 的 `requiresSdk` 中声明 `auth.task-resume`。例如，文档工具需要用户先授权访问云盘。服务端扩展可在发起外部写入前，用 `ctx.worker(req)` 或工具收到的 `Worker` 暂停当前尝试。仅支持已批准且能确定本地发起账号的看板、网页或聊天任务。
+
+```ts
+import {taskAuthorization, type Worker, type Actor} from '@herald/sdk';
+
+const provider = 'drive.files';
+
+export function begin(worker: Worker) {
+  return taskAuthorization.wait(worker, provider);
+}
+
+export function finish(actor: Actor, state: string, granted: boolean) {
+  return granted
+    ? taskAuthorization.resume(actor, provider, state)
+    : taskAuthorization.decline(actor, provider, state);
+}
+```
+
+1. 在服务端调用 `begin`。任务进入 `blocked`，执行令牌立即失效，执行器停止。返回的 `TaskAuthorizationWait` 包含一次性 `state`、`expiresAt`（Unix 毫秒）、`provider`、`userId`、`spaceId`、`taskId` 和 `attempt`。可用 `wait(worker, provider, ttlMs)` 设置有效期，默认 10 分钟，最长 1 小时。
+2. 由扩展把授权入口私下发给发起人。把 `state` 关联到扩展的服务端流程，数据库仅保留其摘要。避免将原值写入日志、任务正文、工具返回值或群聊。提供方名称由扩展固定，建议带扩展名前缀。
+3. 扩展校验提供方响应、授权范围、发起会话与账号归属，安全保存凭据。用已认证的本地账号调用 `finish`。只有获准后才传 `true`。明确拒绝时传 `false`，任务保持阻塞。两者都消耗一次性状态。
+4. 恢复时重新检查账号、空间权限、渠道身份和共享会话。成功后原任务重新排队，保留请求来源、权限和会话。取消、手动继续、任务内容或尝试变更会使原回调失效。已过期、已消费或绑定不符的回调返回 409，撤权返回 403。未确认的外部操作会阻止自动恢复。
+
+这三个调用在服务端事务之外执行。等待与回调可以跨服务重启。扩展应在独立的预检步骤请求授权，避免在已经登记的写操作中调用 `wait`。

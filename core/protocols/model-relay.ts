@@ -14,9 +14,22 @@ export type RelayProtocol = 'responses' | 'chat_completions' | 'messages' | 'gem
 export interface RelayUsage {
  input_tokens?: number;
  output_tokens?: number;
+ /** Cumulative reasoning tokens included in output_tokens. */
+ reasoning_tokens?: number;
  cached_tokens?: number;
  cache_write_tokens?: number;
 }
+
+/** One terminal result for a reserved request. Unknown counts are never treated as cache misses. */
+type Settlement = {
+ status: 'settled'; inputTokens: number; outputTokens: number;
+ cacheReadTokens: number; cacheWriteTokens: number; cost: number;
+} | {status: 'usage_unknown' | 'outcome_unknown' | 'rejected'};
+export type ExecutionUsage = Readonly<Settlement & {
+ id: string; taskId: string; spaceId: string; harness: string; role: string | null; sessionTag: string | null;
+ profileId: string | null; providerId: string | null; model: string | null; protocol: RelayProtocol;
+ ts: string; elapsedMs: number; currency: string;
+}>;
 
 export interface RelayConfig {
  endpoint: string;
@@ -66,6 +79,8 @@ export interface ModelRelayOptions {
  giveUpRetryAfterS?: number;
  keyCooldownMs?: number;
  cooldownSettingKey?: string;
+ /** Some providers echo sensitive authentication details in error bodies. */
+ hideUpstreamErrors?: boolean;
  fetchImpl?: typeof fetch;
  sleepImpl?: (ms: number) => Promise<void>;
  nowMsImpl?: () => number;
@@ -212,12 +227,14 @@ export function extractUsageFromEvent(protocol: RelayProtocol, payload: any, cur
  if (protocol === 'gemini') {
   const m = payload.usageMetadata;
   if (!m || typeof m !== 'object') return current;
-  const out = Number.isFinite(m.candidatesTokenCount) || Number.isFinite(m.thoughtsTokenCount)
-   ? (Number(m.candidatesTokenCount || 0) + Number(m.thoughtsTokenCount || 0))
-   : current.output_tokens;
+  // Streaming frames may update either cumulative counter independently.
+  const reasoning = Number.isFinite(m.thoughtsTokenCount) ? m.thoughtsTokenCount : current.reasoning_tokens;
+  const candidates = Number.isFinite(m.candidatesTokenCount) ? m.candidatesTokenCount
+   : current.output_tokens === undefined ? undefined : current.output_tokens - (current.reasoning_tokens ?? 0);
+  const out = candidates === undefined && reasoning === undefined ? undefined : (candidates ?? 0) + (reasoning ?? 0);
   return {
    input_tokens: Number.isFinite(m.promptTokenCount) ? m.promptTokenCount : current.input_tokens,
-   output_tokens: out,
+   output_tokens: out, reasoning_tokens: reasoning,
    cached_tokens: Number.isFinite(m.cachedContentTokenCount) ? m.cachedContentTokenCount : current.cached_tokens,
    cache_write_tokens: current.cache_write_tokens,
   };
@@ -266,13 +283,15 @@ export function createSemaphore(getLimit: () => number) {
  let active = 0;
  const queue: (() => void)[] = [];
  const limit = () => Math.max(1, Number(getLimit()) || DEFAULT_MAX_CONCURRENCY);
+ const tryAcquire = () => {
+  if (active >= limit()) return false;
+  active++;
+  return true;
+ };
  return {
+  tryAcquire,
   acquire(): Promise<void> {
-   if (active < limit()) {
-    active++;
-    return Promise.resolve();
-   }
-   return new Promise<void>(resolve => queue.push(resolve));
+   return tryAcquire() ? Promise.resolve() : new Promise<void>(resolve => queue.push(resolve));
   },
   release(): void {
    const next = active <= limit() ? queue.shift() : undefined;
@@ -316,7 +335,7 @@ function computeCost(config: RelayConfig, protocol: RelayProtocol, usage: RelayU
  const fresh = protocol === 'messages' ? input : Math.max(0, input - cached - written);
  const totalInput = protocol === 'messages' ? input + cached + written : input;
  const cost = (fresh * inputPrice + cached * cachePrice + written * writePrice + output * outputPrice) / 1e6;
- return {cost, totalInput, output, cached};
+ return {cost, totalInput, output, cached, written};
 }
 
 function defaultEstimate(jsonBody: string, body: any, config: RelayConfig): number {
@@ -329,7 +348,7 @@ function defaultEstimate(jsonBody: string, body: any, config: RelayConfig): numb
  * Create a universal, production-grade streaming Model Relay Engine supporting OpenAI Responses,
  * OpenAI Chat Completions, Anthropic Messages, and Gemini streaming.
  */
-export function createModelRelay(opts: ModelRelayOptions) {
+export function createModelRelay(opts: ModelRelayOptions, onUsage?: (event: ExecutionUsage) => void | Promise<void>) {
  const provider = opts.provider || opts.id;
  const label = opts.label || opts.id;
  const defaultCurrency = (opts.defaultCurrency || 'USD').trim().toUpperCase();
@@ -432,18 +451,7 @@ export function createModelRelay(opts: ModelRelayOptions) {
   }
  };
 
- const settle = (config: RelayConfig, id: string, protocol: RelayProtocol, usage: RelayUsage) => {
-  if (Number.isFinite(usage.input_tokens)) {
-   const {cost, totalInput, output, cached} = computeCost(config, protocol, usage);
-   opts.db.prepare("UPDATE usage SET reserved=0,cost=?,input_tokens=?,output_tokens=?,cached_tokens=?,status='settled' WHERE id=?")
-    .run(cost, totalInput, output, cached, id);
-   opts.clearHarnessDown(opts.id);
-  } else {
-   opts.db.prepare("UPDATE usage SET reserved=0,status='usage_unknown' WHERE id=?").run(id);
-  }
- };
-
- const handle = async (req: any, reply: any, w: any, subPath: string) => {
+ const handle = async (req: any, reply: any, w: any, subPath: string, recheck?: () => void) => {
   if (!allowed.has(w?.task?.executor)) {
    return reply.code(403).send({error: `当前执行器不允许使用 ${label} 接口`});
   }
@@ -476,6 +484,38 @@ export function createModelRelay(opts: ModelRelayOptions) {
    return reply.code(402).send({error: `${label} 月度预算不足，包含在途预留费用`});
   }
 
+  const started = nowMs();
+  // Build events from host routing metadata and normalized counters only.
+  // No request body, client model name, connection, key, URL or response text.
+  const report = (result: Settlement) => {
+   if (!onUsage) return;
+   const event = Object.freeze({
+    ...result, id, taskId: w.task_id, spaceId: w.space_id, harness: w.task.executor, role: w.task.execution_role ?? null,
+    sessionTag: w.task.session_key
+     ? createHash('sha256').update(JSON.stringify([w.space_id, w.task.session_key])).digest('hex').slice(0, 32)
+     : null,
+    profileId: w.task.execution_profile ?? null, providerId: w.task.execution_provider ?? null,
+    model: config.model || null, protocol, ts: opts.now(), elapsedMs: Math.max(0, nowMs() - started), currency,
+   });
+   try {
+    const pending = onUsage(event);
+    if (pending) void Promise.resolve(pending).catch(() => {});
+   } catch { /* Reporting cannot affect the response or its accounting. */ }
+  };
+  const settle = (usage: RelayUsage) => {
+   if (Number.isFinite(usage.input_tokens)) {
+    const totals = computeCost(config, protocol, usage);
+    opts.db.prepare("UPDATE usage SET reserved=0,cost=?,input_tokens=?,output_tokens=?,cached_tokens=?,status='settled' WHERE id=?")
+     .run(totals.cost, totals.totalInput, totals.output, totals.cached, id);
+    opts.clearHarnessDown(opts.id);
+    report({status:'settled', inputTokens:totals.totalInput, outputTokens:totals.output,
+     cacheReadTokens:totals.cached, cacheWriteTokens:totals.written, cost:totals.cost});
+   } else {
+    opts.db.prepare("UPDATE usage SET reserved=0,status='usage_unknown' WHERE id=?").run(id);
+    report({status:'usage_unknown'});
+   }
+  };
+
   const ring = keyRing(config);
   const cools = activeCooldowns();
   const readyKeys = ring.filter(k => !cools[keyHash(k)]);
@@ -501,6 +541,7 @@ export function createModelRelay(opts: ModelRelayOptions) {
    if (!finished) {
     finished = true;
     opts.db.prepare("UPDATE usage SET reserved=0,status='outcome_unknown' WHERE id=?").run(id);
+    report({status:'outcome_unknown'});
    }
   };
   const onClose = () => {
@@ -521,7 +562,8 @@ export function createModelRelay(opts: ModelRelayOptions) {
   // Register close listener BEFORE acquiring semaphore so disconnect while queued or in-flight aborts and frees everything.
   if (reply?.raw && typeof reply.raw.on === 'function') reply.raw.on('close', onClose);
 
-  await sem.acquire();
+  const queued = !sem.tryAcquire();
+  if (queued) await sem.acquire();
   acquired = true;
   if (closedEarly || reply?.raw?.destroyed) {
    cleanupListeners();
@@ -545,6 +587,22 @@ export function createModelRelay(opts: ModelRelayOptions) {
      free();
      settleUnknown();
      return;
+    }
+    // A queued request, key rollover or rate-limit retry can outlive its worker.
+    if (queued || ci > 0 || attempt > 0) {
+     try {
+      recheck?.();
+      const live = opts.getConfig(w.space_id);
+      if (!live || live.endpoint !== config.endpoint || live.model !== config.model ||
+          live.provider !== config.provider || !keyRing(live).includes(curKey)) throw new Error();
+     } catch {
+      finished = true;
+      cleanupListeners();
+      free();
+      opts.db.prepare("UPDATE usage SET reserved=0,status='rejected' WHERE id=?").run(id);
+      report({status:'rejected'});
+      return reply.code(403).send({error:'执行授权或连接已变更'});
+     }
     }
     try {
      upstream = await fetchFn(url, {
@@ -578,6 +636,7 @@ export function createModelRelay(opts: ModelRelayOptions) {
    }
    if (upstream.ok && upstream.body) break;
    lastErrorText = upstream.status === 429 ? refusedText : await upstream.text().catch(() => '');
+   if (finished) return; // The client disconnected during the read.
    if (isKeyExhausted(upstream.status, lastErrorText) && ci + 1 < candidates.length) {
     markKeyCooldown(curKey);
     const curIdx = ring.indexOf(curKey);
@@ -594,17 +653,21 @@ export function createModelRelay(opts: ModelRelayOptions) {
    free();
    opts.db.prepare("UPDATE usage SET reserved=0,status='rejected' WHERE id=?").run(id);
    opts.keyRefused(opts.id, upstream.status, lastErrorText, w.space_id, w.task_id);
-   opts.event?.('error', `${label} 模型服务返回 ${upstream.status}：${lastErrorText.slice(0, 200)}`, w.space_id, w.task_id);
+   report({status:'rejected'});
+   const publicError = opts.hideUpstreamErrors
+    ? JSON.stringify({error: {message: `模型服务返回 HTTP ${upstream.status}`}})
+    : lastErrorText;
+   opts.event?.('error', `${label} 模型服务返回 ${upstream.status}：${publicError.slice(0, 200)}`, w.space_id, w.task_id);
    if (upstream.status === 429 && isConcurrencyLimit(lastErrorText)) {
     noteConcurrencyRefused(w.task_id);
     return reply.code(429)
      .header('retry-after', String(giveUpRetryAfterS))
      .header('content-type', 'application/json')
-     .send(lastErrorText);
+     .send(publicError);
    }
    return reply.code(upstream.status)
-    .header('content-type', upstream.headers.get('content-type') || 'application/json')
-    .send(lastErrorText);
+    .header('content-type', opts.hideUpstreamErrors ? 'application/json' : upstream.headers.get('content-type') || 'application/json')
+    .send(publicError);
   }
 
   const ctype = upstream.headers.get('content-type') || '';
@@ -612,6 +675,7 @@ export function createModelRelay(opts: ModelRelayOptions) {
    let text: string;
    try {
     text = await upstream.text();
+    if (finished) return;
    } catch {
     cleanupListeners();
     free();
@@ -624,7 +688,7 @@ export function createModelRelay(opts: ModelRelayOptions) {
    free();
    let usage: RelayUsage = {};
    try { usage = extractUsageFromEvent(protocol, JSON.parse(text), usage); } catch { /* leave empty */ }
-   settle(config, id, protocol, usage);
+   settle(usage);
    return reply.header('content-type', ctype || 'application/json').send(text);
   }
 
@@ -678,7 +742,7 @@ export function createModelRelay(opts: ModelRelayOptions) {
     finished = true;
     cleanupListeners();
     free();
-    settle(config, id, protocol, usage);
+    settle(usage);
    }
   });
   pass.on('close', () => {
@@ -696,6 +760,7 @@ export function createModelRelay(opts: ModelRelayOptions) {
   broker: FastifyInstance,
   routePrefix: string,
   {worker}: {worker: (req: any, allowCheckpoint?: boolean) => any},
+  dispatch = handle,
  ) => {
   const prefix = routePrefix.replace(/\/+$/, '');
   broker.post(`${prefix}/*`, {bodyLimit: 64 * 1024 * 1024}, async (req: any, reply) => {
@@ -703,7 +768,12 @@ export function createModelRelay(opts: ModelRelayOptions) {
    const raw = String(req.params?.['*'] || '');
    const qi = String(req.url || '').indexOf('?');
    const search = qi >= 0 ? String(req.url).slice(qi) : '';
-   return handle(req, reply, w, `/${raw}${search}`);
+   return dispatch(req, reply, w, `/${raw}${search}`, () => {
+    const current = worker(req);
+    if (current.task_id !== w.task_id || current.space_id !== w.space_id ||
+        current.task.attempts !== w.task.attempts || current.task.status !== w.task.status ||
+        current.task.execution_binding !== w.task.execution_binding) throw new Error('执行授权已更新');
+   });
   });
  };
 

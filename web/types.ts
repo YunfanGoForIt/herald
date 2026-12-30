@@ -6,6 +6,7 @@ export type SpaceKind = 'private' | 'shared' | 'company';
 export type Platform = 'feishu' | 'qq' | null;
 
 export interface Space {
+  webAdmission?: 'review' | 'delegated';
   id: string;
   name: string;
   kind: SpaceKind;

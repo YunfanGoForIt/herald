@@ -3,13 +3,12 @@ import {usageByScene} from './usage-scenes.ts';
 import {recordAnswer} from '../broker/inbox.ts';
 import {z} from 'zod';
 import {db, event, now} from '../store.ts';
-import {createDashboardTask} from './web-task.ts';
+import {submitWebTask} from '../team/tasks.ts';
 import {stopTask, spaceInit} from '../tasks/scheduler.ts';
 import {requireRole, requireSpaceAccess, requireTaskAccess} from '../auth/guard.ts';
 import {approveRequest} from '../conversation/owner-commands.ts';
 
 import type {FastifyInstance} from 'fastify';
-const fail = (message: string, statusCode: number) => Object.assign(new Error(message), {statusCode});
 
 export function tasksRoutes(app: FastifyInstance) {
 // ---------------------------------------------------------------------------------------------
@@ -17,16 +16,8 @@ export function tasksRoutes(app: FastifyInstance) {
 // ---------------------------------------------------------------------------------------------
 
 app.post('/api/tasks', async (req) => {
- const p = z.object({
-  spaceId: z.string(),
-  title: z.string().trim().min(1).max(150),
-  prompt: z.string().min(1).max(60000),
-  mode: z.enum(['work', 'qa']).default('work'),
- }).parse(req.body);
- if (!db.prepare("SELECT id FROM spaces WHERE id=? AND kind!='shared'").get(p.spaceId)) throw fail('请选择可执行的场景', 400);
- const actor = requireSpaceAccess(req, p.spaceId, 'write');
- const id = await createDashboardTask(actor, p.spaceId, p.title, p.prompt, p.mode);
- return {id, awaitingApproval: !actor.isOwner};
+ const actor = requireRole(req, ['owner', 'admin', 'member']);
+ return submitWebTask(actor,req.body);
 });
 
 /** Full task record (prompt and untruncated result) with its questions. */

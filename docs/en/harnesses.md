@@ -405,3 +405,68 @@ With task containers: the runner itself (it imports `/opt/worker/...`), MCP tool
 - [ ] `limitReset`, `authFailed` and `refused` match only definite error texts.
 - [ ] The runner writes `/tmp/herald-task.json`, keeps the system prompt with `sessionSystem`, records `/checkpoint`, reports nothing on SIGTERM, and translates `task.mcpServers`.
 - [ ] Errors are free of the token; `scripts/check` prints `check: OK`.
+
+## Multiple model connections on one harness
+
+A provider declares a base URL and protocol. An execution profile binds a provider to a harness, model, reasoning effort, rates and scope. OpenCode supports OpenAI-compatible APIs. Pi also supports Anthropic Messages. In the following example, private work starts on `daily` and can fail over to `standby` on the same harness. Replace the example URLs and models with your own.
+
+```json
+{
+  "execution": {
+    "providers": [
+      {"id": "primary", "protocol": "openai", "endpoint": "https://a.example.org/v1"},
+      {"id": "backup", "protocol": "openai", "endpoint": "https://b.example.org/v1"}
+    ],
+    "profiles": [
+      {"id": "daily", "harness": "opencode", "provider": "primary", "model": "model-a",
+       "roles": ["work"], "spaces": ["private"], "effort": "high", "cacheTtlMs": 1800000,
+       "currency": "USD", "inputPrice": 2, "outputPrice": 8, "cachePrice": 0.2},
+      {"id": "standby", "harness": "opencode", "provider": "backup", "model": "model-b",
+       "roles": ["work"], "spaces": ["private"], "effort": "medium"}
+    ]
+  }
+}
+```
+
+Manage the catalog in the dashboard's model settings or declare `execution` in `config/profile.json`. A deployment declaration takes precedence. The dashboard can still rotate keys and temporarily disable entries. Only an owner with access to every space may manage `/api/execution`. Enter each provider's primary and fallback keys in the dashboard. The host stores them encrypted. Use HTTPS, or loopback HTTP for local testing. Omit credentials and query parameters from the base URL.
+
+- A profile matches when both `roles` and `spaces` apply. Omitting a dimension allows any value for it. Tasks with no matching profiles use native connections. When a policy matches, only its pool is eligible, even if disabled. If every profile is unavailable the task waits for the earliest cooldown or blocks when no recovery time is known.
+- Pins and standing routes take priority within the pool, followed by `selectHarness` and harness order. Profiles on the same harness default to declaration order. Failover and compatible warm distillation prefer their selected profile. Task authority stays unchanged.
+- The runner receives the role effort by default. For OpenAI and Anthropic, an explicit `effort` also sets the protocol-specific request field. Choose a value supported by the upstream model. `cacheTtlMs` sets the cache reuse window in milliseconds. Zero disables reuse.
+- Rates are per million tokens. Currency defaults to USD. Missing input, output and cache read rates count as zero. Cache writes use `cacheWritePrice`, defaulting to the input rate. Each usage row records `profile:<id>` in `provider`. A rejected key pauses that profile until the credential is replaced.
+
+### Supporting profiles in a custom harness
+
+Declare `executionProfiles: ['openai']` in `defineHarness`. Include `'anthropic'` when you support Messages. Register the broker route with `executionRelay(options).register(broker, '/v1/my-agent', ctx)` from the SDK. Pass the same options as `createModelRelay`, with `getConfig` supplying the native connection. The relay looks up the authenticated worker's task and enforces its selected model. Supported relative paths are `/chat/completions`, `/responses` and `/messages`, optionally prefixed with `/v1`.
+
+When the third argument to `input(task, space, protocol)` is present, return only runner options needed for that protocol. Preserve the host's model and effort. Use `task.sessionScope` to separate native session directories and have `hasSession(home, key, sessionScope)` inspect the same directory. Keep the original path for native runs. This controls automatic history reuse. Existing space and session policies still govern workspace access. See `harnesses/pi` and `tests/execution-profiles.test.mjs`.
+
+### Choosing a profile and observing usage
+
+Declare `execution.select-profile` and `execution.usage` in `requiresSdk`. This extension prefers a standby profile on the same harness for batch tasks and reports the fraction of input read from cache.
+
+```ts
+import {defineExtension} from '@herald/sdk';
+
+export default defineExtension({
+ selectExecutionProfile(task, {role, candidates}) {
+  if (role !== 'work' || !task.title?.startsWith('[batch]')) return null;
+  return candidates.find(p => p.id === 'standby')?.id ?? null;
+ },
+ onExecutionUsage(event) {
+  if (event.status !== 'settled' || !event.inputTokens) return;
+  const share = event.cacheReadTokens / event.inputTokens;
+  console.info(event.profileId, share, event.cost, event.currency);
+ },
+});
+```
+
+- The host selects a harness and filters by space, role, availability, credentials and previous attempts. It calls the selector only when multiple candidates remain and no eligible resume target has been chosen. The task is a copy. The team context and candidates are read-only. The first synchronous selection of an eligible ID wins. If all selectors defer, throw or return invalid values, the first candidate wins.
+- `executionRelay` delivers a single `ExecutionUsage` event when a usage row finishes. Key retries and stream chunks share one event ID. Native connections may have a null profile ID. Group by `sessionTag`, profile and model to compare the gap between requests with cache hits. The tag is null outside a session. Only `settled` carries token counts and cost. Input includes cache reads and writes. Other outcomes are `usage_unknown`, `outcome_unknown` and `rejected`. Events omit request and response bodies, URLs, credentials and user identities. The host does not await asynchronous observers or replay events on restart.
+- A Gemini harness declares `executionProfiles: ['gemini']` and requires `execution.gemini`. Configure a bare model ID. Use `/models/<id>:generateContent` or `/models/<id>:streamGenerateContent?alt=sse`, optionally prefixed by `/v1` or `/v1beta`. A version in the provider base URL takes precedence over the request path. The default is `v1beta`. The host substitutes the configured model ID and adds the provider key. The harness handles any reasoning effort settings.
+
+### External development
+
+Point `HERALD_HARNESSES` at one directory or a parent of multiple harnesses. Run `node scripts/sdk.mjs check-harness "$HERALD_HARNESSES"`. Use the same directories for the web build and host service. Each contains `harness.json`, `harness.ts` and an optional `web/index.tsx`. Prefer unique IDs. To replace a built-in harness, include its ID in the comma-separated `HERALD_REPLACE_HARNESSES` at build and runtime. The checker validates JavaScript syntax in driver.mjs, run.mjs and login.mjs when present.
+
+Import the server SDK from `@herald/sdk`. External host drivers started by the service may use `@herald/sdk/driver`. For a separately launched login helper use `node --import /absolute/path/to/core/sdk/register.ts /path/to/login.mjs`. Container runners use the broker. Install trusted host code only.

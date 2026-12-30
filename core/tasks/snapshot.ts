@@ -14,7 +14,7 @@ const KEEP_ARCHIVES = 1;
 const KEEP_DB_COPIES = 7;
 // Rebuildable per-session clutter (venvs, package caches, browsers, Lean .lake/.elan) is most of the bulk and never needed back.
 const ARCHIVE_EXCLUDES = ['.cache', 'node_modules', 'site-packages', '__pycache__', '.uvcache', 'uvcache', '.uvc', 'ms-playwright', '.lake', '.elan', 'pydeps-build', '.venv', 'venv', 'venv_*'];
-
+// Guest workspaces are excluded from control backups.
 const GUEST_ARCHIVE_EXCLUDES = ['--exclude=spaces/guest/workspace'];
 // Of a session folder only its memory goes in: the small files at its top (notes, context, continuity, index, session
 // state) and the record folders below. Everything else there is scratch a task made (home, work trees, clones,

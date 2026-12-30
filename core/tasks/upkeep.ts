@@ -12,7 +12,7 @@ import {AGENT, localTime, tzOffset} from '../profile.mjs';
 import {freeBytes, SESSION_FILE_MAX, SESSION_KEEP_DIRS} from './snapshot.ts';
 export {runRetention} from './retention.ts';
 
-
+// Keep long-term memory when reclaiming idle scratch space. Superseded generations expire after a day.
 const SESSION_IDLE_DAYS = 14;
 const SUPERSEDED_IDLE_DAYS = 1;
 const GENERATION = /-[gr](\d+)$/;

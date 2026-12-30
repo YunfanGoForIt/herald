@@ -1,4 +1,4 @@
-
+// Enforce group message quotas and duplicate suppression.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync, writeFileSync} from 'node:fs';

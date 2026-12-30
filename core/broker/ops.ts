@@ -5,7 +5,7 @@
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {join} from 'node:path';
-import {DatabaseSync} from 'node:sqlite';
+import {constants, DatabaseSync} from 'node:sqlite';
 import {db, root} from '../store.ts';
 import {CLI_KEY_RE} from '../profile.mjs';
 import {OWNER, profile} from '../profile.mjs';
@@ -41,10 +41,17 @@ function ownerOnly(t: any) {
  }
 }
 
-// Tables that hold sealed credentials, keys, or temp download tokens: never readable, even sealed.
-const SECRET_TABLES = /\b(credentials|credential_leases|cli_keys|worker_tokens|sessions|admin|temp_downloads|users|user_identities)\b/i;
+// Account material and private review drafts stay out of the operations channel.
+const SECRET_TABLES = /\b(credentials|credential_leases|cli_keys|worker_tokens|sessions|admin|temp_downloads|users|user_identities|team_invitations|private_[a-z0-9_]+)\b/i;
 let ro: DatabaseSync | null = null;
-function readonlyDb() { return ro ||= new DatabaseSync(join(root, 'control', 'herald.sqlite'), {readOnly: true}); }
+function readonlyDb() {
+ if (ro) return ro;
+ const conn = new DatabaseSync(join(root, 'control', 'herald.sqlite'), {readOnly: true});
+ // SQLite resolves views before authorizing the underlying table reads.
+ conn.setAuthorizer((action, table) =>
+  action === constants.SQLITE_READ && SECRET_TABLES.test(table || '') ? constants.SQLITE_DENY : constants.SQLITE_OK);
+ return ro = conn;
+}
 
 export async function opsTool(w: any, b: any) {
  ownerOnly(w.task);
@@ -106,14 +113,17 @@ export async function opsTool(w: any, b: any) {
  if (action === 'sql') {
   const q = String(b.query || '').trim().replace(/;+\s*$/, '');
   if (!/^(select|with|pragma\s+table_info)\b/i.test(q) || /;\s*\S/.test(q) || q.includes(';')) throw fail('只接受一条只读 SELECT / WITH / PRAGMA table_info 语句', 400);
-  if (SECRET_TABLES.test(q)) throw fail('凭据、密钥、会话相关的表不可读', 403);
+  if (SECRET_TABLES.test(q)) throw fail('受保护的表不可读', 403);
   const limit = num(b.limit, 200, 2000);
   let rows: any[];
   try {
    rows = /^(select|with)\b/i.test(q)
     ? readonlyDb().prepare(`SELECT * FROM (${q}) LIMIT ?`).all(limit)
     : readonlyDb().prepare(q).all().slice(0, limit);
-  } catch (e: any) { throw fail('SQL 错误：' + e.message + '（表结构用 PRAGMA table_info(<表>) 查）', 400); }
+  } catch (e: any) {
+   if (e.errcode === 23) throw fail('无权读取受保护的表', 403); // SQLITE_AUTH
+   throw fail('SQL 错误：' + e.message + '（表结构用 PRAGMA table_info(<表>) 查）', 400);
+  }
   const clean = (rows as any[]).map(r => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, typeof v === 'string' ? redact(v) : v])));
   const text = JSON.stringify(clean);
   return text.length <= 300000 ? {count: clean.length, rows: clean} : {count: clean.length, truncated: true, rows: text.slice(0, 300000)};
@@ -125,7 +135,7 @@ export async function opsTool(w: any, b: any) {
   task: '单个任务完整经过：id（前缀）→ 请求、结果、错误、事件、执行检查点、扩展记录（如作业）、用量',
   events: '事件流：space_id task_id kind since q limit',
   health: '服务状态、负载、磁盘、容器、队列、发件箱、最近重启',
-  sql: '只读 SQL（query），凭据/密钥/会话表除外；表结构用 PRAGMA table_info(<表>)',
+  sql: '只读 SQL（query），受保护的表除外。表结构用 PRAGMA table_info(<表>)',
   ...Object.fromEntries(opsSectionList().map(s => [s.name, s.description])),
  }, code: '自己的源代码只读挂在 /herald/app（core/ 控制服务、channels/ 聊天与 CLI、harnesses/ 执行器、extensions/ 扩展、prompts/ 提示词、web/ 看板、docs/ 文档）'};
 }

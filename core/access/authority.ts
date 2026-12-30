@@ -64,6 +64,7 @@ export function taskAuthority(task: any): TaskAuthority {
  const o = taskOrigin(task);
  const source = provenance(task, o);
  if (source === 'overheard') return 'read';
+ if (source === 'web' && o.sharedThread) return 'delegated';
  if (o.requestedFromListen && !o.approvedBy) return 'read';
  if (source === 'hook' || task.space_id === 'guest') return 'service';
  if (directlyFromOwner(o, source)) return 'owner';

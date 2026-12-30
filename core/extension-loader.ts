@@ -3,7 +3,7 @@
 import {capabilitiesOwner, dropCapabilitiesOf} from './access/policy.ts';
 import {startExtension, stopExtension} from './extension-start.ts';
 import {externalDirs, serverEntry} from './extension-paths.ts';
-import {registerHooks} from 'node:module';
+import './sdk/register.ts';
 import {isAsyncFunction} from 'node:util/types';
 import {requireCompatible, satisfies} from './version.ts';
 import {existsSync, readdirSync, readFileSync} from 'node:fs';
@@ -76,18 +76,6 @@ async function loadAll() {
  return extensions;
 }
 
-// Package imports resolve against the *running* kernel, even when the extension has its
-// own package.json outside this checkout. Never instantiate a second registry or DB.
-const sdkUrl = new URL('./sdk.ts', import.meta.url).href;
-registerHooks({
- resolve(specifier, context, next) {
-  if (specifier === '@herald/sdk' || specifier === '#herald/sdk') {
-   return {url: sdkUrl, shortCircuit: true};
-  }
-  return next(specifier, context);
- },
-});
-
 /** Imports one extension folder and checks its manifest; nothing is registered. */
 export async function readExtension(dir: string): Promise<LoadedExtension> {
  // extension.json: name (= folder), version, description; herald (the core versions it works with), license.
@@ -118,7 +106,7 @@ export function checkNames(ext: LoadedExtension, replacing?: LoadedExtension) {
  const providers = new Set(extensions.filter(e => e !== replacing).flatMap(e => (e.authProviders || []).map(p => p.id)));
  for (const provider of ext.authProviders || []) {
   const {id} = provider;
-  if (typeof id !== 'string' || !/^[a-z0-9_-]{1,40}$/.test(id) || ['login', 'logout', 'setup', 'status', 'feishu'].includes(id) || providers.has(id)) {
+  if (typeof id !== 'string' || !/^[a-z0-9_-]{1,40}$/.test(id) || ['login', 'logout', 'setup', 'status', 'feishu', 'claim', 'avatar'].includes(id) || providers.has(id)) {
    throw new Error(`登录方式名不可用：${id}`);
   }
   if (typeof provider.enabled !== 'function' || typeof provider.routes !== 'function') throw new Error(`登录方式 ${id} 缺少 enabled 或 routes`);

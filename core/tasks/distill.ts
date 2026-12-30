@@ -4,13 +4,13 @@ import {readFileIn} from '../container/files.ts';
 import {join} from 'node:path';
 import {taskCreate} from './scheduler.ts';
 import {collabSettings, db, getSetting, hash, now, root, sessionContainsTest, setSetting, event} from '../store.ts';
-import {available, canRunTasks, harnessOf, mainHarness} from '../harness.ts';
+import {canRunTasks, executionProfileStatus, harnessOf} from '../harness.ts';
+import {executionSnapshot, matchesExecution} from '../execution/profiles.ts';
 import {localTime} from '../profile.mjs';
 import {distillPrompt, librarianPrompt} from '../../prompts/tasks.mjs';
 import {chatTag, spokenResult} from '../knowledge/memory.ts';
+import {cacheWindow, MAX_CACHE_TTL_MS} from '../conversation/cache-ttl.ts';
 
-// Past this age the conversation's 1-hour prompt cache is gone (see distill()).
-const DISTILL_CACHE_MS = 55 * 60e3;
 // Past this context size, distill from a compact digest in a fresh light session instead of resuming 100k–500k context.
 const DISTILL_RESUME_MAX_TOKENS = 100000;
 const DISTILL_DIGEST_MAX_CHARS = 14000;
@@ -19,8 +19,8 @@ const DISTILL_NOTES_MAX_CHARS = 4000;
 const BACKLOG_MAX = 12;
 
 const SQL_DISTILL_ACTIVE = "SELECT id FROM tasks WHERE mode='distill' AND status IN ('queued','running')";
-const SQL_DISTILL_TASKS = "SELECT id,mode,title,prompt,origin,taint,usage,result,executor,updated FROM tasks WHERE session_key=? AND mode!='distill' AND updated>? ORDER BY updated";
-const SQL_LAST_EXECUTOR = "SELECT executor FROM tasks WHERE session_key=? AND mode!='distill' ORDER BY updated DESC LIMIT 1";
+const SQL_DISTILL_TASKS = "SELECT id,mode,title,prompt,origin,taint,usage,result,executor,execution_profile,updated FROM tasks WHERE session_key=? AND mode!='distill' AND updated>? ORDER BY updated";
+const SQL_LAST_EXECUTOR = "SELECT executor,execution_profile,execution_provider,execution_role FROM tasks WHERE session_key=? AND mode!='distill' ORDER BY updated DESC LIMIT 1";
 const SQL_DISTILL_PENDING = "SELECT id FROM tasks WHERE mode='distill' AND status IN ('queued','running','awaiting_approval')";
 const SQL_LIBRARY_SCOPES = "SELECT space_id scope,MAX(updated) changed,COUNT(*) n FROM documents WHERE kind='page' AND path IS NOT NULL GROUP BY space_id";
 const SQL_BACKLOG_SESSIONS = "SELECT session_key key,space_id space,MAX(updated) last FROM tasks WHERE session_key IS NOT NULL AND executor!='' AND mode!='distill' GROUP BY session_key HAVING last BETWEEN ? AND ? ORDER BY last DESC";
@@ -57,13 +57,19 @@ function profileHint(o: any) {
  return `\n\n本群档案：path chats/${name}.md，tags 里必须有 ${chatTag(o.chatId)}（系统靠它把档案附在本群每条消息前）。没有就新建，有就更新：这个群对应的项目和产品、代码仓库和线上源码、部署位置、各人负责什么、定下来的规矩和被纠正过的事实（写明日期）。只写长期有效的，控制在 40 行内；被推翻的旧说法直接改掉。`;
 }
 
-export async function distill(sessionKey: string, space: string, last: string) {
- if (space === 'guest') return false; // friends' one-off requests: nothing to file, and their sessions stay private
- // The pass resumes the conversation to read it from the prompt cache (1-hour TTL). Past ~55 minutes the cache is gone and
- // the pass would re-write the whole context at full price: skip it.
- if (Date.now() - Date.parse(last) > DISTILL_CACHE_MS) return false;
+// Leave time for the scheduler to start the pass. The original one-hour cache reserved five minutes.
+export function idleWindow(sessionKey: string, space: string, last: string, run?: any) {
+ const row = db.prepare(SQL_LAST_EXECUTOR).get(sessionKey);
+ const {ttlMs, ageMs, warm} = cacheWindow(sessionKey, space, {...row, updated: last}, run);
+ const reserve = Math.min(5 * 60e3, ttlMs / 12);
+ return {executor: String(row?.executor || ''), ageMs, warm, distillUntil: ttlMs - reserve, compactBy: ttlMs - 2 * reserve};
+}
 
- const ranOn = (db.prepare(SQL_LAST_EXECUTOR).get(sessionKey) as any)?.executor;
+export async function distill(sessionKey: string, space: string, last: string, window = idleWindow(sessionKey, space, last)) {
+ if (space === 'guest') return false; // friends' one-off requests: nothing to file, and their sessions stay private
+ const {executor: ranOn, ageMs, warm, distillUntil} = window;
+ if (!warm || ageMs > distillUntil) return false;
+ // Skip redundant library passes for harnesses that maintain native memory.
  if (harnessOf(ranOn)?.nativeMemory && !collabSettings().distillNative) return false;
  const state = getSetting('distilled', {});
  if (state[sessionKey] === last) return false;
@@ -72,14 +78,14 @@ export async function distill(sessionKey: string, space: string, last: string) {
  setSetting('distilled', state);
  // The distiller resumes the entire native session, including earlier turns outside this query's time range.
  if (sessionContainsTest(sessionKey)) return false;
- // Web side conversations are private to their authors. Keep explicit knowledge writes,
- // but never distil a private transcript into a library shared by the space.
- const privateWeb = db.prepare(`SELECT 1 FROM tasks WHERE session_key=? AND
+ // Private transcripts must stay outside the shared knowledge library.
+ const privateSession = db.prepare(`SELECT 1 FROM tasks WHERE session_key=? AND
   (json_extract(origin,'$.ownerAnswerId') IS NOT NULL OR
    (json_extract(origin,'$.answeredByOwner') AND prompt LIKE '本人回复了你此前提出的问题。%') OR
    json_extract(origin,'$.platform')='web' OR
+   (json_extract(origin,'$.teamAdmission') IS NOT NULL AND json_extract(origin,'$.isPrivate')=1) OR
    (space_id!='private' AND json_extract(origin,'$.webThread') IS NOT NULL)) LIMIT 1`).get(sessionKey);
- if (privateWeb) return false;
+ if (privateSession) return false;
  const tasks = db.prepare(SQL_DISTILL_TASKS).all(sessionKey, state['@' + sessionKey] || '') as any[];
  state['@' + sessionKey] = last;
  setSetting('distilled', state);
@@ -116,10 +122,17 @@ export async function distill(sessionKey: string, space: string, last: string) {
   for (const label of taintLabels(row)) labels.add(label);
  }
  const title = '整理知识：' + String(lastTask.title).replace(/^旁听：/, '').slice(0, 40);
- const executor = harnessOf(lastTask.executor) ? lastTask.executor : undefined;
- const lite = maxContext > DISTILL_RESUME_MAX_TOKENS;
+ // A profile scoped to interactive work cannot carry its native history into a background job.
+ let lite = maxContext > DISTILL_RESUME_MAX_TOKENS;
+ if (!lite && lastTask.execution_profile) {
+  const pool = executionSnapshot();
+  const previous = pool.byId.get(lastTask.execution_profile);
+  lite = !previous || !matchesExecution(previous, space, 'light') || !executionProfileStatus(previous, pool).ready;
+ }
+ const executor = !lite && harnessOf(lastTask.executor) ? lastTask.executor : undefined;
+ const resumeProfile = lite ? undefined : lastTask.execution_profile || undefined;
  const prompt = lite
-  ? `${distillPrompt}${profileHint(lastOrigin)}\n\n【本会话摘要（原会话上下文 ${Math.round(maxContext / 1000)}k 过大，已改用摘要整理）】\n${buildDistillDigest(realTasks, space, sessionKey)}`
+  ? `${distillPrompt}${profileHint(lastOrigin)}\n\n【本会话摘要（原会话上下文 ${Math.round(maxContext / 1000)}k，已改用摘要整理）】\n${buildDistillDigest(realTasks, space, sessionKey)}`
   : distillPrompt + profileHint(lastOrigin);
  // The suffix distinguishes chat rotations and forks. A second pass on the
  // same day must also start clean, even when it is for the same generation.
@@ -132,7 +145,7 @@ export async function distill(sessionKey: string, space: string, last: string) {
   title,
   prompt,
   'distill',
-  {...lastOrigin, executor, ...(lite ? {distillLite: true} : {})},
+  {...lastOrigin, executor, resumeProfile, ...(lite ? {distillLite: true} : {})},
   true,
   distillSession,
  );
@@ -168,15 +181,16 @@ export async function librarian() {
 
 // One-time: sessions that went idle before knowledge distillation existed are distilled once, newest first.
 export async function distillBacklog() {
- if (getSetting('distillBackfill', null) || !available(mainHarness())) return;
+ if (!collabSettings().compactMinutes || getSetting('distillBackfill', null) || !canRunTasks()) return;
  setSetting('distillBackfill', now());
- const from = new Date(Date.now() - 86400e3).toISOString();
- const to = new Date(Date.now() - 60 * 60e3).toISOString();
+ const from = new Date(Date.now() - MAX_CACHE_TTL_MS).toISOString();
+ const to = new Date(Date.now() - collabSettings().compactMinutes * 60e3).toISOString();
  const rows = db.prepare(SQL_BACKLOG_SESSIONS).all(from, to) as any[];
+ const runs = getSetting('sessionRuns', {}) || {};
  let n = 0;
  for (const r of rows) {
   if (n >= BACKLOG_MAX) break;
-  if (await distill(r.key, r.space, r.last).catch(() => false)) n++;
+  if (await distill(r.key, r.space, r.last, idleWindow(r.key, r.space, r.last, runs[r.key] || null)).catch(() => false)) n++;
  }
  if (n) event('progress', `知识库补整理：${n} 个会话已排队`, null);
 }

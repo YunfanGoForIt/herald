@@ -220,11 +220,13 @@ export async function runMain({worker = '/opt/worker', session = '/session', tmp
  };
  const checkpoint = (kind, text) => call('/checkpoint', {executor: 'pi', kind, text}).catch(() => {});
 
- const home = `${session}/pi`;
+ const scope = /^profile-[a-f0-9]{64}$/.test(task.sessionScope) ? '/' + task.sessionScope : '';
+ const home = `${session}/pi${scope}`;
+ const userHome = scope ? `${home}/home` : `${session}/home`;
  const sessionFile = `${home}/session.json`;
  const sessionDir = `${home}/sessions`;
  mkdirSync(sessionDir, {recursive: true});
- mkdirSync(`${session}/home`, {recursive: true});
+ mkdirSync(userHome, {recursive: true});
  writeFileSync(`${tmp}/herald-task.json`, JSON.stringify({broker: task.broker, token: task.token}), {mode: 0o600});
  writeFileSync(`${session}/index.json`, JSON.stringify({
   identity: AGENT, owner: OWNER, timezone: TZ, now: new Date().toISOString(), workspace: task.space, mode: task.mode,
@@ -257,7 +259,7 @@ export async function runMain({worker = '/opt/worker', session = '/session', tmp
  writeFileSync(`${home}/models.json`, JSON.stringify({providers: {'herald-relay': relay}}), {mode: 0o600});
  const env = {
   ...process.env,
-  HOME: `${session}/home`,
+  HOME: userHome,
   PI_CODING_AGENT_DIR: home,
   HERALD_TOKEN: task.token,
   TZ,

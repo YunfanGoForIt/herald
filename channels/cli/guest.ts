@@ -23,7 +23,7 @@ export function startGuestForwards(gateway: string) {
  }
 }
 
-
+// A CLI account may link a verified chat identity for delivery and attribution.
 db.exec(`CREATE TABLE IF NOT EXISTS cli_links(platform TEXT NOT NULL, app_id TEXT NOT NULL, sender_id TEXT NOT NULL, user_id TEXT NOT NULL,
  created TEXT NOT NULL, PRIMARY KEY(platform, app_id, sender_id))`);
 db.exec(`CREATE TABLE IF NOT EXISTS cli_users(id TEXT PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'friend',

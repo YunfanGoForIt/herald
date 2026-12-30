@@ -5,6 +5,7 @@ import { request } from '../api';
 import { useApp } from '../context';
 import { Badge, Button, Card, Dialog, Empty, ErrorNote, Field, Loading } from '../components/ui';
 import { PageHeader } from './PageHeader';
+import { TeamInvitation, type Invitation, type InviteProvider } from './TeamInvitation';
 
 type UserRole = 'owner' | 'admin' | 'member' | 'guest';
 type SpaceRole = 'admin' | 'member' | 'viewer' | 'guest';
@@ -63,6 +64,9 @@ function PasswordField({ optional = false }: { optional?: boolean }) {
 export function Users({ spaces = [] }: { spaces?: SpaceSummary[] }) {
   const { state: { actor } } = useApp();
   const [users, setUsers] = useState<UserRow[]>([]);
+  const [providers, setProviders] = useState<InviteProvider[]>([]);
+  const [invitations, setInvitations] = useState<Invitation[]>([]);
+  const [inviting, setInviting] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -83,8 +87,10 @@ export function Users({ spaces = [] }: { spaces?: SpaceSummary[] }) {
     setLoading(true);
     setError('');
     try {
-      const res = await request<{ users: UserRow[] }>('/users');
+      const res = await request<{ users: UserRow[]; providers: InviteProvider[]; invitations: Invitation[] }>('/users');
       setUsers(res.users || []);
+      setProviders(res.providers || []);
+      setInvitations(res.invitations || []);
     } catch (e: any) {
       setError(e.message || '加载成员列表失败');
     } finally {
@@ -95,6 +101,19 @@ export function Users({ spaces = [] }: { spaces?: SpaceSummary[] }) {
   useEffect(() => {
     void load();
   }, [load]);
+
+  async function revokeInvitation(invitation: Invitation) {
+    if (!confirm(`确定撤销给「${invitation.displayName}」的邀请？`)) return;
+    setBusy(true);
+    try {
+      await request(`/users/invitations/${encodeURIComponent(invitation.id)}`, 'DELETE');
+      await load();
+    } catch (e: any) {
+      setError(e.message || '撤销邀请失败');
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function handleCreate(form: HTMLFormElement) {
     const fd = new FormData(form);
@@ -220,6 +239,9 @@ export function Users({ spaces = [] }: { spaces?: SpaceSummary[] }) {
             <Button variant="secondary" small onClick={() => void load()} disabled={loading}>
               <RefreshCw size={14} />刷新
             </Button>
+            {providers.length > 0 && (
+              <Button variant="secondary" small onClick={() => setInviting(true)} disabled={busy}>邀请外部账号</Button>
+            )}
             <Button small onClick={openCreate} disabled={busy}>
               <Plus size={14} />新增成员
             </Button>
@@ -228,6 +250,25 @@ export function Users({ spaces = [] }: { spaces?: SpaceSummary[] }) {
       />
 
       {error && <ErrorNote>{error}</ErrorNote>}
+
+      {inviting && <TeamInvitation providers={providers} spaces={spaces} onClose={() => setInviting(false)} reload={load} />}
+      {invitations.length > 0 && (
+        <Card>
+          <h3>待接受的邀请</h3>
+          {invitations.map(invitation => (
+            <div className="button-row" key={invitation.id}>
+              <div style={{ flex: 1 }}>
+                {invitation.displayName} · {ROLE_LABELS[invitation.role]} · {invitation.provider}
+                <div className="muted small">
+                  {invitation.spaces.map(s => `${spaceName(s.spaceId)}（${SPACE_LABELS[s.role]}）`).join('、')}
+                  {' · '}{new Date(invitation.expires).toLocaleString()} 到期
+                </div>
+              </div>
+              <Button variant="danger" small disabled={busy} onClick={() => void revokeInvitation(invitation)}>撤销</Button>
+            </div>
+          ))}
+        </Card>
+      )}
 
       <Card>
         {loading ? (
@@ -305,7 +346,7 @@ export function Users({ spaces = [] }: { spaces?: SpaceSummary[] }) {
                           {u.role !== 'owner' && u.role !== 'admin' && (
                             <Button variant="secondary" small disabled={busy} onClick={() => openSpacesEditor(u)}>空间</Button>
                           )}
-                          {canEdit && u.username && (
+                          {canEdit && u.username && (u.id !== 'owner' || u.hasTotp) && (
                             <Button variant="secondary" small disabled={busy} onClick={() => { setDialogError(''); setPasswordUser(u); }}>
                               {u.hasPassword ? '重设密码' : '设置密码'}
                             </Button>

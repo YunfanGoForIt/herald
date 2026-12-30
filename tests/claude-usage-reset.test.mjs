@@ -1,4 +1,4 @@
-
+// Usage-limit resets may include a calendar date or just a time.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync, writeFileSync} from 'node:fs';

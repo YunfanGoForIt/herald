@@ -85,6 +85,8 @@ git diff | herald ask "帮我 review 这段改动" -
 | 命令 | |
 |---|---|
 | `herald status [编号]` | 你最近的请求和状态，或等待并打印某一条的答复。 |
+| `herald status <编号> --json` | 立即输出当前状态和进度的 JSON 快照。 |
+| `herald status <编号> --json -t 30` | 最多等待 30 秒。超时后输出带 `timedOut: true` 的最后一份快照，退出码为 124。若尚未收到快照，状态为 `unknown`。任务继续运行。 |
 | `herald cancel <编号>` | 停掉一条请求。 |
 
 ### 文件（friend 和 owner）

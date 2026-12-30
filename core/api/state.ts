@@ -15,32 +15,9 @@ import {requireRole, readableSpaces, writableSpaces, taskVisibility} from '../au
 import {sseClientConnected, sseClientDisconnected} from './presence.ts';
 
 import type {FastifyInstance} from 'fastify';
-import {z} from 'zod';
 
-// Shared projection and classification for the dashboard summary and searchable history.
-const TASK_FIELDS = `t.id,t.space_id,t.title,t.status,t.mode,t.executor,substr(t.result,1,300) result,t.error,t.created,t.updated,t.next_wake,
-   t.attempts,t.approved,t.origin,t.taint,t.session_key,NULL usage`;
-const TASK_CATEGORY = `CASE WHEN t.mode='distill' THEN 'distill'
-     WHEN json_extract(t.origin,'$.implicit') THEN CASE WHEN EXISTS(SELECT 1 FROM outbox o WHERE o.task_id=t.id) THEN 'notable' ELSE 'listen' END
-     WHEN t.status='complete' AND NOT EXISTS(SELECT 1 FROM outbox o WHERE o.task_id=t.id)
-      AND (trim(coalesce(t.result,''))='' OR trim(t.result) IN ('静默','[静默]','NO_REPLY') OR rtrim(t.result) LIKE '%[静默]' OR rtrim(t.result) LIKE '%NO_REPLY') THEN 'silent'
-     ELSE 'task' END`;
-const HISTORY_SIZE = 50;
-const HISTORY_FILTERS = {
- all: '1',
- active: "t.status IN ('queued','scheduled','running')",
- owner: "t.status IN ('blocked','awaiting_approval')",
- complete: "t.status='complete'",
- stopped: "t.status IN ('paused','cancelled')",
-};
-const historyQuery = z.object({
- space: z.string().optional(),
- q: z.string().trim().max(150).optional(),
- kind: z.enum(['task','notable','listen','distill','silent']).default('task'),
- filter: z.enum(['all','active','owner','complete','stopped']).default('all'),
- before: z.string().optional(),
- id: z.string().optional(),
-});
+import {TASK_CATEGORY, TASK_FIELDS, taskHistory} from '../team/tasks.ts';
+import {webAdmissions} from '../team/policy.ts';
 
 const startedAt = now();
 let larkVersion: string | null = null;
@@ -160,30 +137,7 @@ function claudeTokens() {
 // taking a page, using both ordering columns to avoid skipping identical timestamps.
 app.get('/api/tasks', async req => {
  const actor = requireRole(req, ['owner', 'admin', 'member', 'guest']);
- const visible = taskVisibility(actor, 't');
- const query = historyQuery.parse(req.query);
- const where = [visible.sql, HISTORY_FILTERS[query.filter]];
- const params = [...visible.params];
- if (query.space) {
-  where.push('t.space_id=?');
-  params.push(query.space);
- }
- if (query.before && query.id) {
-  where.push('(t.created,t.id)<(?,?)');
-  params.push(query.before, query.id);
- }
- if (query.q) {
-  where.push('(instr(lower(t.title),lower(?))>0 OR instr(lower(t.id),lower(?))=1)');
-  params.push(query.q, query.q);
- }
- where.push(`(${TASK_CATEGORY})=?`);
- const page = db.prepare(`SELECT ${TASK_FIELDS} FROM tasks t
-  WHERE ${where.join(' AND ')}
-  ORDER BY t.created DESC,t.id DESC LIMIT ?`).all(...params, query.kind, HISTORY_SIZE + 1);
- return {
-  tasks: page.slice(0, HISTORY_SIZE).map(t => ({...t, category: query.kind})),
-  hasMore: page.length > HISTORY_SIZE,
- };
+ return taskHistory(actor,req.query);
 });
 
 app.get('/api/state', async (req: any) => {
@@ -247,10 +201,11 @@ app.get('/api/state', async (req: any) => {
    SELECT d.id,d.space_id,d.title,d.source,d.version,d.updated,d.path,d.summary
    FROM ranked r JOIN documents d ON d.id=r.id
    WHERE r.n<=500 OR r.ns<=100 ORDER BY d.updated DESC,d.id DESC`).all(...allowed) : [];
+ const admissions = webAdmissions(spaces);
  const common = {
   actor: {userId: actor.userId, role: actor.role, adminView: !restricted, writableSpaces: writableSpaces(actor)},
   spaces: spaces.map(({id, name, kind, platform, position, connectors}) =>
-   ({id, name, kind, platform, position, connectors: restricted ? [] : connectors})),
+   ({id, name, kind, platform, position, connectors: restricted ? [] : connectors, webAdmission: admissions.get(id)})),
   tasks, questions, events, documents,
   extensions: extensionState({...actor, spaces: allowed}, restricted),
  };

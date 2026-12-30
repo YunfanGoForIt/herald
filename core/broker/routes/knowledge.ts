@@ -18,7 +18,7 @@ export function knowledgeRoutes(broker: FastifyInstance) {
  broker.post('/task-history',async(req:any)=>tracked(worker(req),taskHistory,req.body));
  broker.post('/recall',async(req:any)=>{const w=worker(req);return trackedRecall(w,req.body||{});});
  broker.post('/company-context',async(req:any)=>tracked(worker(req),companyContext,req.body));
- broker.post('/skills',async(req:any)=>{worker(req);return req.body?.name?readSkill(String(req.body.name)):skillCatalog();});
+ broker.post('/skills',async(req:any)=>{const {task}=worker(req);return req.body?.name?readSkill(String(req.body.name),task):skillCatalog(task);});
  broker.post('/knowledge',async(req:any,reply)=>{const w=worker(req);{const why=can(w.task,'knowledge.write');if(why)return reply.code(403).send({error:why});}const p=req.body||{};
   const allowed=writableScopes(w.task);
   if(p.delete===true){

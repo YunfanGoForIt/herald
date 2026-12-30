@@ -103,14 +103,14 @@ pnpm start
 
 生成的项目提供一个团队门户页面、`GET /api/team-portal/summary` 和名为 `summary` 的服务。登录后访问 `/#/team-portal`，页面只统计当前账号能读的空间。例子会随模块启动，适合在独立开发实例试用。服务端使用 `@herald/sdk`，网页使用 `@herald/sdk/web`。运行时和 Vite 解析到当前宿主，同一个进程只有一套数据库、角色和扩展注册表。保留旧的 `#herald/sdk`、`@herald/web-sdk` 和仓库内相对路径。
 
-`check` 在宿主上校验清单、版本范围、入口语法和 TypeScript。它不执行扩展。若在独立仓库使用编辑器或单独做类型检查，到自动生成的扩展目录执行 `pnpm install`。生成的依赖指向本地压缩包。包内只有类型声明和包元数据，运行时由宿主提供。已有项目先运行 `node scripts/sdk.mjs pack ../team-portal/vendor` 生成本地声明包，再到扩展目录用 `pnpm add -D ./vendor/herald-sdk-0.2.0.tgz`。升级宿主后重新打包和检查。编译扩展时将 SDK 和 React 标记为外部依赖。
+`check` 在宿主上校验清单、版本范围、入口语法和 TypeScript。它不执行扩展。若在独立仓库使用编辑器或单独做类型检查，到自动生成的扩展目录执行 `pnpm install`。生成的依赖指向本地压缩包。包内只有类型声明和包元数据，运行时由宿主提供。已有项目先运行 `node scripts/sdk.mjs pack ../team-portal/vendor` 生成本地声明包，再到扩展目录用 `pnpm add -D ./vendor/herald-sdk-0.2.1.tgz`。升级宿主后重新打包和检查。编译扩展时将 SDK 和 React 标记为外部依赖。
 
 `HERALD_EXTENSIONS` 接受扩展目录或只包含可信扩展的父目录，同一个值用于构建和启动。服务端按 `index.ts`、`index.mjs`、`index.js` 的顺序寻找入口。前端支持 `web/index.tsx`、`.jsx`、`.mjs` 和 `.js`。修改前端需要重新构建。扩展与控制服务同进程运行，只加载受信代码。
 
 **扩展的职责与权限**
 
 1. 将品牌、侧栏、导航、设置、登录页和业务页面放进 `defineWebExtension`。通过 `useExtensionState<T>(name)` 获取当前用户的状态，服务端在 `stateForActor(actor)` 中按权限过滤。全局 `state()` 仅供拥有完整空间权限的管理角色使用。
-2. 通过 `requireRole`、`requireSpaceAccess`、`requireTaskAccess` 守住接口，通过 `taskVisibility(actor, alias)` 筛选任务列表。模型角色由 `routeTask` 和 `selectHarness` 决定，权限由 `taskAuthority`、`can` 和 `must` 判断。原来依赖成员开关的逻辑改为判断当前任务是否为委托工作。
+2. 通过 `requireRole`、`requireSpaceAccess`、`requireTaskAccess` 守住接口，通过 `taskVisibility(actor, alias)` 筛选任务列表。模型角色由 `routeTask` 和 `selectHarness` 决定，权限由 `taskAuthority`、`can` 和 `must` 判断。用 `delegatedTask(task)` 判断当前任务是否为委托工作。
 3. 用 `onTaskEvent` 处理状态变更，用 `start({signal})` 绑定可取消资源。迁移方法必须同步，失败时该版本事务回滚。登录扩展先自行校验上游身份，再用 `startIdentitySession` 登录已绑定的本地账号。绑定由所有者在已登录的 POST 请求里完成，身份按提供方和租户区分。
 4. 将团队特有的技能评审或目录服务留在自己的扩展中。提供方通过 `services` 暴露有版本的契约，消费方按需查找并传入已验证身份。业务模块可独立升级，缺失或版本不兼容时 `getService` 返回 undefined，`requireService` 返回 503 错误。接口类型由两个扩展共享。
 
@@ -274,7 +274,7 @@ export default defineExtension({
 | `routes` | `(app: FastifyInstance) => void` | 看板服务 `127.0.0.1:18760`，要看板登录。见第 8 节。 |
 | `cliRoutes` | `(app, ctx: CliContext) => void` | 同一服务，路径在 `/api/cli/` 下；`ctx = {cliUser(req), ownerOnly(user)}`。 |
 | `hooks` | `(app) => void` | 同一服务，前缀 `/api/hooks/<name>/`；请求体是原始字节；不要登录，不查 Origin。 |
-| `hookLimits` | `{bodyLimit?: number, perMinute?: number}` | `hooks` 的限制：请求体字节数（默认 64 KB，限定在 1 KB–1 MB），本扩展每分钟请求数（默认 60，限定在 1–600）。 |
+| `hookLimits` | `{bodyLimit?: number, perMinute?: number}` | `hooks` 的限制：请求体字节数（默认 64 KB，默认部署范围 1 KiB–1 MiB），本扩展每分钟请求数（默认 60，默认部署范围 1–600）。 |
 | `brokerRoutes` | `(app, ctx: BrokerContext) => void` | broker `:18761`，只有任务容器访问得到；`ctx = {worker(req, allowCheckpoint?)}`。 |
 | `guestRoutes` | `string[]` | `brokerRoutes` 里朋友（访客）任务也能调用的路径，精确匹配。 |
 
@@ -777,3 +777,46 @@ herald-devkit 是一套独立的可选工具，不在本仓库里。如果你手
 失败
 - [ ] `container` 不抛异常（抛了这个任务就没有它的挂载）；异步错误都接住；不阻塞事件循环。
 - [ ] 本地按第 2 节测过，部署后用 `herald ask --test` 验证；会对外写的工具用测试群或测试账号。
+
+## 在独立仓库开发团队扩展
+
+在宿主目录运行以下命令。已有扩展可跳过第二步。检查命令也接受包含多个扩展的父目录。
+
+```sh
+node scripts/sdk.mjs features
+node scripts/sdk.mjs init ../team-portal
+node scripts/sdk.mjs check ../team-portal
+```
+
+在 `extension.json` 中用 `herald` 指定版本范围，用 `"requiresSdk": ["team.tasks", "chat.shared"]` 声明必需的接口。宿主在导入前检查依赖。用 `supportsSdk(name)` 检查可选接口。能力清单描述宿主提供的接口，具体操作还要看部署配置和当前用户权限。扩展运行在宿主进程内，只安装可信代码。
+
+生成的 `GET /api/team-portal/workspace` 展示如何从请求取得身份并组合两类数据。私有页面可按下面的方式创建任务和共享对话。
+
+```ts
+import {defineExtension, requireRole, teamTasks, webChat, z} from '@herald/sdk';
+
+export default defineExtension({
+ routes(app) {
+  app.post('/api/planning/start', async req => {
+   const actor = requireRole(req, ['owner', 'admin', 'member']);
+   const {spaceId, title, prompt} = z.object({
+    spaceId: z.string(), title: z.string(), prompt: z.string(),
+   }).strict().parse(req.body);
+   return teamTasks.submit(actor, {spaceId, title, prompt});
+  });
+  app.post('/api/planning/shared', async req => {
+   const actor = requireRole(req, ['owner', 'admin', 'member']);
+   const {spaceId, title} = z.object({spaceId: z.string(), title: z.string()}).strict().parse(req.body);
+   return webChat.createThread(actor, {spaceId, title, shared: true});
+  });
+ },
+});
+```
+
+- `teamTasks.submit` 返回 `id` 和 `awaitingApproval`。列表通过 `teamTasks.list(actor, {...query, ...next})` 翻页。用 `webChat.sendMessage(actor, thread.id, {text})` 发送一轮。共享对话只在团队模式的工作空间创建，发言人的执行会话分开，讨论中只引用已发布的有限历史。
+- 团队模式下，主管机器人的群聊使用所在工作空间的权限，成员私聊按账号隔离工作目录。可在 `profile.team.spaces` 按空间设置 `{"web":"review","chat":"members","memberConfig":false}`。Web 默认逐项审批，群聊默认允许成员委托。`members` 要求已绑定且有写权限。所有者在核实身份后调用 `bindChannelMember(owner, {platform, appId, senderId}, userId)`。身份与登录分开管理。服务端从已认证请求取 actor，使用最新成员关系和请求授权范围的交集。
+- `routeTask(task, origin, context)` 可读取 `context.team`、`builtinRole`、`previous` 和 `cacheWarm`。用 `registerTaskRole` 增加角色。执行档案、模型、缓存策略的选择都保留请求来源和权限。详见 [执行器](harnesses.md) 和 [渠道事件](channels.md)。
+- `container().appendPath` 将个人工具放到系统工具之后。`skillDirs(task)` 可选择 `task.userSkillDir` 或 `task.spaceSkillDir` 下的集合，空值表示本次不可用。个人技能仅用于私人会话。独立示例位于 `examples/`，通过 `HERALD_EXTENSIONS` 指定目录加载。`example-skill-review` 展示独立评审流程，`example-fleet` 展示实例间交换提案标题。
+- Web 页面可选 `fullBleed` 和 `visible(state)`，导航可配置 `navOverrides.rail`。后端 `publicAvatar` 可通过公开的 `/api/auth/avatar` 提供最多 512 KiB 的 PNG、JPEG 或 WebP。
+- 分片传输需要双方设置。扩展声明 `hookLimits: {bodyLimit: 8388608, perMinute: 900}`，部署设置 `HERALD_HOOK_LIMITS='{"transfer":{"bodyLimit":8388608,"perMinute":900}}'`，将 transfer 换成扩展名。每项取两侧较小值，部署最高 16 MiB 和每分钟 3600 次。反向代理也需允许相同大小的请求。扩展负责验证原始请求签名。
+- `validateSkillMarkdown(id, text)` 可在保存前检查技能内容，返回 `{ok, ...}`。`instanceShmDir()` 首次调用时创建进程私有的临时目录，使用后请及时清理文件。传入名称时，返回 Linux 下供 `mkdtemp` 使用的路径前缀。

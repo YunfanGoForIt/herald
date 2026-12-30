@@ -85,11 +85,11 @@ function agentStatusLine(text:string){
 }
 export function trivialKind(text:string,fromAgent=false):'ack'|'social'|null{
  if(fromAgent&&agentStatusLine(text))return 'ack';
-
+ // A bare mention asks for a response to the preceding message.
  if(!fromAgent&&/@\S/.test(text)&&!text.replace(/@\S+/g,'').trim())return null;
  const names=collabSettings().aliases.map((a:string)=>a.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('|');
  const t=text
-
+  // Ignore stickers and empty attachment placeholders.
   .replace(/<faceType=[^>]*>/g,'')
   .replace(/\[(空消息|表情|动画表情|贴纸|sticker)\]/gi,'')
   .replace(/@\S+/g,'')
@@ -101,7 +101,11 @@ export function trivialKind(text:string,fromAgent=false):'ack'|'social'|null{
  return SOCIAL_RX.test(t)&&SOCIAL_WORD.test(t)?'social':null;
 }
 export const trivial=(text:string)=>!!trivialKind(text);
-export function markHandled(rowId:string,how:string){db.prepare('UPDATE chat_messages SET handled=? WHERE id=?').run(how,rowId);}
+export function markHandled(rowId:string,how:string){
+ if(how==='denied'){
+  db.prepare("UPDATE chat_messages SET handled='denied',text='',mentions='[]',addressed=0,implicit=0,for_owner=0 WHERE id=?").run(rowId);
+ }else db.prepare('UPDATE chat_messages SET handled=? WHERE id=?').run(how,rowId);
+}
 
 // ---- Owner commands and approvals ----
 
@@ -178,7 +182,7 @@ export function decide(t:any,approve:boolean){
   event('task','本人已拒绝请求',t.space_id,t.id);
  }
  const origin=JSON.parse(t.origin);
-
+ // Announce approvals in the original chat. Keep refusals private.
  if(approve&&channelOf(origin.platform)&&!origin.isPrivate&&origin.chatId){
   enqueue(origin,`${OWNER}已批准，开始处理。`,{taskId:null,kind:'notice'});
  }

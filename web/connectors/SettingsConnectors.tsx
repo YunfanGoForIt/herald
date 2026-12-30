@@ -40,7 +40,7 @@ export function FeishuLoginCard() {
   return (
     <Card
       title="账号与安全"
-      subtitle="飞书登录看板：填写飞书自建应用，再绑定本人飞书账号。密码和动态验证码始终可用作备用。"
+      subtitle="填写飞书自建应用，再以所有者身份绑定本人飞书账号。更换登录方式前，请先确认能通过其他方式登录。"
       actions={config && (config.configured ? <Badge tone="ok" dot>登录应用已配置</Badge> : <Badge tone="warn" dot>未配置</Badge>)}
     >
       {error && <ErrorNote>{error}</ErrorNote>}
@@ -80,7 +80,7 @@ export function FeishuLoginCard() {
                     small
                     variant="danger"
                     onClick={async () => {
-                      if (!window.confirm(`解除绑定后，${owner} 不能再用飞书登录看板（仍可用密码登录）。确定吗？`)) return;
+                      if (!window.confirm(`解除绑定后，${owner} 不能再用飞书登录看板。确定吗？`)) return;
                       if (await run(() => api.feishuUnbind(), '已解除飞书绑定')) reload();
                     }}
                   >

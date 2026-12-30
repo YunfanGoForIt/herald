@@ -24,7 +24,7 @@ fi
 
 shopt -s nullglob
 comp=()
-for d in extensions harnesses channels/*; do
+for d in extensions examples harnesses channels/*; do
   [ -d "$d" ] || continue
   [ "$d" = "channels/cli" ] && continue
   comp+=("$d")
@@ -67,7 +67,7 @@ if [ -f deploy/egress/test_policy.py ]; then
 fi
 
 shopt -s nullglob
-test_files=(tests/*.test.mjs extensions/*/tests/*.test.mjs harnesses/*/tests/*.test.mjs)
+test_files=(tests/*.test.mjs examples/*/tests/*.test.mjs extensions/*/tests/*.test.mjs harnesses/*/tests/*.test.mjs)
 shopt -u nullglob
 if [ ${#test_files[@]} -gt 0 ]; then
   if ! t_out=$(node --test --test-reporter=spec "${test_files[@]}" 2>&1); then

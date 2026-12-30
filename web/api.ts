@@ -41,7 +41,10 @@ export const api = {
     feishu?: boolean;
     mode?: 'personal' | 'team';
     loginExtensions?: string[];
-    providers?: { id: string; label: string; startUrl: string }[];
+    providers?: { id: string; label: string; startUrl: string; ownerClaim?: boolean; teamInvite?: boolean }[];
+    pendingClaim?: { provider: string; label: string; kind: 'owner' | 'invite' };
+    passwordlessOwner?: boolean;
+    avatarUrl?: string;
     agent?: string;
     orgName?: string;
     tagline?: string;
@@ -51,6 +54,8 @@ export const api = {
     actor?: { userId: string; displayName?: string; role?: string; isOwner?: boolean; spaces?: string[] } | null;
     feishuLogin?: { configured: boolean; owner: string | null };
   }>('/auth/status'),
+  claimIdentity: (token: string) => request('/auth/claim', 'POST', { token }),
+  cancelClaim: () => request('/auth/claim/cancel', 'POST', {}),
   feishuUnbind: () => request('/auth/feishu/unbind', 'POST', {}),
   login: (p: { username: string; password: string; code: string }) => request('/auth/login', 'POST', p),
   setup: (p: { username: string; password: string; setupToken: string }) => request<{ qr: string; secret: string }>('/auth/setup', 'POST', p),
@@ -72,8 +77,8 @@ export const api = {
   answerQuestion: (id: string, answer: string) => request(`/questions/${enc(id)}/answer`, 'POST', { answer }),
 
   // Scene files
-  files: (space: string, path: string) => request<FileEntry[]>(`/files/${enc(space)}?path=${enc(path)}`),
-  fileUrl: (space: string, path: string) => `/api/files/${enc(space)}/download?path=${enc(path)}`,
+  files: (space: string, path: string, mine = false) => request<FileEntry[]>(`/files/${enc(space)}?path=${enc(path)}${mine ? '&workspace=mine' : ''}`),
+  fileUrl: (space: string, path: string, mine = false) => `/api/files/${enc(space)}/download?path=${enc(path)}${mine ? '&workspace=mine' : ''}`,
 
   // Knowledge
   document: (id: string) => request<DocumentFull>(`/documents/${enc(id)}`),

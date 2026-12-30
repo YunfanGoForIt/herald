@@ -36,7 +36,7 @@ export function normalizeSpaces(state: AppState): Space[] {
       // Old server: private, shared, Feishu companies in creation order, then QQ.
       : 100 * (KIND_ORDER[kind] ?? 3) + (platform === 'qq' ? 50 : 0) + index;
     const connectors = Array.isArray(raw.connectors) ? raw.connectors : deriveConnectors({ id: raw.id, kind, platform }, creds);
-    return { id: raw.id, name: raw.name, kind, platform, position, connectors, created: raw.created };
+    return { id: raw.id, name: raw.name, kind, platform, position, connectors, created: raw.created, webAdmission: raw.webAdmission };
   });
   return spaces.sort((a, b) => a.position - b.position);
 }

@@ -1,4 +1,5 @@
-
+// Is a running task still alive, and what to do with one after a control-service restart. Pure decisions (tested in
+// tests/task-liveness.test.mjs) plus the in-memory count of broker calls in flight; the scheduler acts on them.
 
 /** Broker calls in flight per task: a long tool call (a 40-minute build in the shell) is one call, alive throughout. */
 export const inflight = new Map<string, number>();

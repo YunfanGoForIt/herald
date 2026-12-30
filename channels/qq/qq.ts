@@ -215,7 +215,7 @@ async function onEvent(space: string, c0: any, type: string, d: any, receive: (m
 
  // One-time owner binding: the dashboard shows a code, the owner sends「绑定 <code>」in a private chat.
  const bind = getSetting('qqBind', null), code = text.match(/^绑定\s*(\d{6})$/)?.[1];
- if (isPrivate && code && bind?.space === space && bind.code === code && bind.expires > Date.now()) {
+ if (isPrivate && code && bind?.space === space && bind.appId === c.appId && bind.appId === credential(space,'qq')?.appId && bind.code === code && bind.expires > Date.now()) {
   db.prepare('UPDATE credentials SET value=?,updated=? WHERE space_id=? AND kind=?')
    .run(seal({...c, ownerId: senderId, privateChatId: senderId}), now(), space, 'qq');
   setSetting('qqBind', null);

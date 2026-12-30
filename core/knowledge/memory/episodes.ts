@@ -127,7 +127,7 @@ export function recordEpisode(taskId: string) {
  const o = origin(t), result = spokenResult(t);
  const drop = () => dropEpisode(t.id);
  const kept = () => leftTraces(t);
- if (t.mode === 'distill' || o.test || o.ownerAnswerId || (t.executor === 'direct' && !kept())) return drop();
+ if (t.mode === 'distill' || o.test || o.sharedThread || o.ownerAnswerId || (t.executor === 'direct' && !kept())) return drop();
  if (!['complete', 'scheduled', 'blocked', 'cancelled'].includes(t.status)) return;
  if (t.status !== 'blocked' && (!result || SILENT.test(result)) && !kept()) return drop();
  const scope = episodeScope(t);

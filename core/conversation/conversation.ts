@@ -1,5 +1,7 @@
+import type {ExecutionProfile} from '../execution/profiles.ts';
 import {builtinRole} from '../tasks/role.ts';
 import {ownerApproved, taskOrigin} from '../access/authority.ts';
+import {sharedThreadContext} from '../team/threads.ts';
 import {ownerAnswer} from './owner-answer.ts';
 // What a task is told: where the message came from, the conversation around it, sibling tasks in the same chat,
 // hand-overs between executors, and the model/effort choice per turn.
@@ -7,7 +9,8 @@ import {ownerAnswer} from './owner-answer.ts';
 // takeNotices / orphanNotices (messages between tasks of one chat), handoff (executor hand-over), taskRole / modelChoice /
 // noteSessionRun (model and effort per turn), receiptReminder, linksIn, goal, isRedelivery.
 import {harnessModel,roleEffort,ROLES,type Role} from '../harness.ts';
-import {extensionRouteTask} from '../extensions.ts';
+import {extensionRouteTask, extensions} from '../extensions.ts';
+import {cacheWindow, MAX_CACHE_TTL_MS, previousRun} from './cache-ttl.ts';
 import {canContinueChat, chatContext, currentChatBranch, sessionKeyFor} from './collab.ts';
 import {db, getSetting, now, setSetting} from '../store.ts';
 import {randomUUID} from 'node:crypto';
@@ -64,18 +67,25 @@ export function chatSiblings(t:any,origin:any){
  return db.prepare(SIBLINGS_SQL).all(t.id,t.space_id,origin.chatId,msgId,msgId)
   .filter(row=>canContinueChat(source,row)&&(!row.session_key||currentChatBranch(row)));
 }
-
-const WARM_SQL="SELECT id,session_key,title,updated,space_id,origin,mode,approved FROM tasks t WHERE id!=? AND space_id=? AND json_extract(origin,'$.chatId')=? AND session_key IS NOT NULL "
+// Transfer candidates are warm branches from the same conversation and sender.
+const WARM_SQL="SELECT id,session_key,title,updated,space_id,origin,mode,approved,executor,execution_profile,execution_provider,execution_role FROM tasks t WHERE id!=? AND space_id=? AND json_extract(origin,'$.chatId')=? AND session_key IS NOT NULL "
  +"AND json_extract(origin,'$.senderId')=? AND NOT coalesce(json_extract(origin,'$.implicit'),0) AND session_key NOT GLOB 'listen-*' "
  +"AND session_key!=? AND status='complete' AND mode!='distill' AND updated>? AND coalesce(json_extract(origin,'$.test'),0)=0 "
  +"AND NOT EXISTS(SELECT 1 FROM tasks s WHERE s.session_key=t.session_key AND coalesce(s.taint,'[]') NOT IN ('','[]')) "
- +"AND updated=(SELECT max(updated) FROM tasks u WHERE u.session_key=t.session_key) ORDER BY updated DESC LIMIT 5";
-const WARM_MS=60*60e3;
+ +"AND updated=(SELECT max(updated) FROM tasks u WHERE u.session_key=t.session_key) ORDER BY updated DESC";
 export function warmSessions(t:any,origin:any){
  if(!origin.chatId||!origin.senderId||t.mode==='distill'||origin.implicit||origin.transferred||origin.ownerApproved)return [];
- const source={...t,origin};
- return db.prepare(WARM_SQL).all(t.id,t.space_id,origin.chatId,origin.senderId,t.session_key||'',new Date(Date.now()-WARM_MS).toISOString())
-  .filter(row=>canContinueChat(source,row)&&currentChatBranch(row));
+ const source={...t,origin},sessions=[];
+ const since=new Date(Date.now()-MAX_CACHE_TTL_MS).toISOString();
+ const rows=db.prepare(WARM_SQL).iterate(t.id,t.space_id,origin.chatId,origin.senderId,t.session_key||'',since);
+ const runs=getSetting('sessionRuns',{})||{};
+ for(const row of rows){
+  const key=String(row.session_key);
+  if(!canContinueChat(source,row)||!cacheWindow(key,t.space_id,row,runs[key]||null).warm||!currentChatBranch(row))continue;
+  sessions.push(row);
+  if(sessions.length===5)break;
+ }
+ return sessions;
 }
 export const goal=(p:string)=>String(p).split('\n\n【唤醒】')[0].replace(/\s+/g,' ').slice(0,220);
 function noticeInput(row: any) {
@@ -209,6 +219,7 @@ export function buildPrompt(t:any,extra=''){
  if(t.mode==='distill')return t.prompt;
  extra=[extra,ownerWriteNote(t)].filter(Boolean).join('\n\n');
  const origin=JSON.parse(t.origin);
+ if(origin.sharedThread)extra=[extra,sharedThreadContext(t,origin)].filter(Boolean).join('\n\n');
  const reply=ownerAnswer(t);
  if(reply) {
   extra += `\n\n【本人私信答复，仅用于继续这次任务】\n问题：${reply.body}\n答复：${reply.answer}\n对外只说处理结果，私信内容不得转述、引用或写入共享资料。权限沿用原任务。`;
@@ -223,7 +234,11 @@ export function buildPrompt(t:any,extra=''){
  // A continuing (or forked) session already saw the conversation up to its last finished turn.
  const base=String(t.session_key||'').split('~')[0];
  const prev:any=t.session_key?db.prepare(PREV_TURN_SQL).get(t.session_key,base,t.id,t.created):null;
- const ctx=chatContext(origin.appId,origin.chatId,t.created,origin.threadId,prev?.created||null);
+ // A channel subject can be reassigned. Only resume the account-scoped
+ // session for member DMs, never the channel's unscoped message log.
+ const ctx=origin.isPrivate && origin.teamAdmission
+  ? {chatName:'',chatKind:'private',recent:'',thread:''}
+  : chatContext(origin.appId,origin.chatId,t.created,origin.threadId,prev?.created||null);
  const quick=origin.implicit&&!origin.escalated?messageNotes.quick():'';
  const listen=origin.escalated?'':messageNotes.listen(origin);
  const who=origin.isOwner
@@ -315,7 +330,8 @@ export function handoff(t:any,_executor:string){
  const lines=prev.reverse().map((x:any,i:number,a:any[])=>handoffLine(x,i===a.length-1));
  return messageNotes.handoff(lines);
 }
-
+// Carry the end of the request and the delivered answer across a session rotation,
+// including messages sent before a silent completion.
 const REQUEST_TAIL=300;
 const REQUEST_TAIL_LATEST=800;
 const ANSWER_MAX=1500;
@@ -326,29 +342,32 @@ function handoffLine(x:any,latest:boolean){
 }
 // Model and effort per task: the task's role (work = direct conversations & escalated tasks, listen = overheard rounds
 // in isolated lightweight sessions, light = background knowledge passes & tidy, cli = a friend's CLI request) picks the
-// harness's model for that role and the role's effort. A task resuming a warm conversation (< 1 hour, same harness)
+// harness's model for that role and the role's effort. A task resuming a warm conversation on the same harness
 // keeps that turn's model when compatible, so the prompt cache isn't thrown away.
-const CACHE_MS=60*60e3;
 /** A remembered turn that ran on a regular model (not listen/quiet); older records name only the model. */
 const regular=(prev:any)=>!!prev.model&&(prev.role?prev.role!=='listen'&&prev.role!=='quiet':true);
-export function taskRole(t:any,origin:any,_sessionKey:string):Role{
+export function taskRole(t:any,origin:any,sessionKey:string):Role{
  const role=builtinRole(t,origin);
- if(role!=='work'||origin.escalated)return role;
- const route=extensionRouteTask(t,origin);
- if(route&&ROLES.includes(route.role))return route.role;
- return 'work';
+ if(!extensions.some(e=>e.routeTask))return role;
+ const prev=previousRun(sessionKey);
+ const cache=prev?cacheWindow(sessionKey,t.space_id,null,prev):null;
+ const route=extensionRouteTask(t,origin,{
+  builtinRole:role,sessionKey,previous:cache?.context??null,cacheWarm:cache?.warm??false,
+ });
+ return route&&ROLES.includes(route.role)?route.role:role;
 }
-export function modelChoice(executor:string,t:any,origin:any,sessionKey:string,forkFrom:string|null,role=taskRole(t,origin,sessionKey)){
- const base={model:harnessModel(executor,role,t.space_id),effort:roleEffort(role),role};
+export function modelChoice(executor:string,t:any,origin:any,sessionKey:string,forkFrom:string|null,role=taskRole(t,origin,sessionKey),profile?:ExecutionProfile){
+ const base={model:profile?.model??harnessModel(executor,role,t.space_id),effort:profile?.effort??roleEffort(role),role};
  if(role==='listen')return base;
- const runs=getSetting('sessionRuns',{})||{},prev=runs[sessionKey]||(forkFrom?runs[forkFrom]:null)||runs[String(sessionKey).split('~')[0]];
+ const prev=previousRun(sessionKey,forkFrom);
  // Only warm-cache turns on the same role (or non-lite distill resuming a work session) keep the previous model.
- const keepModel=!origin?.escalated&&prev&&Date.now()-Date.parse(prev.at)<CACHE_MS&&(prev.harness||'claude-code')===executor&&regular(prev)
+ const keepModel=!origin?.escalated&&prev&&cacheWindow(sessionKey,t.space_id,null,prev).warm&&(prev.harness||'claude-code')===executor&&regular(prev)
+  &&(prev.profileId??null)===(profile?.id??null)&&(!profile||(prev.providerId===profile.provider&&prev.model===profile.model))
   &&(prev.role===role||(role==='light'&&t.mode==='distill'&&!origin.distillLite&&(!prev.role||prev.role==='work')));
  return keepModel?{...base,model:prev.model}:base;
 }
 export function noteSessionRun(sessionKey:string,choice:any){
- const runs=getSetting('sessionRuns',{})||{},cut=Date.now()-2*CACHE_MS;
+ const runs=getSetting('sessionRuns',{})||{},cut=Date.now()-MAX_CACHE_TTL_MS;
  for(const k of Object.keys(runs))if(Date.parse(runs[k].at)<cut)delete runs[k];
  runs[sessionKey]={...(runs[sessionKey]||{}),...choice,at:now()};
  setSetting('sessionRuns',runs);

@@ -13,7 +13,7 @@ export const bigrams=(s:string)=>{
 // A final answer that only says what this task already put there: "已发到群里", "见附件" after a substantial message, a
 // link or a file.
 const TOLD=/^[^\n]{0,60}?(?:已经?|都)[^。！\n]{0,40}?(?:发到|发在|发给|发进|私发|私信|贴到|贴在|作为附件|放在附件|见附件|见上)/;
-
+// Detect reports of an already delivered reply by destination or explicit recipient.
 const TOLD_REPLY=/^[^\n]{0,60}?(?:我(?:已经?|刚刚?)?|已经?|刚刚?)(?:在[^。！\n]{0,20}?(?:群|话题|私聊|线程|频道)[^。！\n]{0,8}?(?:回复|答复|回了|回(?![收忆归传滚退填到溯顾应答复])|说明|解释|澄清|发了?|发出|补上|补充|告知|提醒|通知|更正|更新|补发|同步|汇报)|(?:提醒|通知|转告|更正|更新|补发|同步|汇报|回复|答复|告知|说明)了?(?:群里|本群|大家|各位)|(?:完成|做好|搞定|处理完|改好)并(?:发送到|发到|送至|贴到|发在|传到|发|贴|传)(?:到|在|进)?了?(?:群|话题|本群))/;
 const TOLD_DIRECT_REPLY=/^[^\n]{0,30}?(?:已经?|刚刚?)(?:直接|正式)?(?:回复|答复|告知|提醒|通知|回了?)了?([^。！，,的\n]{1,15}?)[：:，,]/;
 const REPORT_MAX=600;
@@ -61,7 +61,7 @@ const CLAIMS:[string,RegExp][]=[
  ['已私信',/已(?:经)?(?:私信|私聊|私发)|已(?:经)?(?:单独)?(?:发|转)给?(?:你|他|她)?的?私聊/],
  ['已提交批准',/已(?:经)?(?:登记|提交)给?[^。！？\n]{0,10}(?:批准|审批)|已登记(?:给|了)|已(?:经)?提交了?(?:申请|请求)/],
  ['已经告诉',/已(?:经)?(?:告诉|转告|告知|知会)/],
-
+ // A claim of newly granted access requires a recorded authorization action.
  ['已放行',/(?:写权限|出站(?:写)?权限|预先授权|外部提交)[^。！？\n]{0,12}(?:已经?|已)(?:放行|开通|开启|打开|生效)|已(?:经)?(?:放行|开通|开启)了?(?:写权限|预先授权|出站)/],
 ];
 const ELSEWHERE=/issue|\bMR\b|\bPR\b|merge|评论|comment|邮件|文档|卡片?|git(?:lab|hub)|多维表格|表格|飞书|云盘|知识库|wiki|bitable|base|后台|协作者|仓库|服务器|账号|空间|webhook|链接分享/i;
@@ -97,7 +97,7 @@ function claimEvidence(task:any){
   if(db.prepare(CLAIM_REQUEST_SQL).get(id,id,id))seen.request=true;
   if(db.prepare("SELECT 1 FROM events WHERE task_id=? AND kind='auth' LIMIT 1").get(id))seen.auth=true;
  }
-
+ // An owner grant from another interface in the same time window also qualifies.
  if(!seen.auth&&db.prepare(RECENT_GRANT_SQL).get(since))seen.auth=true;
  return seen;
 }

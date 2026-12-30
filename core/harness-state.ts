@@ -3,7 +3,9 @@
 import {db, getSetting, setSetting, now, event} from './store.ts';
 import {ownerInbox} from './broker/desk.ts';
 import {enqueue} from './conversation/collab.ts';
-import {extensions, extensionSelectHarness} from './extensions.ts';
+import {extensions, extensionSelectHarness, extensionSelectExecutionProfile} from './extensions.ts';
+import {executionBinding, executionCredentialKind, executionKey, executionSnapshot, matchesExecution,
+ type ExecutionProfile, type ExecutionProvider} from './execution/profiles.ts';
 import {type Harness, ROLES, type Role, harnessLabel, harnessOf, harnesses} from './harness-registry.ts';
 // ---- state: the owner's order, harnesses taken out of rotation (key refused), harnesses over their usage limit.
 /** A standing assignment from the owner: tasks of one matter (a chat, a topic, keywords) go to one harness. */
@@ -97,7 +99,9 @@ export function takeover(from: string, role?: Role, s = state()): string | null 
 /** Whether any harness can run a task right now (background work is not created when none can). */
 export function canRunTasks() {
  const s = state();
- return harnessOrder(s).some(id => available(id, s));
+ if (harnessOrder(s).some(id => available(id, s))) return true;
+ const pool = executionSnapshot();
+ return pool.profiles.some(p => executionProfileStatus(p, pool, s).ready);
 }
 
 /** One synchronous selection reads a single settings snapshot, regardless of candidate count. */
@@ -152,12 +156,14 @@ export function routeFor(t: any, origin: any, role?: Role, s = state()): Route |
   && (!r.roles?.length || (!!role && r.roles.includes(role)))) || null;
 }
 
+type HarnessPick = {id: string, problem?: string, profile?: ExecutionProfile, protocol?: ExecutionProvider['protocol'], binding?: string, retryAt?: string};
+
 /** Which harness runs this task: one pinned for it (the owner's "this one on Codex", CLI --executor, a knowledge pass that
  *  must use its conversation's harness, a takeover), else the owner's route for its matter, else the main one; when that
  *  one can't run now, the next available one. A wake or resume does not stick to the harness it ran on last: a stand-in
  *  that took over during an outage would otherwise keep the task after the main one is back (the hand-over note carries
  *  the conversation). */
-export function pickHarness(t: any, role?: Role): {id: string, problem?: string} {
+export function pickHarness(t: any, role?: Role): HarnessPick {
  let origin: any = {};
  try {
   origin = JSON.parse(t.origin || '{}');
@@ -167,6 +173,11 @@ export function pickHarness(t: any, role?: Role): {id: string, problem?: string}
  const preferred = pin || routeFor(t, origin, role, s)?.use;
  // Explicit pins override exclusions. Automatic failover pins must still honor the current role.
  const ownerPin = pin && !origin.executorAuto;
+ const resume = origin.executorAuto ? origin.executorProfileAuto : t.mode === 'distill' ? origin.resumeProfile : undefined;
+ const tried = origin.executorAuto && t.execution_tried ? JSON.parse(t.execution_tried) : [];
+ const assigned = pickExecution(t, role || 'work', preferred, !!ownerPin, tried, s, resume);
+ if (assigned) return assigned;
+ if (origin.executorAuto && t.execution_profile) return {id: pin || '', problem: '接手任务的执行档案已移除'};
  if (preferred && (ownerPin || allowsRole(preferred, role, s)) && available(preferred, s)) return {id: preferred};
  const next = selectAvailable(t, role, preferred, s);
  if (next) return {id: next};
@@ -199,4 +210,88 @@ export function keyRefused(id: string, status: number, text: string, space: stri
  const l = harnessLabel(id);
  event('error', `${l} 的模型 key 被拒（${status} ${code}），已停用，换 key 后自动恢复`, space, task);
  noticeOwner(task, `${l} 的模型 key 被拒（${status} ${code}），已暂停使用 ${l}，任务改由其他执行器接手（都不可用时等额度恢复后重跑）。换上新 key 后自动恢复。`);
+}
+
+// Each profile has a separate failure domain. A rejected key is retried after rotation, whereas
+// a rate limit recovers on its own. Neither writes to the native harness's state.
+const profileCredentialVersion = (provider: string) => {
+ const row = db.prepare("SELECT updated FROM credentials WHERE space_id='private' AND kind=?").get(executionCredentialKind(provider));
+ return provider + ':' + String(row?.updated || '');
+};
+export function executionDown(id: string, provider: string, s = state()) {
+ const down = s.down[executionKey(id)];
+ return down && down.cred === profileCredentialVersion(provider) ? down : null;
+}
+export function rejectExecutionKey(p: ExecutionProfile, status: number, space: string, task: string) {
+ const s = state(), key = executionKey(p.id), cred = profileCredentialVersion(p.provider);
+ if (s.down[key]?.cred === cred) return;
+ s.down[key] = {since: now(), reason: 'HTTP ' + status, cred};
+ save(s);
+ event('error', `执行档案 ${p.id} 的服务商拒绝凭据（HTTP ${status}），已暂停该档案`, space, task);
+}
+
+type ProfileStatus = {ready: boolean, reason?: string, limitedUntil?: string, downSince?: string};
+export function executionProfileStatus(p: ExecutionProfile, pool = executionSnapshot(), s = state()): ProfileStatus {
+ const status = executionRouteStatus(p, pool, s);
+ return status.ready && !pool.hasCredential(pool.providers.get(p.provider)!)
+  ? {ready:false, reason:'缺少匹配的服务商凭据'} : status;
+}
+
+// The relay reads the live credential itself immediately before the request.
+export function executionRouteStatus(p: ExecutionProfile, pool: ReturnType<typeof executionSnapshot>, s = state()): ProfileStatus {
+ const provider = pool.providers.get(p.provider);
+ if (!pool.enabled(p)) return {ready: false, reason: '已停用'};
+ if (!provider || !harnessOf(p.harness)?.executionProfiles?.includes(provider.protocol)) {
+  return {ready: false, reason: '执行器未启用或不支持该协议'};
+ }
+ const down = executionDown(p.id, p.provider, s), until = limitedUntil(executionKey(p.id), s);
+ if (down) return {ready: false, reason: '凭据已被拒绝', downSince: down.since};
+ if (until) return {ready: false, reason: '冷却中', limitedUntil: until};
+ return {ready: true};
+}
+
+/** Docker preparation can yield to a catalog edit before the task is claimed. Check the previous
+ *  decision against current policy without invoking routing hooks a second time. */
+export function executionStillAllowed(pick: HarnessPick, space: string, role: Role) {
+ const pool = executionSnapshot();
+ if (!pick.profile) return !pool.profiles.some(p => matchesExecution(p, space, role));
+ const p = pool.byId.get(pick.profile.id);
+ const provider = p && pool.providers.get(p.provider);
+ return !!p && !!provider && matchesExecution(p, space, role) && executionBinding(p, provider) === pick.binding
+  && executionProfileStatus(p, pool).ready;
+}
+
+/** A matching policy limits dispatch to its pool even when every credential is down. Native
+ *  selection remains intact for roles and spaces with no policy. Plugins see only eligible candidates. */
+export function pickExecution(task: any, role: Role, preferred?: string, ownerPin = false, tried: string[] = [], s = state(), resume?: string): HarnessPick | undefined {
+ const pool = executionSnapshot();
+ if (!pool.profiles.length) return;
+ let scoped: ExecutionProfile | undefined;
+ const selectProfile = extensions.some(e => e.selectExecutionProfile);
+ const skipped = tried.length ? new Set(tried) : null;
+ const candidates = new Map<string, ExecutionProfile[]>();
+ let retryAt: string | undefined;
+ for (const p of pool.profiles) {
+  if (!matchesExecution(p,task.space_id,role)) continue;
+  scoped ??= p;
+  const list = candidates.get(p.harness);
+  // Without a selector only the first ready profile and an explicit resume target matter.
+  if (list && !selectProfile && p.id !== resume) continue;
+  if (!list && !(ownerPin && preferred === p.harness) && !allowsRole(p.harness, role, s)) continue;
+  const status = executionProfileStatus(p, pool, s);
+  if (status.limitedUntil && (!retryAt || status.limitedUntil < retryAt)) retryAt = status.limitedUntil;
+  if (!status.ready || skipped?.has(p.id)) continue;
+  if (list) list.push(p);
+  else candidates.set(p.harness, [p]);
+ }
+ if (!scoped) return;
+ const ids = harnessOrder(s).filter(id => candidates.has(id));
+ if (!ids.length) return {id: preferred || scoped.harness, problem: '当前空间和任务类型没有可用的执行档案', retryAt};
+ const id = preferred && candidates.has(preferred) ? preferred : extensionSelectHarness(task, role, ids) || ids[0];
+ const list = candidates.get(id)!;
+ const resumed = resume && list.find(p => p.id === resume);
+ const p = resumed || (selectProfile && list.length > 1
+  ? extensionSelectExecutionProfile(task, role, id, list, pool.providers) : list[0]);
+ const provider = pool.providers.get(p.provider)!;
+ return {id, profile: p, protocol: provider.protocol, binding: executionBinding(p, provider)};
 }

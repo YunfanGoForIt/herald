@@ -11,7 +11,7 @@ import { GLOBAL_PAGES, Sidebar } from './components/Sidebar';
 import { NewTaskDialog } from './components/NewTaskDialog';
 import { TaskDetail } from './components/TaskDetail';
 import { Button, Dialog, Field, Loading, useBusy } from './components/ui';
-import { Login, type AuthProviderOption } from './pages/Login';
+import { Login } from './pages/Login';
 import { Overview } from './pages/Overview';
 import { Tasks } from './pages/Tasks';
 import { Scene } from './pages/Scene';
@@ -26,15 +26,7 @@ const System = lazy(() => import('./pages/System'));
 const Users = lazy(() => import('./pages/Users'));
 const SettingsShell = lazy(() => import('./pages/SettingsShell'));
 
-interface AuthState {
-  initialized: boolean;
-  authenticated: boolean;
-  feishu?: boolean;
-  mode?: 'personal' | 'team';
-  providers?: AuthProviderOption[];
-  loginExtensions?: string[];
-  actor?: { userId: string; displayName?: string; role?: string; isOwner?: boolean } | null;
-}
+type AuthState = Awaited<ReturnType<typeof api.authStatus>>;
 
 interface Toast {
   id: number;
@@ -67,9 +59,7 @@ export function App() {
 
   useEffect(() => {
     initSavedTheme();
-    setUnauthorizedHandler(() =>
-      setAuth(a => ({ initialized: true, authenticated: false, feishu: a?.feishu, mode: a?.mode, providers: a?.providers, loginExtensions: a?.loginExtensions })),
-    );
+    setUnauthorizedHandler(refreshAuth);
     refreshAuth();
   }, [refreshAuth]);
 
@@ -86,7 +76,7 @@ export function App() {
   }
   if (!auth) return <div className="splash" role="status">{`正在连接 ${brand.agent}…`}</div>;
   if (!auth.authenticated) {
-    const CustomLogin = auth.initialized && extensionAuth(null, auth.loginExtensions).loginPage;
+    const CustomLogin = auth.initialized && !auth.pendingClaim && extensionAuth(null, auth.loginExtensions).loginPage;
     if (CustomLogin) {
       return (
         <CustomLogin
@@ -102,19 +92,14 @@ export function App() {
         feishu={!!auth.feishu}
         mode={auth.mode || 'personal'}
         providers={auth.providers || []}
+        pendingClaim={auth.pendingClaim}
+        passwordlessOwner={auth.passwordlessOwner}
         loginExtensions={auth.loginExtensions}
         onDone={refreshAuth}
       />
     );
   }
-  return (
-    <Console
-      auth={auth}
-      onLogout={() =>
-        setAuth(a => ({ initialized: true, authenticated: false, feishu: a?.feishu, mode: a?.mode, providers: a?.providers, loginExtensions: a?.loginExtensions }))
-      }
-    />
-  );
+  return <Console auth={auth} onLogout={refreshAuth} />;
 }
 
 function Console({ auth, onLogout }: { auth: AuthState; onLogout: () => void }) {
@@ -203,17 +188,30 @@ function Console({ auth, onLogout }: { auth: AuthState; onLogout: () => void }) 
 
   const navOverrides = extensionNavOverrides(context.state);
   const extPages = extensionPages(context.state);
-  const activePage = route.page || navOverrides.defaultPage || 'overview';
+  const requested = route.page || navOverrides.defaultPage || 'overview';
+  const known = requested === 'scene' || GLOBAL_PAGES.some(p => p.id === requested);
+  const restricted = (requested === 'users' && !canManageUsers)
+    || (!hasAdminView(context.state) && ['settings', 'system', 'usage', 'collab'].includes(requested));
+  const extPage = restricted ? undefined : extPages.find(p => p.id === requested)
+    ?? (!known ? extPages.find(p => p.id === navOverrides.defaultPage) : undefined);
+  const activePage = extPage?.id ?? (known && !restricted ? requested : 'overview');
   const topbarRight = extensionSlots(context.state, 'topbarRight');
-  const isBleed = activePage === 'chat' || activePage === 'settings';
+  const isBleed = extPage?.fullBleed ?? (activePage === 'chat' || activePage === 'settings');
   const pageTitle = activePage === 'scene'
     ? context.spaceName(route.id)
-    : extPages.find(p => p.id === activePage)?.label
-      || navOverrides.rename[activePage]
+    : navOverrides.rename[activePage]
+      || extPage?.label
       || GLOBAL_PAGES.find(p => p.id === activePage)?.label
       || '总览';
 
-  const handleLogout = () => run(async () => { await api.logout(); onLogout(); });
+  const handleLogout = async () => {
+    try {
+      await api.logout();
+      onLogout();
+    } catch (e: any) {
+      toast(e.message || '退出失败', true);
+    }
+  };
 
   return (
     <AppContext.Provider value={context}>
@@ -231,7 +229,7 @@ function Console({ auth, onLogout }: { auth: AuthState; onLogout: () => void }) 
         {menuOpen && <div className="scrim" onClick={() => setMenuOpen(false)} />}
         <main className={isBleed ? 'main main-locked' : 'main'}>
           <header className="topbar">
-            <button type="button" className="icon-btn" aria-label="菜单" onClick={() => setMenuOpen(!menuOpen)}>
+            <button type="button" className="icon-btn" aria-label="菜单" aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}>
               {menuOpen ? <X size={20} /> : <Menu size={20} />}
             </button>
             <strong>{pageTitle}</strong>
@@ -246,14 +244,14 @@ function Console({ auth, onLogout }: { auth: AuthState; onLogout: () => void }) 
           <div className={isBleed ? 'content content-bleed' : 'content'}>
             <PageErrorBoundary key={activePage === 'tasks' ? activePage : `${activePage}:${route.id || ''}`} page={activePage}>
               <Suspense fallback={<div style={{ padding: 24 }}><Loading /></div>}>
-                <Page
+                {extPage ? <extPage.component id={route.id} /> : <Page
                   chatDrafts={chatDrafts}
                   page={activePage}
                   id={route.id}
                   online={online}
                   canManageUsers={canManageUsers}
                   onLogout={handleLogout}
-                />
+                />}
               </Suspense>
             </PageErrorBoundary>
           </div>
@@ -328,12 +326,7 @@ function Page({
   canManageUsers: boolean;
   onLogout: () => void;
 }) {
-  const { state, spaces, navigate } = useApp();
-  const extPage = extensionPages(state).find(p => p.id === page);
-  if (extPage) return <extPage.component id={id} />;
-
-  if (page === 'users' && !canManageUsers) return <Overview />;
-  if (!hasAdminView(state) && ['settings', 'system', 'usage', 'collab'].includes(page)) return <Overview />;
+  const { spaces, navigate } = useApp();
   switch (page) {
     case 'chat':
       return <Chat drafts={chatDrafts} defaultSpaceId={spaces[0]?.id || 'private'} />;
@@ -363,13 +356,8 @@ function Page({
     case 'scene':
       return <Scene id={id} />;
     case 'overview':
+    default:
       return <Overview />;
-    default: {
-      const def = extensionNavOverrides(state).defaultPage;
-      const fallbackPage = def && def !== page ? extensionPages(state).find(p => p.id === def) : null;
-      if (fallbackPage) return <fallbackPage.component id={id} />;
-      return <Overview />;
-    }
   }
 }
 

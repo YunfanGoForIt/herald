@@ -1,8 +1,11 @@
 import {randomUUID} from 'node:crypto';
 import {db, credential, getSetting, setSetting, event, now, collabSettings} from '../store.ts';
 import {ownerDestination, enqueue} from './collab.ts';
+import {outboundCardProblems, prepareOutbound} from './outbound.ts';
 import {allChannels, botChannels, channelIds, channelOf, channelTool, type RichMessage} from '../channel.ts';
 import {receive} from './inbound.ts';
+import {currentChannelRecipient} from '../team/policy.ts';
+import {channelHooks} from './channel-hooks.ts';
 import {taskRoots} from '../container/files.ts';
 import {gitlabTool} from '../tools/gitlab.ts';
 import {gitRemoteTool} from '../tools/gitremote.ts';
@@ -10,7 +13,7 @@ import {githubTool} from '../tools/github.ts';
 import {opsTool} from '../broker/ops.ts';
 import {OWNER} from '../profile.mjs';
 import {disclosable, globalGroupAllowed, isSupervisor, ownerReleased, ownerSeat} from '../access/index.ts';
-const connections=new Map<string,any>();
+const connections=new Map<string,{stop?: () => void}>();
 // inbound replies look up Herald's sent messages by platform id. (outbox_status index lives in core/db/schema.ts.)
 db.exec('CREATE INDEX IF NOT EXISTS outbox_platform_message ON outbox(platform_message_id)');
 // down: the connection could not start (start() threw); the card shows it as needing action until a start succeeds.
@@ -19,14 +22,43 @@ function status(space:string,kind:string,message:string,down=false){const c=getS
 // shared pipeline (inbound.ts).
 // A channel whose start() throws is marked down (logged, an error event, the card needs action); the others and the
 // service keep going. Returns whether it started.
-export async function restartConnectors(space:string,kind:string){const key=space+':'+kind,old=connections.get(key);if(old){try{old.stop?.();}catch{}connections.delete(key);}
- const ch=channelOf(kind),c=credential(space,kind);if(!ch||!c?.enabled)return false;
- try{
-  const stop=await ch.start(space,c,{receive:(m,x)=>receive(ch,space,credential(space,kind)||c,m,x),status:(text)=>status(space,kind,text)});if(stop)connections.set(key,stop);
- }catch(e:any){
-  const why=String(e?.message||e).slice(0,200);console.error(`[channel ${kind}] ${space}: start failed:`,why);status(space,kind,`连接启动失败：${why}`,true);return false;
+export async function restartConnectors(space: string, kind: string) {
+ const key = space + ':' + kind, old = connections.get(key);
+ connections.delete(key);
+ try { old?.stop?.(); } catch {}
+ const ch = channelOf(kind), config = credential(space,kind);
+ if (!ch || !config?.enabled) return false;
+ // A slower start may finish after a reconfiguration. Only the newest
+ // connection can publish events or own the stop handle.
+ const slot: {stop?: () => void} = {};
+ connections.set(key,slot);
+ const current = () => connections.get(key) === slot;
+ const hooks = channelHooks(kind,space,config.appId);
+ try {
+  const handle = await ch.start(space,config,{
+   dispatchChannelEvent: async ev => { if (current()) await hooks.dispatchChannelEvent(ev); },
+   submitCardForm: async (ext,form) => {
+    if (!current()) throw new Error('连接已更新');
+    return hooks.submitCardForm(ext,form);
+   },
+   receive: async (m,x) => {
+    if (!current()) return;
+    const live = credential(space,kind);
+    if (live?.enabled && live.appId === config.appId) await receive(ch,space,live,m,x);
+   },
+   status: text => { if (current()) status(space,kind,text); },
+  });
+  if (!current()) { handle?.stop?.(); return false; }
+  if (handle?.stop) slot.stop = () => handle.stop?.();
+ } catch {
+  if (current()) {
+   connections.delete(key);
+   status(space,kind,'连接启动失败，请检查渠道配置',true);
+  }
+  return false;
  }
- const live=getSetting('connections',{})||{};if(live[key]?.down){delete live[key];setSetting('connections',live);}
+ const live = getSetting('connections',{}) || {};
+ if (live[key]?.down) { delete live[key]; setSetting('connections',live); }
  return true;
 }
 /** One catch-up pass of every channel that polls. */
@@ -78,6 +110,7 @@ export async function deliverOutbox(){
    const c=credential(origin.configSpace,origin.platform);
    // A bot that was removed, replaced or switched off will never deliver this; don't let it hold up the queue.
    if(!c||String(c.appId)!==String(origin.appId)){blockOutbox(o.id,'机器人连接已删除或已更换');continue;}
+   if(!currentChannelRecipient(origin)){blockOutbox(o.id,'成员身份或工作空间权限已变更');continue;}
    if(!c.enabled){blockOutbox(o.id,'机器人连接已停用');continue;}
    if(origin.globalGroup&&!globalGroupAllowed(origin.configSpace,origin.platform,c,origin.chatId)){blockOutbox(o.id,'该群的全局权限已撤销');continue;}
    // Group delivery follows what the task actually read: anything beyond this company and shared knowledge goes to the owner only.
@@ -118,6 +151,7 @@ export function queuePrivateBrief(text:string,rich?:RichMessage){
  }
 }
 
+const redrawing = new Set<string>();
 /** Changes the structured form of a message already sent and redraws it where the platform can (a digest card kept
  *  current through the day). False when it can't (not sent yet, no card, platform without redraw): send a new one. */
 export async function redrawSent(outboxId: string, rich: RichMessage, body: string): Promise<boolean> {
@@ -126,13 +160,27 @@ export async function redrawSent(outboxId: string, rich: RichMessage, body: stri
  const origin = JSON.parse(o.origin || '{}');
  const ch = channelOf(origin.platform);
  const c = ch && credential(origin.configSpace, ch.id);
- if (!ch?.redraw || !c) return false;
- db.prepare('UPDATE outbox SET rich=?,body=? WHERE id=?').run(JSON.stringify(rich), body, o.id);
- try {
-  await ch.redraw(c, o.platform_message_id, {...o, rich: JSON.stringify(rich), body});
-  return true;
- } catch (e: any) {
-  console.error('[redraw]', String(e?.message || e).slice(0, 200));
-  return false;
+ if (!currentChannelRecipient(origin) || !ch?.redraw || !c?.enabled || c.appId !== origin.appId || origin.test || redrawing.has(o.id)) return false;
+ const task: any = o.task_id && db.prepare('SELECT * FROM tasks WHERE id=?').get(o.task_id);
+ if (o.task_id && (!task || JSON.parse(task.origin).test)) return false;
+ if (origin.globalGroup && !globalGroupAllowed(origin.configSpace, origin.platform, c, origin.chatId)) return false;
+ if (origin.ownerDM && origin.openId !== c.ownerId) return false;
+ if (origin.privateOnly || (task?.space_id === 'private' && origin.isPrivate)) {
+  if (!origin.isPrivate || !isSupervisor(origin.configSpace, origin.platform, c.appId)
+    || c.ownerId !== origin.senderId || c.privateChatId !== origin.chatId) return false;
  }
+ if (task && !ownerSeat(origin) && !ownerReleased(task) && !disclosable(task,origin)) return false;
+ redrawing.add(o.id);
+ try {
+  const next = prepareOutbound(origin, body, rich);
+  if (!next.rich || outboundCardProblems(origin,task,next.body,next.rich).length) return false;
+  const serialized = JSON.stringify(next.rich);
+  await ch.redraw(c, o.platform_message_id, {...o, rich: serialized, body: next.body});
+  // Keep the previous submission schema if the remote edit failed.
+  return !!db.prepare("UPDATE outbox SET rich=?,body=? WHERE id=? AND status='sent' AND platform_message_id=?")
+   .run(serialized, next.body, o.id, o.platform_message_id).changes;
+ } catch {
+  event('delivery', '更新卡片失败', origin.configSpace, o.task_id || null);
+  return false;
+ } finally { redrawing.delete(o.id); }
 }

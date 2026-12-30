@@ -48,7 +48,7 @@ function reachable():Promise<boolean>{
 export async function ownerWriteProxy(t:any,container=`${instance.prefix}-${t.id}`){
  if(!ownerWriteEligible(t))return '';
  if(!await reachable()){event('egress',`已开启 network.ownerWrite，但写入代理 ${instance.prefix}-egress-owner 未运行（deploy/egress/run.sh），本任务仍用只读代理`,t.space_id,t.id);return '';}
-
+ // Through a grant alone: one use of it per start, within its daily limits and in the brief's list.
  if(!ownerWork(t)){
   try{grantWrite(t,'web','出站写代理（本轮）');}
   catch(e:any){event('egress',`write:web 授权本轮未生效：${String(e?.message).slice(0,160)}`,t.space_id,t.id);return '';}

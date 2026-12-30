@@ -1,39 +1,42 @@
-// Skills: fetched ones in skills/*/SKILL.md (see skills/manifest.json), extensions' skills
-// (extensions/<name>/skills/<skill>/SKILL.md) and the deployment's own (config/skills/<skill>/SKILL.md); the last two are
-// mounted at /opt/worker/skills/<skill> in task containers, over a fetched skill of the same name.
-// They only change with a deploy, so the catalog is read once (after the extensions are loaded).
-import {existsSync, readdirSync, readFileSync} from 'node:fs';
+// Static packs are deployment-wide. Dynamic packs are resolved once for a task
+// attempt, then the broker and all harnesses use that same read-only snapshot.
+import {chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {resolve, join} from 'node:path';
-import {extensionSkills} from '../extensions.ts';
+import {extensions, extensionSkills, extensionSkillDirs, type SkillTask} from '../extensions.ts';
 import {AGENT, configDir} from '../profile.mjs';
-
-/** The deployment's own skills: config/skills/<skill>/SKILL.md. */
-export function userSkills(): {id: string, dir: string}[] {
- const d = join(configDir, 'skills');
- return existsSync(d) ? readdirSync(d, {withFileTypes: true}).filter(x => x.isDirectory() && /^[A-Za-z0-9._-]+$/.test(x.name) && existsSync(join(d, x.name, 'SKILL.md'))).map(x => ({id: x.name, dir: join(d, x.name)})) : [];
-}
-/** Skills mounted over the fetched ones in task containers: extensions', then the deployment's own (which win). */
-export const mountedSkills = () => { const own = userSkills(); return [...extensionSkills().filter(e => !own.some(o => o.id === e.id)), ...own]; };
+import {db, hash, root} from '../store.ts';
+import {teamContext} from '../team/context.ts';
+import {checkSkillDir, copySkillAssets, parseSkill, readSkillFile, skillRoot, validSkillId} from './skill-files.ts';
 
 const directory = resolve('skills');
+const workerDir = '/opt/worker/skills';
+const runs = resolve(root, 'control', 'skill-runs');
+const runDir = (id: string, attempt: number) => join(runs, hash(JSON.stringify([id, attempt])));
+type Skill = {id: string, name: string, description: string, path: string, source: string, commit: string | null};
+type Pack = {skill: Skill, dir: string, content?: string};
+type DynamicPack = Pack & {content: string; assets: boolean};
+
+function folders(base: string) {
+ if (!lstatSync(base, {throwIfNoEntry: false})?.isDirectory()) return [];
+ return readdirSync(base, {withFileTypes: true})
+  .filter(x => x.isDirectory() && /^[A-Za-z0-9._-]+$/.test(x.name) && lstatSync(join(base, x.name, 'SKILL.md'), {throwIfNoEntry: false})?.isFile())
+  .map(x => ({id: x.name, dir: join(base, x.name)}));
+}
+
+export const userSkills = () => folders(join(configDir, 'skills'));
 
 function manifest(file = resolve('skills/manifest.json')): any {
  try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return {}; }
 }
 
-type Skill = {id: string, name: string, description: string, path: string, source: string, commit: string | null};
-let catalog: Skill[] | null = null;
-const dirs = new Map<string, string>();
-
-function entry(id: string, dir: string, source: string, commit: string | null): Skill {
+function entry(id: string, dir: string, source: string, commit: string | null): Pack {
  const text = readFileSync(join(dir, 'SKILL.md'), 'utf8');
  const name = text.match(/^name:\s*["']?([^\n"']+)/m)?.[1]?.trim() || id;
  const description = (text.match(/^description:\s*(.+)$/m)?.[1] || '').replace(/^["']|["']$/g, '').slice(0, 550);
- dirs.set(id, dir);
- return {id, name, description, path: `/opt/worker/skills/${id}/SKILL.md`, source, commit};
+ return {dir, skill: {id, name, description, path: `${workerDir}/${id}/SKILL.md`, source, commit}};
 }
 
-// Pinned commits are full hashes (scripts/fetch-skills needs them); the catalog shows third-party ones as short hashes.
+// Pinned commits are full hashes (scripts/fetch-skills needs them); the catalog shows short hashes.
 const commitOf = (m: any, id: string): string | null => {
  const src = m.sources?.[id];
  if (!src) return m.commit || null;
@@ -41,29 +44,148 @@ const commitOf = (m: any, id: string): string | null => {
  return src.commit && /^[0-9a-f]{40}$/.test(src.commit) ? src.commit.slice(0, 7) : c;
 };
 
-export function skillCatalog(): Skill[] {
- if (catalog) return catalog;
+let cached: {key: string; packs: Pack[]} | undefined;
+function staticPacks(): Pack[] {
+ const key = JSON.stringify(extensions.map(e => e.dir));
+ if (cached?.key === key) return cached.packs;
  const m = manifest();
- const fetched = !existsSync(directory) ? [] : readdirSync(directory, {withFileTypes: true}).filter(d => d.isDirectory() && existsSync(join(directory, d.name, 'SKILL.md'))).map(d => {
-  // The deployment's own skills (manifest `own`) are labelled with the agent's name; fetched ones with their source.
-  const own = (m.own || []).includes(d.name);
-  return entry(d.name, join(directory, d.name),
-   // Third-party skills are listed in the manifest's `sources`; anything else came from anthropics/skills.
-   own ? AGENT : m.sources?.[d.name]?.label || m.label || String(m.source || '').replace(/^https?:\/\/github\.com\//, '') || '?', own ? null : commitOf(m, d.name));
- });
- // An extension's skill with the same folder name replaces the fetched one. Its label and version come from the
- // `sources` of the extension's own skills-manifest.json (or the core manifest) when listed there (e.g. a CLI's own
- // bundled skill), else it is one of Herald's own.
- const ext = extensionSkills().map(s => { const em = manifest(resolve(s.dir, '../../skills-manifest.json')), mm = em.sources?.[s.id] ? em : m;
-  return entry(s.id, s.dir, mm.sources?.[s.id]?.label || AGENT, mm.sources?.[s.id] ? commitOf(mm, s.id) : null); });
- const own = userSkills().map(s => entry(s.id, s.dir, '自定义', null));
- const mounted = [...ext.filter(e => !own.some(o => o.id === e.id)), ...own];
- catalog = [...fetched.filter(f => !mounted.some(e => e.id === f.id)), ...mounted].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
- return catalog;
+ const packs = new Map<string, Pack>();
+ for (const {id, dir} of folders(directory)) {
+  const own = (m.own || []).includes(id);
+  const label = m.sources?.[id]?.label || m.label || String(m.source || '').replace(/^https?:\/\/github\.com\//, '') || '?';
+  packs.set(id, entry(id, dir, own ? AGENT : label, own ? null : commitOf(m, id)));
+ }
+ // Preserve deployment precedence: config overrides an extension, which overrides a fetched pack.
+ for (const {id, dir} of extensionSkills()) {
+  const em = manifest(resolve(dir, '../../skills-manifest.json'));
+  const mm = em.sources?.[id] ? em : m;
+  packs.set(id, entry(id, dir, mm.sources?.[id]?.label || AGENT, mm.sources?.[id] ? commitOf(mm, id) : null));
+ }
+ for (const {id, dir} of userSkills()) packs.set(id, entry(id, dir, '自定义', null));
+ cached = {key, packs: [...packs.values()]};
+ return cached.packs;
 }
 
-export function readSkill(name: string) {
- const s = skillCatalog().find(s => s.id === name || s.name === name);
- if (!s) throw Object.assign(new Error('技能不存在'), {statusCode: 404});
- return {...s, content: readFileSync(join(dirs.get(s.id)!, 'SKILL.md'), 'utf8')};
+export function staticSkillConflict(id: string) {
+ return staticPacks().some(({skill}) => [skill.id, skill.name].some(n => n.toLowerCase() === id.toLowerCase()));
+}
+
+function availableRoot(kind: 'users' | 'spaces', id: string | null) {
+ try { return id ? skillRoot(kind, id) : null; } catch { return null; }
+}
+
+function skillTask(task: any): SkillTask {
+ const ctx = teamContext(task);
+ const space = ['private', 'space'].includes(ctx.visibility) && !['guest', 'private', 'shared'].includes(ctx.spaceId);
+ return Object.freeze({...ctx, id: task.id, mode: task.mode, space_id: ctx.spaceId,
+  userSkillDir: ctx.visibility === 'private' ? availableRoot('users', ctx.userId) : null,
+  spaceSkillDir: space ? availableRoot('spaces', ctx.spaceId) : null});
+}
+
+// A hook can select nested collections only inside this request's authorized roots.
+// The existing catalog reserves both folder IDs and aliases. Team skills win over personal ones.
+function discover(task: SkillTask): DynamicPack[] {
+ if (!task.userSkillDir && !task.spaceSkillDir) return [];
+ const extra = extensionSkillDirs(task);
+ const found = new Map<string, DynamicPack>();
+ const reserved = new Set(staticPacks().flatMap(({skill}) => [skill.name.toLowerCase(), skill.id.toLowerCase()]));
+ for (const [base, source] of [[task.spaceSkillDir, '团队'], [task.userSkillDir, '个人']] as const) {
+  if (!base) continue;
+  for (const path of [base, ...extra.filter(dir => dir.startsWith(base + '/'))]) {
+   let children;
+   try { children = folders(checkSkillDir(path)); } catch { continue; }
+   for (const {id, dir} of children) {
+    if (!validSkillId(id) || found.has(id) || reserved.has(id)) continue;
+    try {
+     const content = readSkillFile(dir);
+     const skill = {id, ...parseSkill(id, content), source, commit: null, path: `${workerDir}/${id}/SKILL.md`};
+     found.set(id, {skill, dir, content, assets: path !== base});
+    } catch { /* A malformed or concurrently removed skill is local to its collection. */ }
+   }
+  }
+ }
+ return [...found.values()];
+}
+
+const ordered = (packs: Pack[]) => packs.map(p => p.skill).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+const scopeKey = (task: SkillTask) => hash(JSON.stringify([task.spaceId, task.userId, task.visibility, task.instance]));
+
+function packsFor(task?: any): Pack[] {
+ if (!task) return staticPacks();
+ const context = skillTask(task);
+ if (!task.status || task.status === 'queued' || task.status === 'scheduled') return [...staticPacks(), ...discover(context)];
+ // On restart an adopted worker keeps its original view. Never substitute a new
+ // user's or a new attempt's directories when an old snapshot is missing.
+ const base = runDir(task.id, task.attempts);
+ const saved = manifest(join(base, 'index.json'));
+ if (saved.scope !== scopeKey(context) || saved.attempt !== task.attempts) return staticPacks();
+ return [...staticPacks(), ...saved.skills.map((skill: Skill) => ({skill, dir: join(base, 'packs', skill.id)}))];
+}
+
+export const skillCatalog = (task?: any) => ordered(packsFor(task));
+export const mountedSkills = (task?: any) => packsFor(task).filter(p => p.dir !== join(directory, p.skill.id)).map(p => ({id: p.skill.id, dir: p.dir}));
+
+export function readSkill(name: string, task?: any) {
+ const packs = packsFor(task);
+ const found = packs.find(p => p.skill.id === name) || packs.find(p => p.skill.name === name);
+ if (found) {
+  const content = found.content ?? readFileSync(join(found.dir, 'SKILL.md'), 'utf8');
+  return {...found.skill, content};
+ }
+ throw Object.assign(new Error('技能不存在'), {statusCode: 404});
+}
+
+function makeMountPoint(dir: string) {
+ mkdirSync(dir);
+ chmodSync(dir, 0o755); // service umask may be 077, worker runs as a different uid
+}
+
+/** Keep dynamic names and contents out of the shared app tree, including mount points.
+ * Bundled packs keep their scripts and references via direct read-only binds. */
+export function prepareSkills(task: any, attempt: number) {
+ const context = skillTask(task);
+ const dynamic = discover(context);
+ const bundled = staticPacks();
+ const base = runDir(task.id, attempt);
+ const target = join(base, 'packs');
+ const mounted: DynamicPack[] = [];
+ const args: string[] = [];
+ const overlay = bundled.filter(p => p.dir !== join(directory, p.skill.id));
+ if (!dynamic.length && existsSync(directory) && overlay.every(p => lstatSync(join(directory, p.skill.id), {throwIfNoEntry: false})?.isDirectory())) {
+  args.push('-v', `${directory}:${workerDir}:ro`);
+  for (const {skill, dir} of overlay) args.push('-v', `${dir}:${workerDir}/${skill.id}:ro`);
+ } else {
+  mkdirSync(base, {recursive: true, mode: 0o700});
+  makeMountPoint(target);
+  args.push('-v', `${target}:${workerDir}:ro`);
+  for (const {skill, dir} of bundled) {
+   makeMountPoint(join(target, skill.id));
+   args.push('-v', `${dir}:${workerDir}/${skill.id}:ro`);
+  }
+  for (const pack of dynamic) {
+   const dir = join(target, pack.skill.id);
+   makeMountPoint(dir);
+   try {
+    if (pack.assets) copySkillAssets(pack.dir, dir);
+    const file = join(dir, 'SKILL.md');
+    writeFileSync(file, pack.content, {flag: 'wx'});
+    chmodSync(file, 0o444);
+    mounted.push(pack);
+   } catch { rmSync(dir, {recursive: true, force: true}); }
+  }
+  writeFileSync(join(base, 'index.json'), JSON.stringify({scope: scopeKey(context), attempt, skills: ordered(mounted)}), {mode: 0o600});
+ }
+ return {args, catalog: ordered([...bundled, ...mounted])};
+}
+
+export function releaseSkills(id: string, attempt: number) {
+ try { rmSync(runDir(id, attempt), {recursive: true, force: true}); } catch { /* retry at restart */ }
+}
+
+export function sweepSkillRuns() {
+ if (!existsSync(runs)) return;
+ const active = new Set(db.prepare("SELECT id,attempts FROM tasks WHERE status='running'").all().map(t => runDir(String(t.id), Number(t.attempts))));
+ for (const key of readdirSync(runs)) {
+  if (/^[a-f0-9]{64}$/.test(key) && !active.has(join(runs, key))) rmSync(join(runs, key), {recursive: true, force: true});
+ }
 }

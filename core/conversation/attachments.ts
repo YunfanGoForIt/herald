@@ -25,7 +25,7 @@ function hasSessionDownloads(t:any){
 /** Same sender, same chat (and thread), the 10 minutes before the request, not handled by another task. */
 export function earlierMessages(t:any,row:any){
  const since=new Date(Date.parse(row.created)-EARLIER_MS).toISOString(),thread=row.thread_id||null;
- return db.prepare(`SELECT * FROM chat_messages WHERE app_id=? AND chat_id=? AND sender_id=? AND message_id!=? AND created<=? AND created>=?
+ return db.prepare(`SELECT * FROM chat_messages WHERE app_id=? AND chat_id=? AND sender_id=? AND message_id!=? AND handled IS NOT 'denied' AND created<=? AND created>=?
   AND ${thread?'thread_id=?':"(thread_id IS NULL OR thread_id='')"} AND (task_id IS NULL OR task_id=?)
   AND NOT EXISTS (SELECT 1 FROM task_attachments a WHERE a.message_id=chat_messages.message_id AND a.task_id!=?)
   AND (text LIKE '%img\\_v%' ESCAPE '\\' OR text LIKE '%file\\_v%' ESCAPE '\\') ORDER BY created DESC LIMIT 8`)

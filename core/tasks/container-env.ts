@@ -3,11 +3,11 @@ import {delegatedTask} from '../access/who.ts';
 // chat context and memory notes, and the CLI time limit. Part of the scheduler facade (scheduler.ts).
 import {instance} from '../instance.ts';
 import {event} from '../store.ts';
-import {chownSync, existsSync, mkdirSync, readdirSync, rmSync, statSync} from 'node:fs';
+import {chownSync, existsSync, mkdirSync, readdirSync, openSync, closeSync, constants, lstatSync, unlinkSync, rmdirSync, readlinkSync} from 'node:fs';
+import {ensureDirIn} from '../container/files.ts';
 import {db, now, root} from '../store.ts';
 import {memoryFor} from '../knowledge/memory.ts';
 import {join} from 'node:path';
-import {workspaceOf} from '../container/files.ts';
 import {AGENT} from '../profile.mjs';
 import {fromHook, grantView} from '../access/index.ts';
 import {running, stopTask} from './lifecycle.ts';
@@ -17,12 +17,6 @@ export const EGRESS=`http://${instance.proxy}:8080`;
 export const GUEST_EGRESS=`http://${instance.proxyGuest}:8080`;
 export const GUEST_GW=instance.guestGateway;
 export const CA=join(root,'egress','ca-bundle.pem');
-const warnedMounts=new Set<string>();
-export function missingMount(id:string,point:string){
- if(warnedMounts.has(id))return;
- warnedMounts.add(id);
- event('system',`扩展技能 ${id} 没有挂载点 ${point}（应用目录只读时需随代码提供），本次容器不带这个技能`,'private');
-}
 const PROXY_VARS=['HTTP_PROXY','HTTPS_PROXY','http_proxy','https_proxy'];
 const CA_VARS=['SSL_CERT_FILE','CURL_CA_BUNDLE','REQUESTS_CA_BUNDLE','GIT_SSL_CAINFO','PIP_CERT','NODE_EXTRA_CA_CERTS'];
 export function egressArgs(guest=false,proxyOverride=''){
@@ -39,9 +33,11 @@ export function egressArgs(guest=false,proxyOverride=''){
 // Copies notes.md from another session of the same conversation into a freshly created session folder.
 // The task image (image/Dockerfile); HERALD_IMAGE names another build, e.g. a new tag being tried.
 export const WORKER_IMAGE=process.env.HERALD_IMAGE||'herald-worker:0.1.0';
-// The container's PATH: the image's own. Extensions put their tool folders under <data>/tools (mounted at /opt/tools)
-// and add them in front through containerExtras().path.
+// Keep trusted shims first. User environments follow the image's system binaries.
 export const CONTAINER_PATH='/opt/python/bin:/opt/worker/node_modules/.bin:/usr/local/bin:/usr/bin:/bin';
+export function containerPath(extra:{path:string[],appendPath:string[]}) {
+ return [...new Set([...extra.path,...CONTAINER_PATH.split(':'),...extra.appendPath])].join(':');
+}
 // Lifetime of a task's broker token.
 export const WORKER_TOKEN_TTL_MS=7*86400e3;
 // Scratch files in a work task's /workspace/.tmp older than this are cleared when the task starts.
@@ -49,23 +45,39 @@ const SCRATCH_MAX_AGE_MS=86400e3;
 // How much of the executor's stdout/stderr is kept for the blocked message when it exits without a result.
 export const TAIL_CHARS=3000;
 
-// /tmp is a 512 MB tmpfs: work tasks put temp files and package caches on the workspace disk (CPU torch installs
-// do not fit in /tmp). Temp files older than a day are cleared at start.
-export function workScratchArgs(t:any):string[]{
- try{
-  const ws=workspaceOf(t),tmp=join(ws,'.tmp');
-  mkdirSync(tmp,{recursive:true,mode:0o770});
-  chownSync(tmp,10001,10001);
-  for(const f of readdirSync(tmp)){
-   try{if(Date.now()-statSync(join(tmp,f)).mtimeMs>SCRATCH_MAX_AGE_MS)rmSync(join(tmp,f),{recursive:true,force:true});}catch{}
+// Keep every cleanup step relative to an open directory, including nested
+// children. Never walk a symlink in a workspace controlled by a task.
+function sweepScratch(path: string, expected: string, cutoff: number, budget: {left:number}, depth = 0) {
+ if (depth > 32 || budget.left <= 0) return;
+ const fd = openSync(path, constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_RDONLY);
+ try {
+  const base = '/proc/self/fd/' + fd;
+  if (readlinkSync(base) !== expected) return;
+  for (const name of readdirSync(base)) {
+   if (--budget.left < 0) break;
+   const child = join(base,name);
+   try {
+    const stat = lstatSync(child);
+    if (stat.mtimeMs >= cutoff) continue;
+    if (stat.isDirectory()) {
+     sweepScratch(child,join(expected,name),Infinity,budget,depth+1);
+     rmdirSync(child);
+    } else unlinkSync(child);
+   } catch { /* Active tasks can move or remove entries concurrently. */ }
   }
-  return ['-e','TMPDIR=/workspace/.tmp'];
- }catch{/* no workspace yet: keep /tmp */return [];}
+ } finally { closeSync(fd); }
 }
 
-// A webhook's task gets its own empty workspace (files.ts workspaceOf), owned by the agent's uid like the others.
-export function ensureHookWorkspace(t:any){
- const dir=workspaceOf(t);
+export function workScratchArgs(ws:string):string[]{
+ try{
+  const dir=ensureDirIn(ws,'.tmp');
+  if (process.platform==='linux') sweepScratch(dir.path,dir.real,Date.now()-SCRATCH_MAX_AGE_MS,{left:2048});
+  return ['-e','TMPDIR=/workspace/.tmp'];
+ }catch{return [];}
+}
+
+// Scoped workspaces are created lazily before the first container mount.
+export function ensureTaskWorkspace(dir:string){
  mkdirSync(dir,{recursive:true,mode:0o770});
  try{chownSync(dir,10001,10001);}catch{/* Deployment pre-creates ownership; no privilege escalation from the service. */}
 }

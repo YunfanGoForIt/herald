@@ -4,12 +4,12 @@ import {join} from 'node:path';
 // Relative to HERALD_DATA. These four directories are created by the service.
 // Keep them mandatory so a missing knowledge library cannot produce a successful backup.
 const required = ['spaces', 'chambers', 'library', 'control/claude-sessions'];
-const optional = ['ext', 'extensions-installed.json', 'owntools', 'control/guest-forwards.json', 'control/kb-edit'];
+const optional = ['ext', 'extensions-installed.json', 'owntools', 'skills', 'control/guest-forwards.json', 'control/kb-edit'];
 
 // Legacy installed extensions could store data in ordinary top-level directories, with no
 // persisted declaration. Only the encrypted export picks these up; never recurse into runtime state.
 const managed = new Set([
- 'spaces', 'chambers', 'library', 'control', 'ext', 'owntools', 'secrets', 'tools',
+ 'spaces', 'chambers', 'library', 'control', 'ext', 'owntools', 'skills', 'secrets', 'tools',
  'snapshots', 'backups', 'extensions-staging', 'egress', 'egress-owner', 'egress-owner-out', 'egress-rw-out',
  'logs', 'cache', 'tmp', 'staging', 'sessions', 'credentials', 'node_modules', 'lost+found',
 ]);

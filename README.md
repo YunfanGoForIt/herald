@@ -2,7 +2,7 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-Herald is a self-hosted agent platform. One kernel connects chat channels (Feishu/Lark, QQ, WeChat), a command-line client and a web dashboard to a scheduler that runs every task in its own container with a pluggable harness (Claude Code, Codex, Antigravity). A server-side broker checks every action a task takes outside its container, and extensions add tools, HTTP routes and channels without touching the kernel.
+Herald is a self-hosted agent platform. One kernel connects chat channels (Feishu/Lark, QQ, WeChat), a command-line client and a web dashboard to a scheduler that runs every task in its own container with a pluggable harness (Claude Code, Codex, Antigravity, OpenCode, Pi or ACP). A server-side broker checks every action a task takes outside its container, and extensions add tools, HTTP routes and channels without touching the kernel.
 
 Everything that makes a deployment yours lives outside the kernel: `config/profile.json`, your own persona and guides, skills, MCP servers and extensions. The agent's name is configurable (`agent.name`, default "Herald").
 
@@ -10,7 +10,8 @@ Everything that makes a deployment yours lives outside the kernel: `config/profi
 
 - **Many front doors, one agent**: Feishu/Lark, QQ and WeChat channels, a single-file CLI client (`channels/cli/herald.mjs`) and a React dashboard all feed the same scheduler.
 - **One container per task**: tasks run in an isolated worker container with no direct internet access; web reads go through a read-only egress proxy, and the container never holds credentials.
-- **Pluggable harnesses**: Claude Code, Codex and Antigravity are peers. They are ordered in the dashboard; when one runs out of quota, is wrongly refused or its model service fails, the task is handed to the next one together with the conversation and its outputs.
+- **Shared conversations.** Invite members to workspaces. Each participant has a separate execution session and can read published turns in a shared thread.
+- **Model routing.** Configure the order of harnesses in the dashboard. Use execution profiles to assign providers and models to roles and workspaces. An extension can select among eligible profiles and observe usage and cache hits.
 - **A broker for every outside action**: sending messages, knowledge-base access, Git and extension tools all go over HTTP to the control service, which allows or refuses them by identity, space and grant.
 - **Spaces**: a company, a private space or a guest area, each with its own credentials, knowledge base, sessions and working folder. Material a task has read marks it with its source, and the server blocks leaks across spaces.
 - **Approvals**: risky or irreversible operations wait for the owner's approval; tasks themselves can start in `awaiting_approval`.
@@ -56,7 +57,9 @@ To try the dashboard without a server: `VITE_MOCK=1 pnpm exec vite`.
 
 ## Standalone extension development
 
-Run `node scripts/sdk.mjs init ../team-portal` to generate a sample project with the SDK type package. Check it with `node scripts/sdk.mjs check ../team-portal`. See the [extension guide](docs/en/extensions.md) and [v0.2.0 release assets](https://github.com/jgwy/herald/releases/tag/v0.2.0).
+Run `node scripts/sdk.mjs init ../team-portal` to generate a sample project with the SDK type package. Check it with `node scripts/sdk.mjs check ../team-portal`. See the [extension guide](docs/en/extensions.md) and [v0.2.1 release assets](https://github.com/jgwy/herald/releases/tag/v0.2.1).
+
+Run `node scripts/sdk.mjs features` to see the interfaces available on this host. Declare the ones your extension needs in `extension.json` under `requiresSdk`. Use `node scripts/sdk.mjs check-channel <directory>` to check a channel before loading it with `HERALD_CHANNELS`. The [skill review](examples/example-skill-review/README.md) and [peer collaboration](examples/example-fleet/README.md) examples are opt-in extensions.
 
 ## Documentation
 
@@ -79,7 +82,7 @@ Contributing: [CONTRIBUTING.md](CONTRIBUTING.md). Changes: [CHANGELOG.md](CHANGE
 
 ## Status
 
-Herald **0.2.0** is an early release: interfaces, the SDK and the database schema may change between minor versions. The dashboard and the server's own messages are in Chinese for now; strings have not been extracted for translation yet. The default prompts are in English, and the agent replies in the language set by `language` in `config/profile.json`.
+Herald **0.2.1** is an early release: interfaces, the SDK and the database schema may change between minor versions. The dashboard and the server's own messages are in Chinese for now; strings have not been extracted for translation yet. The default prompts are in English, and the agent replies in the language set by `language` in `config/profile.json`.
 
 ## Security
 
@@ -98,13 +101,13 @@ If Herald helps your research or product, please cite it. GitHub's **Cite this r
   author  = {Zhang, Zhengming},
   title   = {Herald: A Self-Hosted AI Agent Platform},
   year    = {2026},
-  version = {0.2.0},
+  version = {0.2.1},
   url     = {https://github.com/jgwy/herald},
   license = {AGPL-3.0-only}
 }
 ```
 
-> Zhang, Z. (2026). *Herald: A self-hosted AI agent platform* (Version 0.2.0) [Computer software]. https://github.com/jgwy/herald
+> Zhang, Z. (2026). *Herald: A self-hosted AI agent platform* (Version 0.2.1) [Computer software]. https://github.com/jgwy/herald
 
 ## License
 

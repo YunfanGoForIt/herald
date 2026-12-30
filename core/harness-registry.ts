@@ -1,12 +1,14 @@
 // The Harness interface every harnesses/<id>/harness.ts implements, task roles and efforts, and loading the harness
 // folders at startup (loadHarnesses, harnessOf, allHarnesses). Part of the harness facade (harness.ts).
+import {bundledDirs,harnessDirs} from './extension-paths.ts';
 import {requireCompatible} from './version.ts';
-import {existsSync, readdirSync, readFileSync} from 'node:fs';
-import {join, resolve} from 'node:path';
+import {readFileSync} from 'node:fs';
+import {basename, join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {type FastifyInstance} from 'fastify';
 import {profile} from './profile.mjs';
-import {registerConnectors, type ConnectorDef, type Setting} from './extensions.ts';
+import {executionConfig, type ExecutionProvider} from './execution/profiles.ts';
+import {registerConnectors, type ConnectorDef, type Setting, type TaskRoleMeta} from './extensions.ts';
 import {label} from './harness-failover.ts';
 import {ready, routes} from './harness-state.ts';
 /** What a task is, for picking its model and effort: work (direct conversations & escalated tasks), listen (overheard
@@ -15,10 +17,13 @@ import {ready, routes} from './harness-state.ts';
 export type Role = 'work' | 'listen' | 'light' | 'cli' | (string & {});
 export const ROLES: Role[] = ['work', 'listen', 'light', 'cli'];
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
-const CUSTOM_ROLES = new Map<string, {label?: string; description?: string; defaultEffort?: string; [k: string]: any}>();
+const CUSTOM_ROLES = new Map<string, TaskRoleMeta>();
 /** Register a custom task role (and optional metadata) so plugins can classify and route specialized work. */
-export function registerTaskRole(role: string, meta: {label?: string; description?: string; defaultEffort?: string; [k: string]: any} = {}) {
- const id = String(role || '').trim();
+export function registerTaskRole(role: string, meta?: TaskRoleMeta): void;
+export function registerTaskRole(role: TaskRoleMeta & {id: string}): void;
+export function registerTaskRole(role: string | (TaskRoleMeta & {id: string}), options: TaskRoleMeta = {}) {
+ const {id: raw, ...meta} = typeof role === 'string' ? {...options, id: role} : role || {};
+ const id = typeof raw === 'string' ? raw.trim() : '';
  if (!id || Object.hasOwn(Object.prototype, id)) throw new Error('task role 无效');
  if (meta.defaultEffort && !EFFORTS.includes(meta.defaultEffort)) throw new Error('task role defaultEffort 无效');
  CUSTOM_ROLES.set(id, {...meta});
@@ -44,13 +49,15 @@ export interface Harness {
  /** The model connection, stored sealed as credential('private', kind). Harnesses that log in instead (a subscription)
   *  leave it out and report readiness from their own login state. */
  connection?: {kind: string, fields: HarnessField[]};
+ /** Supported host-managed profile protocols. Opt in only when using executionRelay(). */
+ executionProfiles?: readonly ExecutionProvider['protocol'][];
  /** Models. perRole: a model per task role (settings harnessModels[id]); otherwise every role uses the connection's
   *  `model` field. defaults: per role (or `work` for all). */
  models?: {perRole?: boolean, defaults?: Partial<Record<Role, string>>, suggestions?: string[], pattern?: RegExp};
  /** The model for a role in a scene, when it is not simply the setting / connection model (e.g. a scene's own connection). */
  model?(space: string, role: Role): string | undefined;
  /** Extra fields for the runner's input (e.g. the model's context window). */
- input?(task: any, space: string): Record<string, any>;
+ input?(task: any, space: string, protocol?: ExecutionProvider['protocol']): Record<string, any>;
  /** External MCP transports the runner can actually mount. An empty list disables injection. */
  mcpTransports?: readonly ('stdio' | 'http' | 'sse')[];
  /** Where the agent loop runs. container: core runs `docker run -i … node <runner>` with the input on stdin (the
@@ -64,7 +71,7 @@ export interface Harness {
  /** Lines for the chat /状态 reply (usage, quota). */
  statusLines?(): string[];
  /** This conversation already has a native session of this harness (so it resumes it and needs no hand-over text). */
- hasSession(home: string, key: string): boolean;
+ hasSession(home: string, key: string, sessionScope?: string): boolean;
  /** Loads and keeps the task's memory folder itself (input.memoryDir); otherwise the core shows MEMORY.md in the note. */
  nativeMemory?: boolean;
  /** Whether a fresh native session gets the hand-over text of earlier turns (default true). */
@@ -97,19 +104,12 @@ export interface Harness {
 }
 export type LoadedHarness = Harness & {dir: string};
 
-const ROOT = resolve('harnesses');
+
 export const harnesses = new Map<string, LoadedHarness>();
 export const allHarnesses = () => [...harnesses.values()];
 export const harnessOf = (id: string | null | undefined) => (id && harnesses.get(id)) || null;
 export const harnessLabel = (id: string) => harnessOf(id)?.label || id;
 
-/** The harness folders under harnesses/: not hidden (. or _), with a harness.ts. */
-function harnessDirs(): string[] {
- if (!existsSync(ROOT)) return [];
- return readdirSync(ROOT, {withFileTypes: true})
-  .filter(d => d.isDirectory() && !/^[._]/.test(d.name) && existsSync(join(ROOT, d.name, 'harness.ts')))
-  .map(d => join(ROOT, d.name));
-}
 /** A harness folder's harness.json; throws when it is missing or not JSON. */
 function readManifest(dir: string) {
  try {
@@ -120,15 +120,20 @@ function readManifest(dir: string) {
 }
 /** Loads harnesses/<id>/harness.ts (profile.harnesses, when set, lists which), plus folders in HERALD_HARNESSES. */
 export async function loadHarnesses() {
+ // Reject malformed declarations at startup, before repeatedly dispatching the same queued task.
+ executionConfig();
  const want: string[] | null = Array.isArray((profile as any).harnesses) ? (profile as any).harnesses : null;
- const dirs = harnessDirs();
- const extra = String(process.env.HERALD_HARNESSES || '').split(/[,:]/).filter(Boolean).map(d => resolve(d));
- for (const dir of [...dirs.filter(d => !want || want.includes(d.split('/').pop()!)), ...extra]) {
+ const builtin = bundledDirs('harness');
+ const available = harnessDirs(builtin);
+ const included = new Set(builtin);
+ for (const dir of available) {
+  if (want && included.has(dir) && !want.includes(basename(dir))) continue;
   try {
    const manifest = readManifest(dir);
    if (manifest.name !== dir.split('/').pop() || !/^\d+\.\d+\.\d+/.test(String(manifest.version))) {
     throw new Error('harness.json 要有 name（= 文件夹名）和 version（x.y.z）');
    }
+   if (harnesses.has(manifest.name)) throw new Error('重名');
    const warn = requireCompatible(manifest);
    if (warn) console.warn(`[harness ${dir.split('/').pop()}] ${warn}`);
    const h: Harness = (await import(pathToFileURL(join(dir, 'harness.ts')).href)).default;

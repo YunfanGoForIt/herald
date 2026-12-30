@@ -7,6 +7,7 @@ import {
 } from 'node:fs';
 import {join, resolve, basename} from 'node:path';
 import {db, now, root} from '../store.ts';
+import {memberWorkspace} from '../container/files.ts';
 import {profile} from '../profile.mjs';
 import {requireSpaceAccess} from '../auth/guard.ts';
 
@@ -85,9 +86,9 @@ function inside(base: string, path: string) {
  return target;
 }
 
-function workspacePath(space: string, path: string) {
+function workspacePath(space: string, path: string, userId?:string) {
  if (!db.prepare('SELECT id FROM spaces WHERE id=?').get(space)) throw fail('空间不存在', 404);
- const dir = join(root, 'spaces', space, 'workspace');
+ const dir = userId ? memberWorkspace(space,userId) : join(root, 'spaces', space, 'workspace');
  if (!existsSync(dir)) throw fail('文件不存在', 404);
  return inside(realpathSync(dir), path);
 }
@@ -120,8 +121,10 @@ export function artifactRoutes(app: any) {
 
  // Directory listing: directories first, then files by name. Symlinks are hidden.
  app.get('/api/files/:space', async (req: any) => {
-  requireSpaceAccess(req, String(req.params.space || ''), 'read');
-  const dir = workspacePath(req.params.space, String(req.query.path || '.'));
+  const actor = requireSpaceAccess(req, String(req.params.space || ''), 'read');
+  const userId = req.query.workspace === 'mine' ? actor.userId : undefined;
+  if (userId && !existsSync(memberWorkspace(req.params.space,userId))) return [];
+  const dir = workspacePath(req.params.space, String(req.query.path || '.'), userId);
   if (!statSync(dir).isDirectory()) throw fail('请选择目录', 400);
   return readdirSync(dir, {withFileTypes: true})
    .filter(f => !f.isSymbolicLink())
@@ -130,8 +133,9 @@ export function artifactRoutes(app: any) {
  });
 
  app.get('/api/files/:space/download', async (req: any, reply: any) => {
-  requireSpaceAccess(req, String(req.params.space || ''), 'read');
-  const file = workspacePath(req.params.space, String(req.query.path || ''));
+  const actor = requireSpaceAccess(req, String(req.params.space || ''), 'read');
+  const userId = req.query.workspace === 'mine' ? actor.userId : undefined;
+  const file = workspacePath(req.params.space, String(req.query.path || ''), userId);
   return download(reply, file);
  });
 }
