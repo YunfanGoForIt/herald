@@ -1,4 +1,5 @@
-
+// Reuse package manager caches across sessions in the same trust pool.
+// Keep personal, shared and guest caches separate because they contain executable code.
 import {chmodSync, chownSync, existsSync, mkdirSync, readdirSync} from 'node:fs';
 import {join} from 'node:path';
 import {root} from '../store.ts';

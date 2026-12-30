@@ -316,7 +316,8 @@ test('1. Cold-start real core/main.ts on legacy 0.1.8 SQLite, login, /api/state,
  assert.equal((await fetch(base + '/api/cli/admin/users', {headers: {authorization: `Bearer ${ownerKey}`}})).status, 200);
  // Owner CLI client login & version
  await runCli(xdgOwner, ['login', '--key', ownerKey, '--server', base]);
- assert.ok((await runCli(xdgOwner, ['version'])).stdout.includes('0.2.0'));
+ const currentVersion = JSON.parse(readFileSync(join(REPO,'package.json'),'utf8')).version;
+ assert.equal((await runCli(xdgOwner, ['version'])).stdout.split(' ')[0], currentVersion);
 
  // Graceful SIGTERM shutdown within 5s with exit code 0
  const exitPromise = new Promise(res => proc.once('exit', (code, sig) => res({code, sig})));

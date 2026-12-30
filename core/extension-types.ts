@@ -12,10 +12,14 @@ import {hookLimits} from './extension-start.ts';
 export type {Audience};
 export {taskAudience};
 /** A broker caller: the worker token row plus its task (`w.task` is the tasks row, `w.task_id`, `w.space_id`). */
-export type Worker = {task_id: string, space_id: string, task: any, [k: string]: any};
+export type Worker = {team?: import('./team/context.ts').TeamContext, task_id: string, space_id: string, task: any, [k: string]: any};
+/** Only directories visible to this run are populated. Group conversations have no personal directory. */
+export type SkillTask = Readonly<import('./team/context.ts').TeamContext & {
+ id: string; space_id: string; mode: string; userSkillDir: string | null; spaceSkillDir: string | null;
+}>;
 /** What prompt hooks see; the same object the rules (worker/policy.mjs) are built from. */
 /** memberValues: for a primary workspace member (memberConfig), the owner_config parts they may change, as words. */
-export type PromptTask = {requestSource?: import('./access/authority.ts').RequestSource, authority?: import('./access/authority.ts').TaskAuthority, space: string, mode: string, executor: string, audience: Audience, ownerControl: boolean, ownerApproved?: boolean, memberConfig?: boolean, memberValues?: string, chat: any};
+export type PromptTask = {team?: import('./team/context.ts').TeamContext, requestSource?: import('./access/authority.ts').RequestSource, authority?: import('./access/authority.ts').TaskAuthority, space: string, mode: string, executor: string, audience: Audience, ownerControl: boolean, ownerApproved?: boolean, memberConfig?: boolean, memberValues?: string, chat: any};
 export type Setting = {desc: string, check: (v: any) => any, get: () => any, set: (v: any) => void};
 export type ExtensionTool = {
  description: string;
@@ -64,6 +68,14 @@ export type AuthProviderContext = {
  unbindIdentity: (req: FastifyRequest, identity: ExternalIdentity) => void;
  /** After verifying the upstream response, sign in an active, previously bound user. */
  startIdentitySession: (reply: FastifyReply, identity: ExternalIdentity) => void;
+ /** Test the verified identity in this provider's namespace. Disabled accounts remain bound. */
+ identityBound: (identity: ExternalIdentity) => boolean;
+ /** Stage an upstream-verified, unbound identity and redirect to / for explicit confirmation. */
+ prepareIdentityClaim: (reply: FastifyReply, identity: ExternalIdentity) => void;
+ /** POST only. Verify the upstream identity first. Requires deployment opt-in and the original setup token. */
+ claimInitialOwner: (reply: FastifyReply, setupToken: string, identity: ExternalIdentity) => void;
+ /** POST only. The administrator-issued invitation fixes provider, tenant, role and spaces. */
+ acceptInvitation: (reply: FastifyReply, token: string, identity: ExternalIdentity) => void;
 };
 /** A pluggable authentication provider (SSO, OIDC, Feishu OAuth, SAML, etc.). */
 export type AuthProvider = {
@@ -76,6 +88,7 @@ export type AuthProvider = {
  authenticate?: (req: any) => any;
 };
 export type AuthorizationResource = {
+ team?: import('./team/context.ts').TeamContext;
  roles?: ActorRole[]; spaceId?: string; taskId?: string; mode?: string;
  tool?: string; action?: string; operation?: string; targetSpace?: string;
 };
@@ -90,7 +103,7 @@ export type ChatCommand = {
  ownerOnly?: boolean;
  run: (arg: string, ctx: {space: string; origin: Record<string, any>; sessionBase: string; command: string; isOwner: boolean; m?: Inbound}) => Promise<string | null | void> | string | null | void;
 };
-export type ExtensionManifest = {name: string, version: string, description: string, herald?: string, license?: string, cliTier?: 'friend' | 'owner'};
+export type ExtensionManifest = {name: string, version: string, description: string, herald?: string, requiresSdk?: readonly import('./version.ts').SdkFeature[], license?: string, cliTier?: 'friend' | 'owner'};
 /** One activation of an extension. The signal aborts before stop, including on a hot swap. */
 export type ExtensionContext = Readonly<{name: string; dir: string; manifest: Readonly<ExtensionManifest>; signal: AbortSignal}>;
 /** A recurring timer managed by the kernel lifecycle (started in startExtensions, cleared in stopExtensions). */
@@ -101,13 +114,25 @@ export type TaskStatus = 'awaiting_approval' | 'queued' | 'running' | 'scheduled
 export type TaskEvent = {
  [S in TaskStatus]: Readonly<{
   type: S extends 'complete' ? 'task.completed' : `task.${S}`;
-  ts: string; taskId: string; spaceId: string;
-  data: Readonly<{id: string; status: S; executor: string | null}>;
+  ts: string; taskId: string; spaceId: string; team: import('./team/context.ts').TeamContext;
+  data: Readonly<{id: string; status: S; executor: string | null; role: string | null; profileId: string | null}>;
  }>
 }[TaskStatus];
 /** Optional metadata describing a custom task role registered by a plugin. */
 export type TaskRoleMeta = {label?: string; description?: string; defaultEffort?: string; [k: string]: any};
+/** Only the previous execution's routing facts are needed to estimate its prompt cache lifetime. */
+export type CacheTtlContext = Readonly<{
+ spaceId?: string; sessionKey?: string; harness?: string; profileId?: string | null; providerId?: string | null;
+ role?: string; model?: string; at?: string;
+}>;
+export type TaskRouteContext = Readonly<{
+ team: import('./team/context.ts').TeamContext;
+ builtinRole: string; sessionKey: string; previous: CacheTtlContext | null; cacheWarm: boolean;
+}>;
+export type TaskRoute = {role: string; tier?: string; reason?: string};
 export interface HeraldExtension {
+ /** Channel-specific observers and addressed card forms, keyed by channel id. */
+ channels?: Record<string, import('./channel.ts').ChannelHooks>;
  /** Optional APIs for other trusted plugins, addressed by this extension's name and versioned independently. */
  services?: Record<string, import('./sdk/services.ts').ExtensionService>;
  name?: string;
@@ -119,6 +144,8 @@ export interface HeraldExtension {
  authProviders?: AuthProvider[];
  /** Expose a login UI without an auth provider, only while this extension is loaded. */
  loginUi?: boolean;
+ /** Public instance avatar, including before sign-in. Return PNG, JPEG or WebP bytes up to 512 KiB. */
+ publicAvatar?: () => Uint8Array | null | Promise<Uint8Array | null>;
  /** The synchronous authorization hook can veto a built-in capability, role.check or space.read/write.
   *  false rejects, null defers, true still requires built-in approval and all other plugins' consent. */
  capabilities?: Record<string, any>;
@@ -127,10 +154,16 @@ export interface HeraldExtension {
  inbound?: {before?: (m: Inbound, ctx: InboundContext) => InboundResult | Promise<InboundResult>; commands?: Record<string, ChatCommand>};
  /** Additional outbound leak/policy checks (return human-readable reasons to hold the message). */
  outboundChecks?: (origin: any, body: string, ctx: {task: any; read: string[]}) => string[];
- /** Custom task routing hook returning a role/tier classification or null to defer. */
- routeTask?: (task: any, origin: any) => {role: string; tier?: string; reason?: string} | null;
+ /** Classify any built-in role. Returning null preserves the existing classification. */
+ routeTask?: (task: any, origin: any, context: TaskRouteContext) => TaskRoute | null;
+ /** Override the prompt cache lifetime in milliseconds. Zero disables reuse. Null defers. */
+ cacheTtlMs?: (context: CacheTtlContext & {readonly defaultTtlMs: number}) => number | null | undefined;
  /** Custom harness selector hook called with available candidate harness IDs; return an ID or null to defer. */
  selectHarness?: (task: any, role: string, candidates: string[]) => string | null;
+ /** Synchronous preference among eligible profiles in the chosen harness. Return an ID or defer. */
+ selectExecutionProfile?: (task: any, context: import('./execution/profiles.ts').ExecutionSelection) => string | null;
+ /** One redacted settlement per metered execution relay request, including failures. */
+ onExecutionUsage?: (event: import('./protocols/model-relay.ts').ExecutionUsage) => void | Promise<void>;
  /** Managed background schedules (intervalMs or daily local hour 0-23). */
  schedules?: PluginSchedule[];
  /** Key/value facts appended under /api/state -> runtime.facts. */
@@ -157,8 +190,8 @@ export interface HeraldExtension {
  /** Inbound webhooks from outside services, mounted at /api/hooks/<name>/ (routes are relative: app.post('/', …) is
   *  /api/hooks/<name>). No dashboard login, no Origin check: the route verifies the caller itself (a signature). Every
   *  body arrives raw as a Buffer (req.body; an empty Buffer when none), so a signature can be checked over the exact bytes.
-  *  Limits per extension: hookLimits.bodyLimit bytes (default 64 KB, at most 1 MB; 413 beyond) and
-  *  hookLimits.perMinute requests (default 60, at most 600; 429 beyond). A task a hook creates uses hookOrigin (sdk.ts). */
+  *  Limits per extension: hookLimits.bodyLimit bytes (default 64 KiB, deployment ceiling defaults to 1 MiB; 413 beyond) and
+  *  hookLimits.perMinute requests (default 60, deployment ceiling defaults to 600; 429 beyond). A task a hook creates uses hookOrigin (sdk.ts). */
  hooks?: (app: FastifyInstance) => void;
  hookLimits?: {bodyLimit?: number, perMinute?: number};
  /** Rewrites every chat message to anyone but the owner (to: the destination origin) before the outbound check, e.g. to
@@ -204,7 +237,10 @@ export interface HeraldExtension {
  /** file is relative to the extension folder. label: the short name in the system prompt's guide index (default title);
   * after: list it there right after that guide (default at the end). */
  guides?: {id: string, title: string, file: string, ownerOnly?: boolean, label?: string, after?: string}[];
- container?: (task: any, executor: string) => {mounts?: [host: string, target: string, mode?: 'ro' | 'rw'][], env?: Record<string, string>, path?: string[]} | undefined;
+ /** Extra collections below this task's userSkillDir or spaceSkillDir. Each contains <id>/SKILL.md. */
+ skillDirs?: (task: SkillTask) => readonly string[];
+ /** path prepends trusted tools. appendPath follows the image's tools and is suitable for user environments. */
+ container?: (task: any, executor: string) => {mounts?: [host: string, target: string, mode?: 'ro' | 'rw'][], env?: Record<string, string>, path?: string[], appendPath?: string[]} | undefined;
  /** Folders a task may also read and attach files from, besides /workspace and /session: the container path (target,
   *  no trailing slash) and the host folder mounted there (the extension's container hook mounts it). */
  taskFolders?: (task: any) => {target: string, host: string}[];

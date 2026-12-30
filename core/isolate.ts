@@ -5,7 +5,6 @@
 // dashboard service and the broker alike) answers 503, the reason is logged and recorded as an event, and whoever owns
 // the plug-in (extensions.ts) is told so it can unload the rest. Other plug-ins and the core keep running.
 import type {FastifyInstance} from 'fastify';
-import {event} from './store.ts';
 
 /** Plug-ins that failed ("extension x", "channel y", "harness z") → why. */
 export const failedPlugins = new Map<string, string>();
@@ -18,7 +17,9 @@ export function failPlugin(label: string, why: string) {
  if (failedPlugins.has(label)) return;
  failedPlugins.set(label, why);
  console.error(`[${label}] ${why}`);
- try { event('error', `${label} 未启用：${why}`.slice(0, 600)); } catch {}
+ // The event dispatcher itself loads channel and extension registries.
+ void import('./db/events.ts').then(({event}) =>
+  event('error', `${label} 未启用：${why}`.slice(0, 600))).catch(() => {});
  for (const f of listeners) { try { f(label, why); } catch {} }
 }
 

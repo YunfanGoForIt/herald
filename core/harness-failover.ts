@@ -1,3 +1,4 @@
+import {executionKey} from './execution/profiles.ts';
 import {builtinRole} from './tasks/role.ts';
 // Model and effort per task role, and what happens after a failed run (handleFailure): a takeover by the next harness
 // with a hand-over note, or a later retry. Part of the harness facade (harness.ts).
@@ -5,7 +6,7 @@ import {db, credential, getSetting, setSetting, now, event, collabSettings, rota
 import {TZ_LABEL, localTime, profile} from './profile.mjs';
 import {takeoverLines} from './extensions.ts';
 import {type Role, harnessLabel, harnessOf, taskRoleMeta} from './harness-registry.ts';
-import {allowsRole, harnessOrder, limitedUntil, noticeOwner, ready, selectAvailable, setLimited} from './harness-state.ts';
+import {executionDown, pickExecution, allowsRole, harnessOrder, limitedUntil, noticeOwner, ready, selectAvailable, setLimited} from './harness-state.ts';
 // ---- models and effort per task role
 const ROLE_EFFORT_DEFAULTS: Partial<Record<Role, string>> = {listen: 'low', light: 'medium', cli: 'medium', work: 'medium'};
 /** Effort per role: work from the collaboration settings, others from roleEfforts (listen falls back to legacy qaEffort). */
@@ -102,12 +103,43 @@ export function handleFailure(t: any, err: string, lastSaid: string): string | n
  let failOrigin: any = {};
  try { failOrigin = JSON.parse(t.origin || '{}'); } catch {}
  const lastRun = t.session_key && getSetting('sessionRuns', {})?.[t.session_key];
- const failRole: Role = lastRun?.role || builtinRole(t, failOrigin);
- const requeue = (to: string, error: string, pin = false) => {
+ const failRole: Role = t.execution_role || lastRun?.role || builtinRole(t, failOrigin);
+ const requeue = (to: string, error: string, pin = false, profileId?: string, tried?: string[]) => {
   // A failover pin holds for the run it was made for only (executorAuto; the scheduler drops it when it claims the task).
-  const sql = `UPDATE tasks SET status='queued',executor=?,${pin ? "origin=json_set(origin,'$.executor',?,'$.executorAuto',json('true'))," : ''}prompt=?,error=?,next_wake=NULL,updated=? WHERE id=?`;
-  db.prepare(sql).run(...(pin ? [to, to] : [to]), takeoverPrompt(t, cur), error, now(), t.id);
+  const sql = `UPDATE tasks SET status='queued',executor=?,execution_tried=?,${pin ? "origin=json_set(origin,'$.executor',?,'$.executorAuto',json('true'),'$.executorProfileAuto',?)," : ''}prompt=?,error=?,next_wake=NULL,updated=? WHERE id=?`;
+  db.prepare(sql).run(to, tried ? JSON.stringify(tried) : null, ...(pin ? [to, profileId ?? null] : []), takeoverPrompt(t, cur), error, now(), t.id);
  };
+ // Scope failures to this attempt. A previous provider's refusal cannot poison a successful takeover.
+ if (t.execution_profile) {
+  const key = executionKey(t.execution_profile);
+  const call = db.prepare(`SELECT status FROM usage WHERE task_id=? AND provider=? AND created>=?
+   ORDER BY created DESC,rowid DESC LIMIT 1`).get(t.id, key, t.run_started || '');
+  const auth = h?.authFailed?.(err);
+  const reset = h?.limitReset?.(err, lastSaid);
+  // The relay marks authentication, rate and service failures explicitly.
+  // Other rejected requests (e.g. invalid input) affect only that request.
+  const unavailable = limitedUntil(key) || executionDown(t.execution_profile, t.execution_provider);
+  if (!unavailable && (call?.status === 'rejected' || (!auth && !reset && call?.status !== 'outcome_unknown'))) return null;
+  if (!unavailable) {
+   setLimited(key, reset || new Date(Date.now() + (auth ? AUTH_PAUSE_MS : 60_000)).toISOString());
+  }
+  // One pass through the pool, even when another slow call outlasts an earlier cooldown.
+  if (String(t.error).startsWith('【执行档案重试】')) return null;
+  const tried: string[] = [...JSON.parse(t.execution_tried || '[]'), t.execution_profile];
+  const next = pickExecution(t, failRole, cur, false, tried);
+  if (next?.profile) {
+   requeue(next.id, '【执行档案接手】上一通道不可用，已切换服务', true, next.profile.id, tried);
+   event('progress', `执行档案 ${t.execution_profile} 不可用，改由 ${next.profile.id} 接手`, t.space_id, t.id);
+   return 'takeover';
+  }
+  // Retry a transient outage once when all matched profiles are cooling down.
+  if (next?.retryAt) {
+   db.prepare(`UPDATE tasks SET status='scheduled',execution_tried=NULL,origin=json_set(origin,'$.executor',?,'$.executorAuto',json('true')),
+    error=?,next_wake=?,updated=? WHERE id=?`).run(cur, '【执行档案重试】等待通道恢复', next.retryAt, now(), t.id);
+   return 'retry-after-reset';
+  }
+  return null;
+ }
  // The account can't run at all (expired login, unpaid subscription): out of rotation for a while, the owner told once,
  // the task continues on the next harness right away instead of sitting blocked.
  const auth = h?.authFailed?.(err) || null;

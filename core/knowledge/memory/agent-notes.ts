@@ -15,6 +15,9 @@ export function memoryDirFor(t: any): string | null {
  if (o.implicit || !['', '[]'].includes(String(t.taint ?? ''))) return null;
  const owner = (!!o.isOwner || isDashboardOwner(o) || o.cliUser === 'owner') && (!o.chatId || !!o.isPrivate);
  const scope = owner ? 'owner'
+  : o.sharedThread ? null
+  : o.memberWorkspace || (o.teamUserId && o.isPrivate) ? 'member-' + hash(String(o.teamUserId || o.userId)).slice(0,20)
+  : o.teamAdmission && o.isPrivate ? 'contact-' + hash(JSON.stringify([o.platform,o.appId,o.senderId])).slice(0,20)
   : o.cliUser ? 'cli-' + hash(String(o.cliUser)).slice(0, 12)
   : o.chatId && !o.isPrivate ? 'chat-' + hash(String(o.chatId)).slice(0, 12)
   : o.senderId ? 'person-' + hash(String(o.senderId)).slice(0, 12) : null;

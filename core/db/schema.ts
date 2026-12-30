@@ -6,6 +6,27 @@ import {db, root} from './connection.ts';
 import {now} from './crypto.ts';
 import {getSetting, setSetting} from './settings.ts';
 
+// Keep the partial index and dashboard query on the same visibility predicate.
+export const MAIN_WHERE = `
+ mode != 'distill'
+ AND COALESCE(json_extract(origin, '$.background'), 0) = 0
+ AND COALESCE(json_extract(origin, '$.hideFromMainChat'), 0) = 0
+ AND COALESCE(json_extract(origin, '$.superseded'), 0) = 0
+ AND json_extract(origin, '$.internal') IS NULL
+ AND (
+  json_extract(origin, '$.webThread') = 'main'
+  OR (
+   json_extract(origin, '$.webThread') IS NULL
+   AND COALESCE(json_extract(origin, '$.isOwner'), 0) = 1
+   AND (
+    COALESCE(json_extract(origin, '$.isPrivate'), 0) = 1
+    OR COALESCE(json_extract(origin, '$.ownerDM'), 0) = 1
+    OR COALESCE(json_extract(origin, '$.privateOnly'), 0) = 1
+   )
+  )
+ )
+`;
+
 db.exec(`
 PRAGMA journal_mode=WAL;
 PRAGMA synchronous=NORMAL;
@@ -37,6 +58,9 @@ CREATE TABLE IF NOT EXISTS usage(id TEXT PRIMARY KEY, task_id TEXT, space_id TEX
  reserved REAL NOT NULL DEFAULT 0, cost REAL NOT NULL DEFAULT 0, input_tokens INTEGER NOT NULL DEFAULT 0,
  output_tokens INTEGER NOT NULL DEFAULT 0, cached_tokens INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, created TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS worker_tokens(token TEXT PRIMARY KEY, task_id TEXT NOT NULL, space_id TEXT NOT NULL, expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS private_task_authorizations(
+ task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE, state_hash TEXT NOT NULL UNIQUE,
+ provider TEXT NOT NULL, user_id TEXT NOT NULL, attempt INTEGER NOT NULL, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS questions(id TEXT PRIMARY KEY, task_id TEXT NOT NULL, body TEXT NOT NULL, answer TEXT, created TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS checkpoints(id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, executor TEXT NOT NULL,
  kind TEXT NOT NULL, text TEXT NOT NULL, created TEXT NOT NULL);
@@ -62,6 +86,9 @@ CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, username TEXT UNIQUE, disp
  recovery TEXT NOT NULL DEFAULT '[]', meta TEXT NOT NULL DEFAULT '{}', created TEXT NOT NULL, updated TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS user_identities(provider TEXT NOT NULL, tenant TEXT NOT NULL DEFAULT '', external_id TEXT NOT NULL,
  user_id TEXT NOT NULL, profile_json TEXT NOT NULL DEFAULT '{}', created TEXT NOT NULL, PRIMARY KEY(provider, tenant, external_id));
+CREATE TABLE IF NOT EXISTS team_invitations(id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL, issuer TEXT NOT NULL,
+ provider TEXT NOT NULL, tenant TEXT NOT NULL, subject TEXT, display_name TEXT NOT NULL, role TEXT NOT NULL,
+ spaces TEXT NOT NULL, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS space_members(space_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'member',
  created TEXT NOT NULL, PRIMARY KEY(space_id, user_id));
 CREATE TABLE IF NOT EXISTS web_threads(id TEXT PRIMARY KEY, space_id TEXT NOT NULL, user_id TEXT NOT NULL, title TEXT NOT NULL,
@@ -76,8 +103,18 @@ function addColumns(table: string, columns: [string, string][]) {
  }
 }
 
+addColumns('web_threads', [
+ ['shared', 'INTEGER NOT NULL DEFAULT 0'],
+ ['pinned', 'INTEGER NOT NULL DEFAULT 0'],
+]);
+
 addColumns('tasks', [
  ['executor', "TEXT NOT NULL DEFAULT 'claude-code'"],
+ ['execution_profile', 'TEXT'],
+ ['execution_provider', 'TEXT'],
+ ['execution_role', 'TEXT'],
+ ['execution_binding', 'TEXT'],
+ ['execution_tried', 'TEXT'],
  ['taint', "TEXT NOT NULL DEFAULT '[]'"],
  ['session_key', 'TEXT'],
  ['pending_schedule', 'TEXT'],
@@ -129,6 +166,13 @@ BEGIN
  DELETE FROM sessions WHERE user_id=OLD.user_id AND auth_provider=OLD.provider
   AND auth_tenant=OLD.tenant AND auth_subject=OLD.external_id;
 END;
+CREATE TRIGGER IF NOT EXISTS invalidate_task_authorization
+ AFTER UPDATE OF status,attempts,space_id,origin,approved,mode,session_key,prompt,error ON tasks
+ WHEN OLD.status='blocked'
+BEGIN
+ DELETE FROM private_task_authorizations WHERE task_id=OLD.id;
+END;
+CREATE INDEX IF NOT EXISTS active_chat_destinations ON chats(chat_id,space_id,app_id) WHERE kind='group' AND member=1;
 CREATE INDEX IF NOT EXISTS chat_messages_chat ON chat_messages(app_id, chat_id, created);
 CREATE INDEX IF NOT EXISTS chat_messages_calls ON chat_messages(created DESC) WHERE addressed=1 OR for_owner=1 OR implicit=1;
 CREATE INDEX IF NOT EXISTS chat_messages_space_created ON chat_messages(space_id, created DESC);
@@ -161,8 +205,13 @@ CREATE INDEX IF NOT EXISTS usage_created ON usage(created);
 CREATE INDEX IF NOT EXISTS documents_kind_space_updated ON documents(kind, space_id, updated DESC);
 CREATE INDEX IF NOT EXISTS op_approvals_status_created ON op_approvals(status, created);
 CREATE INDEX IF NOT EXISTS tasks_owner_replies ON tasks(id) WHERE json_extract(origin,'$.answeredByOwner')=1;
+CREATE INDEX IF NOT EXISTS tasks_web_main ON tasks(created) WHERE ${MAIN_WHERE};
 CREATE INDEX IF NOT EXISTS tasks_web_thread ON tasks(json_extract(origin,'$.webThread'), space_id, created DESC)
  WHERE json_extract(origin,'$.webThread') IS NOT NULL;
+CREATE INDEX IF NOT EXISTS tasks_web_active ON tasks(json_extract(origin,'$.webThread'), space_id, status)
+ WHERE status IN ('queued','running','awaiting_approval','blocked') AND json_extract(origin,'$.webThread') IS NOT NULL;
+CREATE INDEX IF NOT EXISTS tasks_member_dm ON tasks(space_id, json_extract(origin,'$.teamUserId'))
+ WHERE json_extract(origin,'$.teamAdmission') IS NOT NULL AND json_extract(origin,'$.isPrivate')=1;
 CREATE INDEX IF NOT EXISTS tasks_web_images ON tasks(space_id) WHERE json_extract(origin,'$.webImages') IS NOT NULL;
 CREATE INDEX IF NOT EXISTS tasks_web_user ON tasks(space_id, json_extract(origin,'$.userId'), updated DESC)
  WHERE json_extract(origin,'$.platform')='web';

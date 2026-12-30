@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { extensionSlots } from '../extensions';
 import { useApp } from '../context';
 import { relativeTime } from '../format';
 import { connectorHealth, connectorLabel } from '../scenes';
@@ -13,7 +14,7 @@ export function ConnectorCard({ space, connector, description, children, extraBa
   children: ReactNode;
   extraBadge?: ReactNode;
 }) {
-  const { connections } = useApp();
+  const { connections, state } = useApp();
   const info = connections[space]?.[connector];
   const health = connectorHealth(connector, info);
   return (
@@ -35,6 +36,9 @@ export function ConnectorCard({ space, connector, description, children, extraBa
           {info.updated && <span className="muted">更新于 {relativeTime(info.updated)}</span>}
         </p>
       )}
+      {extensionSlots(state, 'channelSetup').map((Setup, i) => (
+        <Setup key={i} spaceId={space} channel={connector} />
+      ))}
       {children}
     </section>
   );

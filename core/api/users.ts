@@ -5,6 +5,7 @@ import {z} from 'zod';
 import {db, event, now} from '../store.ts';
 import {requireRole, readableSpaces, normalizeRole, type Actor, type ActorRole} from '../auth/guard.ts';
 import {digest} from './auth.ts';
+import {invitationSummary, issueInvitation} from '../auth/invitations.ts';
 
 const ROLE_SCHEMA = z.enum(['owner', 'admin', 'member', 'guest']);
 const STATUS_SCHEMA = z.enum(['active', 'disabled']);
@@ -23,7 +24,7 @@ function publicUser(row: any) {
   displayName: String(row.display_name || ''),
   role: normalizeRole(row.role),
   status: String(row.status || 'active'),
-  hasPassword: Boolean(row.password_hash),
+  hasPassword: Boolean(row.password_hash && row.password_hash !== 'sso-only'),
   hasTotp: Boolean(row.totp_secret),
   spaces,
   created: String(row.created || ''),
@@ -57,7 +58,19 @@ export async function usersRoutes(app: FastifyInstance) {
  app.get('/api/users', async (req: any) => {
   requireUserAdmin(req);
   const rows = db.prepare('SELECT id, username, display_name, role, status, password_hash, totp_secret, created, updated FROM users ORDER BY created ASC').all() as any[];
-  return {users: rows.map(publicUser)};
+  return {users: rows.map(publicUser), ...invitationSummary()};
+ });
+
+ app.post('/api/users/invitations', async (req, reply) => {
+  const result = issueInvitation(requireUserAdmin(req), req.body);
+  return reply.header('Cache-Control', 'no-store').code(201).send(result);
+ });
+
+ app.delete<{Params: {id: string}}>('/api/users/invitations/:id', async req => {
+  const actor = requireUserAdmin(req);
+  const result = db.prepare('DELETE FROM team_invitations WHERE id=?').run(req.params.id);
+  if (result.changes) event('auth', `${actor.userId} 撤销了团队邀请`);
+  return {ok: true};
  });
 
  app.post('/api/users', async (req: any, reply: any) => {
@@ -124,6 +137,9 @@ export async function usersRoutes(app: FastifyInstance) {
   if (p.role) assertCanAssignRole(actor.role, p.role);
   if (id === 'owner' && p.role && p.role !== 'owner') throw fail('不能降级主 owner 账号', 400);
   if (id === 'owner' && p.status && p.status !== 'active') throw fail('不能停用主 owner 账号', 400);
+  if (p.password && (!row.username || (id === 'owner' && (!row.totp_secret || row.password_hash === 'sso-only')))) {
+   throw fail('此账号仅支持外部登录，无法设置本地密码', 409);
+  }
 
   const nextDisplay = p.displayName ?? row.display_name;
   const nextRole = p.role ?? row.role;
@@ -137,6 +153,7 @@ export async function usersRoutes(app: FastifyInstance) {
   const shouldRevoke = Boolean(p.password) || nextRole !== row.role || nextStatus !== row.status;
   if (shouldRevoke) {
    db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
+   db.prepare('DELETE FROM team_invitations WHERE issuer=?').run(id);
   }
   event('auth', `更新用户 ${row.username || id}（${nextRole}/${nextStatus}）`);
   const updated = db.prepare('SELECT id, username, display_name, role, status, password_hash, totp_secret, created, updated FROM users WHERE id=?').get(id);
@@ -157,6 +174,7 @@ export async function usersRoutes(app: FastifyInstance) {
    db.prepare('DELETE FROM space_members WHERE user_id=?').run(id);
    db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
    db.prepare('DELETE FROM user_identities WHERE user_id=?').run(id);
+   db.prepare('DELETE FROM team_invitations WHERE issuer=?').run(id);
    db.prepare('DELETE FROM users WHERE id=?').run(id);
    db.exec('COMMIT');
   } catch (e) {

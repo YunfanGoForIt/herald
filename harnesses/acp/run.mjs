@@ -184,7 +184,7 @@ export async function runMain({worker = '/opt/worker', session = '/session', tmp
  });
 
  try {
-  await client.initialize({name: 'herald', version: '0.2.0'});
+  await client.initialize({name: 'herald', version: '0.2.1'});
   if (savedSession) {
    try {
     await client.loadSession({sessionId: savedSession, cwd: workspace, mcpServers});

@@ -121,7 +121,7 @@
   background: none;
   cursor: pointer;
   text-align: left;
-  color: #3d3a35;
+  color: var(--text);
   font-size: 13.5px;
   transition: background 0.12s, color 0.12s;
 }
@@ -191,6 +191,28 @@
   background: var(--amber-dot);
 }
 .live.live-on::before { background: var(--sage-dot); }
+
+.sidebar-slots { display: contents; }
+.sidebar-toggle { display: none; }
+@media (min-width: 901px) {
+  .sidebar-toggle { display: flex; flex: none; margin-bottom: 6px; color: var(--muted); }
+  .sidebar-rail { width: var(--sidebar-slim); }
+  .sidebar-rail .brand, .sidebar-rail .nav-item { justify-content: center; }
+  .sidebar-rail .nav-item { position: relative; min-height: 40px; }
+  .sidebar-rail .nav-label { margin: 10px 6px; padding: 0; border-top: 1px solid var(--border); font-size: 0; }
+  .sidebar-rail .brand-text, .sidebar-rail .nav-item > span, .sidebar-rail .live {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    padding: 0;
+  }
+  .sidebar-rail .sidebar-widgets, .sidebar-rail .sidebar-slots { display: none; }
+  .sidebar-rail .nav-count, .sidebar-rail .health-dot { position: absolute; top: 2px; right: 2px; }
+  .sidebar-rail .nav-count { min-width: 15px; height: 15px; line-height: 15px; font-size: 10px; padding: 0 3px; }
+}
 
 /* Circular Agent Avatar */
 .agent-avatar {
@@ -572,10 +594,11 @@ details summary { cursor: pointer; color: var(--muted); font-size: 13px; }
     height: 100vh;
     height: 100dvh;
     transform: translateX(-100%);
+    visibility: hidden;
     transition: transform 0.2s ease;
     box-shadow: none;
   }
-  .sidebar.open { transform: none; box-shadow: 0 0 40px rgba(31, 29, 26, 0.2); }
+  .sidebar.open { transform: none; visibility: visible; box-shadow: 0 0 40px rgba(31, 29, 26, 0.2); }
   .scrim { display: block; position: fixed; inset: 0; z-index: 25; background: rgba(31, 29, 26, 0.28); }
   .topbar { display: flex; }
   .content { padding: 20px 16px 48px; gap: 16px; }

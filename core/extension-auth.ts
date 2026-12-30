@@ -1,7 +1,8 @@
 // Provider routes own their upstream verification. Local sessions and identity bindings stay here.
-import type {FastifyInstance, FastifyRequest} from 'fastify';
+import type {FastifyInstance, FastifyReply, FastifyRequest} from 'fastify';
 import {authenticated, startSession} from './api/auth.ts';
 import {requireRole} from './auth/guard.ts';
+import {consumeClaim, prepareIdentityClaim} from './auth/enrollment.ts';
 import {authProviderEnabled, authProviders, registeredAuthProviders} from './extension-hooks.ts';
 import {fail} from './extension-loader.ts';
 import type {AuthProviderContext, ExternalIdentity} from './extension-types.ts';
@@ -23,7 +24,8 @@ function requireActiveUser(id: unknown): asserts id is string {
 function authContext(provider: string, enabled: () => boolean): AuthProviderContext {
  function key(identity: ExternalIdentity) {
   const {subject, tenant = ''} = identity || {};
-  if (typeof subject !== 'string' || !subject.trim() || typeof tenant !== 'string') throw fail('登录身份无效');
+  if (typeof subject !== 'string' || !subject.trim() || typeof tenant !== 'string'
+   || subject.includes('\0') || tenant.includes('\0')) throw fail('登录身份无效');
   return [provider, tenant, subject] as const;
  }
  const lookup = 'SELECT user_id FROM user_identities WHERE provider=? AND tenant=? AND external_id=?';
@@ -31,11 +33,19 @@ function authContext(provider: string, enabled: () => boolean): AuthProviderCont
   if (!enabled()) throw fail('登录方式已停用', 404);
   requireActiveUser(userId);
  }
+ function enroll(reply: FastifyReply, token: string, identity: ExternalIdentity, kind: 'owner' | 'invite') {
+  if (!enabled()) throw fail('登录方式已停用', 404);
+  const {userId, binding} = consumeClaim(reply, token, {binding: key(identity), kind});
+  startSession(reply, userId, binding);
+ }
  return {
   db, event, now, authenticated,
   startSession(reply, userId) {
    verifyUser(userId);
-   startSession(reply, userId);
+   if (userId === 'owner' && db.prepare("SELECT 1 FROM admin WHERE password='sso-only'").get()) {
+    throw fail('请通过已绑定的外部身份登录', 403);
+   }
+   startSession(reply, userId, [provider, null, null]);
   },
   bindIdentity(req, identity, userId) {
    requireBindingOwner(req);
@@ -50,7 +60,14 @@ function authContext(provider: string, enabled: () => boolean): AuthProviderCont
   },
   unbindIdentity(req, identity) {
    requireBindingOwner(req);
-   const result = db.prepare('DELETE FROM user_identities WHERE provider=? AND tenant=? AND external_id=?').run(...key(identity));
+   const params = key(identity);
+   if (db.prepare(lookup).get(...params)?.user_id === 'owner' && db.prepare("SELECT 1 FROM admin WHERE password='sso-only'").get()) {
+    const available = new Set(authProviders().filter(authProviderEnabled).map(p => p.id));
+    const alternatives = db.prepare(`SELECT provider FROM user_identities WHERE user_id='owner'
+     AND NOT (provider=? AND tenant=? AND external_id=?)`).all(...params);
+    if (!alternatives.some(row => available.has(String(row.provider)))) throw fail('请先绑定其他可用的管理员登录身份', 409);
+   }
+   const result = db.prepare('DELETE FROM user_identities WHERE provider=? AND tenant=? AND external_id=?').run(...params);
    if (result.changes) event('auth', `登录方式 ${provider} 已解除绑定`);
   },
   startIdentitySession(reply, identity) {
@@ -60,6 +77,13 @@ function authContext(provider: string, enabled: () => boolean): AuthProviderCont
    verifyUser(userId);
    startSession(reply, userId, params);
   },
+  identityBound(identity) { return !!db.prepare(lookup).get(...key(identity)); },
+  prepareIdentityClaim(reply, identity) {
+   if (!enabled()) throw fail('登录方式已停用', 404);
+   prepareIdentityClaim(reply, key(identity));
+  },
+  claimInitialOwner(reply, token, identity) { enroll(reply, token, identity, 'owner'); },
+  acceptInvitation(reply, token, identity) { enroll(reply, token, identity, 'invite'); },
  };
 }
 

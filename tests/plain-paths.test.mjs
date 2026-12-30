@@ -1,4 +1,4 @@
-
+// Display container paths as readable labels in chats.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync, writeFileSync} from 'node:fs';

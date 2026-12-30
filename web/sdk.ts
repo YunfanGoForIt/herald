@@ -48,3 +48,5 @@ export function useExtensionState<T>(name: string): T | undefined {
   const {state} = useDashboard();
   return state.extensions?.[name] ?? undefined;
 }
+export {AgentAvatar} from './components/Logo';
+export {PageHeader} from './pages/PageHeader';

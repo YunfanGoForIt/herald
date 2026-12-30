@@ -1,6 +1,6 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
-import { externalDirs, webEntry } from './core/extension-paths.ts';
+import { bundledDirs, channelDirs, externalDirs, harnessDirs, webEntry } from './core/extension-paths.ts';
 import { defineConfig, type Plugin } from 'vite';
 
 const VIRTUAL_ID = 'virtual:herald-plugins';
@@ -15,6 +15,13 @@ function scanDirEntries(base: string): [string, string][] {
     if (file) entries.push([d.name, file]);
   }
   return entries;
+}
+
+function webEntries(raw: string | undefined, manifest: Parameters<typeof externalDirs>[1]): [string,string][] {
+  return externalDirs(raw,manifest).flatMap(dir => {
+    const file = webEntry(dir);
+    return file ? [[basename(dir), file] as [string,string]] : [];
+  });
 }
 
 function scanExternalDirs(raw: string): [string, string][] {
@@ -47,17 +54,17 @@ function heraldPlugins(): Plugin {
     load(id) {
       if (id !== RESOLVED_ID) return null;
       const extPairs = dedupe([
-        ...externalDirs(process.env.HERALD_EXTENSIONS).flatMap(dir => {
-          const file = webEntry(dir);
-          return file ? [[basename(dir), file] as [string, string]] : [];
-        }),
+        ...webEntries(process.env.HERALD_EXTENSIONS,'extension.json'),
         ...scanExternalDirs(process.env.HERALD_PLUGIN_DIRS || ''),
         ...scanDirEntries(resolve('extensions')),
       ]);
       const hcPairs = dedupe([
-        ...scanDirEntries(resolve('harnesses')),
-        ...scanDirEntries(resolve('channels')),
-      ]);
+        ...harnessDirs(bundledDirs('harness')),
+        ...channelDirs(bundledDirs('channel')),
+      ].flatMap(dir => {
+        const file=webEntry(dir);
+        return file ? [[basename(dir),file] as [string,string]] : [];
+      }));
       const lines: string[] = [];
       const extItems: string[] = [];
       extPairs.forEach(([name, file], i) => {

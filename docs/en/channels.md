@@ -79,8 +79,9 @@ import type {Inbound, Received, RichMessage, ChannelContext} from '../../core/sd
 | Field | Signature | How the kernel uses it |
 |---|---|---|
 | `react` | `(config, messageId, emoji?) => Promise<boolean>` | Reaction as the pick-up signal; small talk ("ok", "thanks") gets only a reaction, no model run. |
+| `unreact` | `(config, messageId, emoji?) => Promise<boolean>` | Remove a reaction the bot added using its receipt. |
 | `greet` | `(text, isOwner) => string \| null` | Without reactions: a canned reply to small talk (no model run), or `null` to stay silent. Not called when `react` exists. |
-| `admit` | `(config, senderId) => boolean` | Only senders it admits may start work (the owner always may); others are recorded, not answered. |
+| `admit` | `(config, senderId, message) => boolean` | Only senders it admits may start work (the owner always may); others are recorded, not answered. |
 | `typing` | `(config, origin) => void` | A "typing…" signal once a task is created. |
 | `idempotentDelivery` | `boolean` | Sending the same outbox row twice never posts twice (for example a uuid per piece). Then a send without a definite answer is retried. |
 | `threads` | `boolean` | Group replies attach to the asking message or its topic; otherwise a reply is a plain message to the chat. |
@@ -147,8 +148,8 @@ Every channel shares it. After `ctx.receive`, in order:
 | 2 | Unaddressed group messages are buffered; after 90 s of quiet in the chat (5 min at most) they become one overheard round | |
 | 3 | Duplicates, backfill and unaddressed messages stop here (except those naming Herald or the owner, which become overheard rounds) | |
 | 4 | Allow-list: a non-owner sender `admit` refuses is recorded only | `admit` |
-| 5 | The supervisor bot's private chat with the owner, and the owner's global-entry groups, run in the private scene | `globalGroups` |
-| 6 | Append the raw message to `spaces/<scene>/archive/<date>.jsonl`; build the task origin | `x.origin` |
+| 5 | The supervisor's owner DM runs in the private scene. Global groups do so in personal mode. Team groups keep their configured workspace. | `globalGroups` |
+| 6 | Build the task origin and append eligible messages to `spaces/<scene>/archive/<date>.jsonl`. Team DMs skip archiving. | `x.origin` |
 | 7 | Small talk: a reaction, else a canned reply or silence | `react` / `greet` |
 | 8 | Replies to Herald's questions and work-approval requests go back to the task that asked | `replyTo` |
 | 9 | The owner's answers to single-operation approvals (`批准 ab12cd` / `拒绝 ab12cd`, or a bare yes/no quoted under the request), to reply-button messages of extensions, and "approve" for requests waiting in this chat: recorded without a model run | `replyTo`, `react` |
@@ -200,7 +201,105 @@ Notes:
 - **The owner's DM**: when there is no supervisor bot, messages to the owner have `origin = {chatId: null, openId: <ownerId>, ownerDM: true}`. Send them by `openId` if the platform can; otherwise throw `refused(…)` and do not declare `ownerDM`.
 - An attachment that cannot be read must not fail the whole message: append the names of the files that were not sent.
 - Platform reply windows and length limits are the channel's job.
-- `RichMessage = {title, tone?: 'info' | 'decide' | 'done' | 'fail' | 'warn', lines?, fields?: {label, value}[], more?: {title, lines}, links?: {label, url}[], note?}`. `body` always carries the full text; show `rich` only to people.
+- `RichMessage = {title, tone?: 'info' | 'decide' | 'done' | 'fail' | 'warn', lines?, fields?: {label, value}[], more?: {title, lines}, links?: {label, url}[], note?, headline?, buttons?, form?, timeline?}`. `body` always carries the full text; show `rich` only to people.
+
+## Receiving Feishu document comments and card submissions in an extension
+
+Enable the bot's long connection in the Feishu developer console. Keep `im.message.receive_v1`, add `drive.notice.comment_add_v1` under event subscriptions and `card.action.trigger` under callback subscriptions, then publish the configuration. Grant the bot permission to read comments and replies and give it access to the target document.
+
+This team extension collects reviews in its own table. Set the manifest name to `review`, load it using the [extension guide](extensions.md) and link a Feishu identity to an account with write access to the space. That member can send `/review` in a private chat to open the form or mention the bot in a comment on selected text.
+
+```ts
+import {channelMember, db, defineExtension, enqueue, requireSpaceAccess,
+ type CardSubmission, type ChannelEvent} from '@herald/sdk';
+
+function member(ev: ChannelEvent | CardSubmission) {
+ const actor = channelMember(ev);
+ if (!actor) return false;
+ requireSpaceAccess({actor}, ev.configSpace, 'write');
+ return true;
+}
+
+function save(ev: ChannelEvent | CardSubmission, key: string, text: string, quote = '') {
+ db.prepare('INSERT OR IGNORE INTO review_inputs VALUES(?,?,?,?,?,?)')
+  .run(ev.configSpace, ev.appId, key, ev.senderId, text, quote);
+}
+
+export default defineExtension({
+ migrations: [{version: 1, up(conn) {
+  conn.exec(`CREATE TABLE review_inputs(
+   space TEXT, app TEXT, source TEXT, sender TEXT, body TEXT, quote TEXT,
+   PRIMARY KEY(space, app, source))`);
+ }}],
+ inbound: {before(m, {origin}) {
+  if (origin.platform !== 'feishu' || !m.isPrivate || m.text !== '/review') return;
+  enqueue(origin, 'Review opened. You can also mention the bot in a document comment.', {
+   kind: 'notice',
+   rich: {
+    title: 'Review',
+    timeline: [{label: 'Opened', state: 'done'}, {label: 'Feedback', state: 'active'}],
+    form: {extension: 'review', action: 'feedback', submit: 'Send',
+     fields: [{name: 'note', label: 'Feedback', multiline: true, required: true}]},
+   },
+  });
+  return {drop: true};
+ }},
+ channels: {feishu: {
+  async onEvent(ev) {
+   if (ev.type !== 'document.comment' || !ev.data.mentioned || !ev.read || !member(ev)) return;
+   const {text, quote} = await ev.read();
+   save(ev, 'comment:' + ev.eventId, text, quote);
+  },
+  onSubmit(ev) {
+   if (ev.action === 'feedback' && member(ev)) save(ev, 'form:' + ev.outboxId, ev.values.note);
+  },
+ }},
+});
+```
+
+- **Identity and access.** The connection supplies `platform`, `configSpace`, `appId` and the author's `senderId` (Feishu Open ID), with optional `tenantId` and `unionId`. The example resolves the linked account with `channelMember` and checks space access before writing. Comments and form submissions go to extension hooks. Approvals still require the owner's decision on the original card or in chat.
+- **Document comments.** `onEvent` receives `document.comment` with `fileToken`, `fileType`, `commentId`, optional `replyId` and `mentioned` in `data`. Calling `read()` fetches the specific comment or reply using the bot's access. The selected passage comes back as `quote`. Deduplicate by `eventId` across reconnects.
+- **Forms and timelines.** `form.extension` selects one extension by manifest name. Use `action` to distinguish forms and a unique `name` per field. Inputs support `placeholder`, `required` and `multiline`. Timeline entries accept `label`, `time`, `detail` and `state` (`done`, `active`, `pending`, `failed`). Update progress with `redrawSent(outboxId, rich, body)`. Include a full text fallback in `body` for groups, messages with attachments and rejected cards.
+- **Retries.** Each card accepts one submission. The connector seals the input before invoking `onSubmit`, retries transient errors with exponential backoff starting at 30 seconds, and clears the input on completion or final failure. Replay stops after eight attempts or one hour. HTTP 4xx errors other than 408, 425 and 429 stop retries. Use `outboxId` as the idempotency key for external writes. Replay checks the reader, conversation and card version. Send a fresh card when changing the recipient or form.
+- **Reactions.** Call `await channel.unreact?.(config, messageId, emoji)` to remove a bot reaction. Omitting `emoji` selects the pickup signal. Feishu stores receipts by app, message and requested emoji across reconnects. On success, use `channel.react` to add a completion signal.
+
+When implementing another channel, call `ctx.dispatchChannelEvent(event)` for events and `ctx.submitCardForm(extension, submission)` for verified form submissions. The host adds the platform, space and app ID from the connection.
+
+### Declaring card capabilities and handling form data
+
+Add `channel.rich` and `channel.form-options` to the manifest's `requiresSdk`. Use `supportsCard(platform, ...features)` to check all required components. Pass the full origin supplied by the host. Include a complete plain-text alternative that tells readers how to continue when they cannot interact with the card.
+
+```ts
+import {enqueue, supportsCard, type RichMessage} from '@herald/sdk';
+
+const options = [{label:'North', value:'n'}, {label:'South', value:'s'}];
+const rich: RichMessage = {
+ title:'Plan', subtitle:'This week',
+ timeline:[{label:'Route', state:'active', badge:'Draft', items:['Lake', 'Hill']}],
+ form:{extension:'review', action:'plan', fields:[
+  {type:'select', name:'start', label:'Start', options, initial:'n', required:true},
+  {type:'multiSelect', name:'stops', label:'Stops', options, initial:['s']},
+  {type:'checkbox', name:'confirm', label:'I agree', required:true},
+  {name:'notes', label:'Notes', initial:'Route 1', multiline:true},
+ ]},
+};
+
+export function offer(origin: {platform:string; isPrivate:boolean}) {
+ const enabled = origin.isPrivate && supportsCard(origin.platform, 'subtitle', 'timeline', 'select', 'multiSelect', 'checkbox', 'text');
+ return enqueue(origin, 'Plan for this week. Reply with your route and stops.', {rich:enabled ? rich : undefined});
+}
+```
+
+Field type | Initial value | Read in `onSubmit(ev)`
+--- | --- | ---
+`text` (default) | String | `ev.values.notes`
+`select` | One option value | `ev.values.start`
+`multiSelect` | Array of option values | `ev.selections?.stops`
+`checkbox` | Boolean | `ev.checks?.confirm`
+
+Use up to 32 fields per form and 100 options per selector. Give each field a unique name and each option within a field a unique value. Validation rejects unknown fields, duplicates, type mismatches and undeclared option values. Missing optional fields yield an empty string, an empty array or false. A required checkbox must be explicitly true. Connectors call `parseCardValues(form, input)` and spread its result into the second argument of `ctx.submitCardForm`. Reject the submission on null. Check current user permissions before applying a business action.
+
+Set `Channel.cards` to the supported field types and components, including `subtitle`, `image`, `timeline`, `buttons` and `buttonLayout`. For `image` supply `{key, alt, caption?}` with a resource key already uploaded to the destination platform. Choose `row` or `column` for button layout. An empty array requests plain text only. Existing channels that omit the declaration retain their renderer. Missing components or an invalid form cause the entire card to fall back to the supplied text. If a redraw fails, `redrawSent` returns false and retains the previous form.
 
 ## Credentials and configuration
 
@@ -482,3 +581,43 @@ A small local server on port 18791 that prints what it receives and answers `{"m
 - [ ] Secret fields are in `config.secrets`; a custom `save` validates input and keeps stored secrets when a field is empty.
 - [ ] `web/index.tsx` exists and imports only `web/sdk.ts`; `scripts/check` prints `check: OK`.
 - [ ] Platform tools, if any, check permissions in `run` with `must()` and report `risk()` honestly.
+
+## External channels and connection setup
+
+An extension can add a setup wizard to an existing connector. For a new platform, create a separate directory with a matching `channel.json`, a `channel.ts` that default-exports `defineChannel(...)`, and an optional `web/index.tsx`. Run the following commands in the host checkout.
+
+```sh
+export HERALD_CHANNELS=/absolute/path/to/channels
+node scripts/sdk.mjs check-channel "$HERALD_CHANNELS"
+pnpm exec vite build
+```
+
+Use the same environment when starting the service. The path may point to one channel or its parent directory. Duplicate IDs are rejected by default. To replace a built-in channel, list its ID in the comma-separated `HERALD_REPLACE_CHANNELS` at build and runtime. Each ID must match exactly one external directory. Use the extension's `slots.channelSetup` component to add a button, QR code or sign-in step to the connector card. It receives `{spaceId, channel}`. Return null for other connectors. Declare `channel.external` and `channel.setup` in `requiresSdk` when required.
+
+```ts
+import {channelSetup, type Actor, type ChannelSetupTarget} from '@herald/sdk';
+
+function target(spaceId: string): ChannelSetupTarget {
+ return {spaceId, channel: 'sample', provider: 'device'};
+}
+
+export function begin(actor: Actor, spaceId: string) {
+ return channelSetup.begin(actor, target(spaceId));
+}
+
+export function complete(actor: Actor, spaceId: string, state: string,
+ verified: {appId: string; appSecret: string}) {
+ return channelSetup.finish(actor, target(spaceId), state, {...verified, enabled: true});
+}
+```
+
+Resolve the actor in authenticated server routes. Verify the external authorization result in the extension before passing the server-side configuration to the host. Keep secrets out of URLs, browser responses and logs. Connection setup, dashboard sign-in and task consent have separate lifecycles.
+
+Only the newest request for a space and channel remains active. The state expires in ten minutes. The initiating owner or administrator must have write access. Connections that bind an owner, private chat or supervisor require an owner with write access to all spaces, including for replacement and deletion. Completion and cancellation recheck the account, permissions and provider. Call `channelSetup.cancel(actor, target, state)` to abandon a flow. Manual configuration changes and deletion invalidate outstanding requests. The host applies the channel's save rules and returns `{configured, connected}`. Check connection status if the settings were saved but startup failed. Changing bot applications requires a new secret and removes the old application's linked credentials.
+
+### Channel extension interfaces
+
+- `admit(config, senderId, message)` receives the read-only inbound message, including its group or private context. Denied messages cannot start tasks or enter ambient batches.
+- Implement `resolveChat(config, spaceId, chatId)` to check bot membership. Return `{member, name?}` or null for an inconclusive lookup. An administration route can call `channelSetup.refreshGroup(actor, spaceId, channel, chatId)`. The host checks permissions and connection revision on both sides of the lookup.
+- `RichMessage` accepts a short `tag`, a native image `{key, alt}` or a link `{url, alt}`. URLs must use HTTPS and contain no credentials. Feishu displays links as buttons without fetching remote content. A timeline is an array of `{label, time?, detail?, badge?, items?}`.
+- For display-only group announcements, use `kind: 'message'` and `rich.groupCard: true` in `enqueue`. Include a complete plain text fallback. Reply buttons, forms and approval choices retain their private interaction restrictions.

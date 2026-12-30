@@ -1,4 +1,4 @@
-
+// Reclaim idle scratch space while retaining memory.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync, writeFileSync, mkdirSync, existsSync, utimesSync} from 'node:fs';
@@ -43,7 +43,7 @@ test('idle sessions lose their scratch and keep their memory; active ones are un
  for (const s of [recent, asleep]) assert.ok(existsSync(join(s, 'work/repo/a.bin')));
 });
 
-
+// Superseded scratch expires after one day, current generations after fourteen.
 test('superseded generations lose their scratch after a day; the newest generation keeps it', async () => {
  const old = session('co-b', 'chat9-g3', {status: 'complete', updated: daysAgo(2)});
  const fork = session('co-b', 'chat9-g4~p1', {status: 'complete', updated: daysAgo(2)});

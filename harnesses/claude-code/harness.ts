@@ -45,7 +45,11 @@ export function claudeStatus() {
   authMethod: a?.auth.authMethod || null, subscriptionType: a?.auth.subscriptionType || null, accountUpdated: a?.updated || null};
 }
 
-
+// "You've hit your 5-hour limit · resets 2am (<zone>)" / "resets 3:30pm" → ISO time two minutes after the next such
+// moment (configured time zone, which is also the zone the Claude process runs in).
+// "You've hit your limit · resets 6am (Asia/Shanghai)" (5-hour window) or, for the weekly limit,
+// "You've hit your weekly limit · resets Dec 12, 6am (Asia/Shanghai)". The weekly form carries a date; without it in
+// the pattern a weekly limit was not recognised at all.
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 const RESET_RE = /hit your .*limit.*resets\s+(?:([a-z]{3})[a-z]*\.?\s+(\d{1,2}),?\s+(?:at\s+)?)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)/i;
 export function usageReset(err: string, nowMs = Date.now()) {

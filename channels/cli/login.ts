@@ -3,6 +3,7 @@
 import {randomBytes, timingSafeEqual} from 'node:crypto';
 import {db, now, event, credential, saveCredential, setSetting} from '../../core/store.ts';
 import {startSession, authenticated} from '../../core/api/auth.ts';
+import {requireRole} from '../../core/auth/guard.ts';
 import {notifyOwner} from '../../core/conversation/collab.ts';
 import {AGENT} from '../../core/profile.mjs';
 import {fail, issueKey, perMinute, publicUrl} from './accounts.ts';
@@ -91,8 +92,9 @@ export function loginRoutes(app: any) {
   if (!['dashboard', 'bind', 'cli'].includes(purpose)) return reply.code(400).send({error: 'Invalid sign-in purpose'});
   // Binding the owner's Feishu account needs an existing dashboard session (a typed/same-site navigation carries it).
   if (purpose === 'bind' && !authenticated(req)) {
-   return reply.code(401).type('text/html').send(page('需要先登录看板', `请先用密码登录 ${AGENT} 看板，再打开这个链接绑定飞书。`));
+   return reply.code(401).type('text/html').send(page('需要先登录看板', `请先以所有者身份登录 ${AGENT} 看板，再打开这个链接绑定飞书。`));
   }
+  if (purpose === 'bind') requireRole(req, ['owner']);
   const code = String(req.query?.code || '');
   if (purpose === 'cli' && !cliLogins.has(code)) {
    return reply.code(400).type('text/html').send(page('Sign-in link expired', 'Run herald login again in your terminal.'));
@@ -126,8 +128,9 @@ export function loginRoutes(app: any) {
   states.delete(queryState);
   reply.header('set-cookie', oauthCookie('', 0));
   if (st.purpose === 'bind' && !authenticated(req)) {
-   return html('需要先登录看板', `请先用密码登录 ${AGENT} 看板，再完成飞书绑定。`, 401);
+   return html('需要先登录看板', `请先以所有者身份登录 ${AGENT} 看板，再完成飞书绑定。`, 401);
   }
+  if (st.purpose === 'bind') requireRole(req, ['owner']);
   if (!req.query?.code) return html('Cancelled', 'Feishu returned no authorization.', 400);
   let user;
   try {
@@ -140,6 +143,8 @@ export function loginRoutes(app: any) {
   const isOwner = !!c.ownerOpenId && user.openId === c.ownerOpenId;
 
   if (st.purpose === 'bind') {
+   if (!authenticated(req)) return html('登录已过期', '请重新登录后绑定。', 401);
+   requireRole(req, ['owner']);
    saveCredential('private', 'feishu_login', {...c, ownerOpenId: user.openId, ownerName: user.name});
    event('auth', `看板飞书登录已绑定：${user.name}`);
    return html('绑定完成', `以后用飞书（${esc(user.name)}）登录 ${AGENT} 看板。<a href="/">进入看板</a>`);
@@ -148,7 +153,7 @@ export function loginRoutes(app: any) {
    if (!isOwner) {
     setSetting('feishuLoginAttempt', {openId: user.openId, name: user.name, tenant: user.tenant, at: now()});
     event('auth', `飞书登录被拒绝：${user.name}（未绑定为本人）`);
-    const why = c.ownerOpenId ? `这个飞书账号不是 ${AGENT} 的主人` : '飞书登录还没绑定本人账号，请先用密码登录后绑定';
+    const why = c.ownerOpenId ? `这个飞书账号不是 ${AGENT} 的主人` : '飞书登录还没绑定本人账号，请先以所有者身份登录后绑定';
     return reply.redirect('/?login_error=' + encodeURIComponent(why));
    }
    startSession(reply);

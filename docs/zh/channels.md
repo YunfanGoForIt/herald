@@ -79,8 +79,9 @@ import type {Inbound, Received, RichMessage, ChannelContext} from '../../core/sd
 | 字段 | 签名 | 内核怎么用 |
 |---|---|---|
 | `react` | `(config, messageId, emoji?) => Promise<boolean>` | 用表情作为接单回执；寒暄（「好的」「谢谢」）只回表情，不跑模型。 |
+| `unreact` | `(config, messageId, emoji?) => Promise<boolean>` | 按回执撤销机器人自己的表情。 |
 | `greet` | `(text, isOwner) => string \| null` | 没有表情的平台：寒暄的固定回复（不跑模型），返回 `null` 保持安静。有 `react` 时不调用。 |
-| `admit` | `(config, senderId) => boolean` | 只有它放行的人能让 Herald 干活（本人总是放行）；其他人的消息只记录不回复。 |
+| `admit` | `(config, senderId, message) => boolean` | 只有它放行的人能让 Herald 干活（本人总是放行）；其他人的消息只记录不回复。 |
 | `typing` | `(config, origin) => void` | 建任务后显示「正在输入」。 |
 | `idempotentDelivery` | `boolean` | 同一条发件箱消息发两次也不会在平台上出现两次（比如每段带 uuid）。声明后，没有明确答复的发送会重试。 |
 | `threads` | `boolean` | 群里的回复挂在提问消息或它的话题下；否则在群里另发一条。 |
@@ -147,8 +148,8 @@ import type {Inbound, Received, RichMessage, ChannelContext} from '../../core/sd
 | 2 | 没在叫 Herald 的群消息先缓存，群里安静 90 秒（最多等 5 分钟）后合成一轮旁听 | |
 | 3 | 重复、补读、没在叫的消息到此为止（提到 Herald 或本人的除外，它们成为旁听） | |
 | 4 | 白名单：`admit` 不放行的非本人发送者只记录 | `admit` |
-| 5 | 监督机器人与本人的私聊、本人的全局入口群，归到私人场景 | `globalGroups` |
-| 6 | 原文追加到 `spaces/<场景>/archive/<日期>.jsonl`；组装任务 origin | `x.origin` |
+| 5 | 监督机器人与本人的私聊归到私人场景。个人模式的全局入口群也归到私人场景，团队模式的群聊保留原工作空间 | `globalGroups` |
+| 6 | 组装任务 origin，并将允许归档的原文追加到 `spaces/<场景>/archive/<日期>.jsonl`。团队私聊跳过归档 | `x.origin` |
 | 7 | 寒暄：回表情，否则固定回复或不回 | `react` / `greet` |
 | 8 | 对 Herald 提问、工作批准请求的回复，交回发起它的任务 | `replyTo` |
 | 9 | 本人对单项批准的回答（「批准 ab12cd」/「拒绝 ab12cd」，或引用请求只回是/否）、对扩展按钮消息的回答、在本会话里对等待中请求的「批准」：直接记录，不跑模型 | `replyTo`、`react` |
@@ -200,7 +201,105 @@ Herald 发出的每条消息（最终答复、`send_message`、通知、批准�
 - **私信本人**：没有监督机器人时，发给本人的消息 `origin = {chatId: null, openId: <ownerId>, ownerDM: true}`。平台能按 `openId` 私信就发；不能就抛 `refused(…)`，并且不要声明 `ownerDM`。
 - 读不出的附件不要让整条消息失败：在正文后面列出没发出去的文件名。
 - 平台的被动回复时间窗、消息长度上限，由通道自己处理。
-- `RichMessage = {title, tone?: 'info' | 'decide' | 'done' | 'fail' | 'warn', lines?, fields?: {label, value}[], more?: {title, lines}, links?: {label, url}[], note?}`。`body` 永远是完整文字；`rich` 只给人看。
+- `RichMessage = {title, tone?: 'info' | 'decide' | 'done' | 'fail' | 'warn', lines?, fields?: {label, value}[], more?: {title, lines}, links?: {label, url}[], note?, headline?, buttons?, form?, timeline?}`。`body` 永远是完整文字；`rich` 只给人看。
+
+## 在扩展中接收飞书文档评论和表单
+
+在飞书开放平台为机器人启用长连接，保留消息事件 `im.message.receive_v1`。在事件订阅中添加 `drive.notice.comment_add_v1`，在回调订阅中添加 `card.action.trigger`，发布应用配置。为机器人开通读取评论和回复的权限，并确认机器人能访问目标文档。
+
+以下是团队扩展 `review` 的服务端入口。将清单 `name` 设为 `review`，按 [扩展指南](extensions.md) 加载扩展。先将测试成员的飞书身份绑定到有该空间写权限的账号。该成员私聊机器人输入 `/review` 可以填写表单，也可以在文档划词评论中提及机器人。两种反馈都存入扩展自己的表。
+
+```ts
+import {channelMember, db, defineExtension, enqueue, requireSpaceAccess,
+ type CardSubmission, type ChannelEvent} from '@herald/sdk';
+
+function member(ev: ChannelEvent | CardSubmission) {
+ const actor = channelMember(ev);
+ if (!actor) return false;
+ requireSpaceAccess({actor}, ev.configSpace, 'write');
+ return true;
+}
+
+function save(ev: ChannelEvent | CardSubmission, key: string, text: string, quote = '') {
+ db.prepare('INSERT OR IGNORE INTO review_inputs VALUES(?,?,?,?,?,?)')
+  .run(ev.configSpace, ev.appId, key, ev.senderId, text, quote);
+}
+
+export default defineExtension({
+ migrations: [{version: 1, up(conn) {
+  conn.exec(`CREATE TABLE review_inputs(
+   space TEXT, app TEXT, source TEXT, sender TEXT, body TEXT, quote TEXT,
+   PRIMARY KEY(space, app, source))`);
+ }}],
+ inbound: {before(m, {origin}) {
+  if (origin.platform !== 'feishu' || !m.isPrivate || m.text !== '/review') return;
+  enqueue(origin, 'Review opened. You can also mention the bot in a document comment.', {
+   kind: 'notice',
+   rich: {
+    title: 'Review',
+    timeline: [{label: 'Opened', state: 'done'}, {label: 'Feedback', state: 'active'}],
+    form: {extension: 'review', action: 'feedback', submit: 'Send',
+     fields: [{name: 'note', label: 'Feedback', multiline: true, required: true}]},
+   },
+  });
+  return {drop: true};
+ }},
+ channels: {feishu: {
+  async onEvent(ev) {
+   if (ev.type !== 'document.comment' || !ev.data.mentioned || !ev.read || !member(ev)) return;
+   const {text, quote} = await ev.read();
+   save(ev, 'comment:' + ev.eventId, text, quote);
+  },
+  onSubmit(ev) {
+   if (ev.action === 'feedback' && member(ev)) save(ev, 'form:' + ev.outboxId, ev.values.note);
+  },
+ }},
+});
+```
+
+- **身份与权限**　连接提供 `platform`、`configSpace`、`appId` 和发起人的 `senderId`（飞书 Open ID），另有可选的 `tenantId`、`unionId`。示例用 `channelMember` 找到已绑定账号，并在保存前检查空间写权限。评论和表单独立于聊天指令，审批仍由本人点击原卡片或回复文字完成。
+- **文档评论**　`onEvent` 收到 `document.comment`，`data` 含 `fileToken`、`fileType`、`commentId`、可选的 `replyId` 和 `mentioned`。`read()` 按需以机器人身份读取这条评论或回复，`quote` 是划词原文。重连后可能再次收到同一事件，保存时可按 `eventId` 去重。
+- **表单与时间轴**　`form.extension` 指向处理提交的扩展名，`action` 区分用途。每个字段使用唯一的 `name`，可设置 `placeholder`、`required` 和 `multiline`。`timeline` 各项支持 `label`、`time`、`detail` 和 `state`（`done`、`active`、`pending`、`failed`）。用 `redrawSent(outboxId, rich, body)` 更新进度。群聊、附件消息或卡片被平台拒绝时，读者会看到纯文本 `body`。
+- **重试**　每张卡片接受一次提交。飞书通道先加密保存输入，随后调用对应扩展的 `onSubmit`。临时失败按指数退避，首次等待 30 秒，最多尝试 8 次，1 小时后不再重放。除 408、425、429 外的 HTTP 4xx 错误终止重试。处理完成或终止后清除输入。外部写入用 `outboxId` 作为幂等键。检查 `senderId`、会话和卡片版本后才会重放，变更接收人或表单时请新发卡片。
+- **表情**　用 `await channel.unreact?.(config, messageId, emoji)` 撤销机器人自己的表情，省略 `emoji` 使用接单表情。飞书按应用、消息和原始表情记录回执，重连后仍能撤销。成功时可以接着调用 `channel.react` 添加完成表情。
+
+开发新通道时，使用 `ctx.dispatchChannelEvent(event)` 分发事件，用 `ctx.submitCardForm(extension, submission)` 发送已校验的表单。连接自动补上平台、空间和应用标识。
+
+### 声明卡片能力和处理表单
+
+在扩展清单的 `requiresSdk` 中声明 `channel.rich` 和 `channel.form-options`。通过 `supportsCard(platform, ...features)` 检查通道声明，只有全部支持才返回 true。发送时使用由宿主提供的完整 origin。始终提供可独立阅读的正文，写清无法操作卡片时怎样继续。
+
+```ts
+import {enqueue, supportsCard, type RichMessage} from '@herald/sdk';
+
+const options = [{label:'North', value:'n'}, {label:'South', value:'s'}];
+const rich: RichMessage = {
+ title:'Plan', subtitle:'This week',
+ timeline:[{label:'Route', state:'active', badge:'Draft', items:['Lake', 'Hill']}],
+ form:{extension:'review', action:'plan', fields:[
+  {type:'select', name:'start', label:'Start', options, initial:'n', required:true},
+  {type:'multiSelect', name:'stops', label:'Stops', options, initial:['s']},
+  {type:'checkbox', name:'confirm', label:'I agree', required:true},
+  {name:'notes', label:'Notes', initial:'Route 1', multiline:true},
+ ]},
+};
+
+export function offer(origin: {platform:string; isPrivate:boolean}) {
+ const enabled = origin.isPrivate && supportsCard(origin.platform, 'subtitle', 'timeline', 'select', 'multiSelect', 'checkbox', 'text');
+ return enqueue(origin, 'Plan for this week. Reply with your route and stops.', {rich:enabled ? rich : undefined});
+}
+```
+
+字段类型 | 初始值 | 在 `onSubmit(ev)` 中读取
+--- | --- | ---
+`text`（默认） | 字符串 | `ev.values.notes`
+`select` | 一个选项值 | `ev.values.start`
+`multiSelect` | 选项值数组 | `ev.selections?.stops`
+`checkbox` | 布尔值 | `ev.checks?.confirm`
+
+一张表单最多 32 个字段，每个选择字段最多 100 个选项。字段名与同一字段内的选项值分别唯一。校验会拒绝未知字段、重复选择、类型错误及未声明的选项值。未提交的可选字段返回空字符串、空数组或 false。必选勾选项必须明确为 true。渠道用 `parseCardValues(form, input)` 校验回调，将其返回的字段合入 `ctx.submitCardForm` 的第二个参数。返回 null 时拒绝提交。提交前仍需按当前账号检查业务权限。
+
+通道在 `Channel.cards` 中列出可用的组件，包括表单字段类型、`subtitle`、`image`、`timeline`、`buttons`、`buttonLayout`。图片使用 `{key, alt, caption?}`，key 是已上传到目标平台的资源标识。按钮可用 `row` 或 `column` 排列。显式声明空数组时只投递正文。未声明的旧通道沿用自身渲染逻辑。缺少所需组件或表单定义无效时整张卡片降级为正文。更新卡片失败时 `redrawSent` 返回 false，保留原表单定义。
 
 ## 凭据与配置
 
@@ -482,3 +581,43 @@ curl -s -H 'authorization: Bearer 0123456789abcdef0123' -H 'content-type: applic
 - [ ] 密钥字段列在 `config.secrets`；自定义 `save` 校验输入，字段为空时保留原密钥。
 - [ ] 有 `web/index.tsx` 且只引用 `web/sdk.ts`；`scripts/check` 输出 `check: OK`。
 - [ ] 如有平台工具，在 `run` 里用 `must()` 查权限，`risk()` 如实返回。
+
+## 独立渠道和接入向导
+
+扩展可为现有渠道添加授权向导。新平台也可以在独立目录中实现 `channel.ts`，默认导出 `defineChannel(...)`。将名称与目录一致的 `channel.json` 和可选的 `web/index.tsx` 放在同一目录。在宿主根目录执行以下命令。
+
+```sh
+export HERALD_CHANNELS=/absolute/path/to/channels
+node scripts/sdk.mjs check-channel "$HERALD_CHANNELS"
+pnpm exec vite build
+```
+
+服务启动时使用相同的 `HERALD_CHANNELS`。可指定单个渠道目录或其父目录。默认拒绝重名。替换内置渠道时，在构建与启动环境都设置 `HERALD_REPLACE_CHANNELS`，以逗号分隔要替换的渠道 ID，每个 ID 必须恰好匹配一个外部目录。扩展的 `slots.channelSetup` 组件接收 `{spaceId, channel}`，可在目标连接卡片里显示按钮、扫码或授权步骤。其他渠道返回 null。请在清单的 `requiresSdk` 中列出所需的 `channel.external`、`channel.setup`。
+
+```ts
+import {channelSetup, type Actor, type ChannelSetupTarget} from '@herald/sdk';
+
+function target(spaceId: string): ChannelSetupTarget {
+ return {spaceId, channel: 'sample', provider: 'device'};
+}
+
+export function begin(actor: Actor, spaceId: string) {
+ return channelSetup.begin(actor, target(spaceId));
+}
+
+export function complete(actor: Actor, spaceId: string, state: string,
+ verified: {appId: string; appSecret: string}) {
+ return channelSetup.finish(actor, target(spaceId), state, {...verified, enabled: true});
+}
+```
+
+在已登录的服务端路由中获取 actor。扩展负责核验平台授权结果，完成后将服务端取得的配置交给宿主。不要把密钥放进 URL、浏览器响应或日志。连接向导与管理员登录、任务授权分别管理。
+
+同一空间和渠道仅保留最后一次请求，state 有效期为十分钟。发起者须为该空间可写的所有者或管理员。涉及所有者身份、私人会话或主管机器人时，只有具备全部空间写权限的所有者可以配置、换绑或撤销。完成或取消时重新校验账号、权限和接入方式。`channelSetup.cancel(actor, target, state)` 终止接入。手工改配或删除连接也会使旧请求失效。`finish` 复用渠道保存规则，返回 `{configured, connected}`。若已保存但未连接，可检查连接状态后重新启动。切换机器人应用时需要新密钥，旧应用的关联凭据会被清除。
+
+### 渠道扩展接口
+
+- `admit(config, senderId, message)` 接收只读消息，支持分别判断群聊、私聊和话题。未获准的消息不会进入任务或合并旁听队列。
+- 渠道可实现 `resolveChat(config, spaceId, chatId)` 确认机器人是否在群中，返回 `{member, name?}`，无法确认时返回 null。管理路由通过 `channelSetup.refreshGroup(actor, spaceId, channel, chatId)` 调用。宿主在查询前后校验权限和连接版本。
+- `RichMessage` 支持短标签 `tag`、原生图片 `{key, alt}` 或链接 `{url, alt}`。链接只接受无凭据的 HTTPS 地址，飞书将它呈现为按钮，宿主不代为下载。时间轴是 `{label, time?, detail?, badge?, items?}[]`。
+- 面向群的只读通知可在 `enqueue` 中指定 `kind: 'message'` 和 `rich.groupCard: true`。附上完整纯文本正文。含回复按钮、表单或审批选择的消息继续使用原有的私聊权限。

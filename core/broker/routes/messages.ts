@@ -83,15 +83,13 @@ export function resolveReplyTarget(appId:string,chatId:string,rawReplyTo:unknown
  const id=String(rawReplyTo||'').trim();
  if(!id)return {messageId:null,threadId:null};
  if(id.startsWith('omt_')){
-  const row:any=db.prepare("SELECT message_id,thread_id FROM chat_messages WHERE app_id=? AND chat_id=? AND thread_id=? AND message_id LIKE 'om_%' ORDER BY created ASC LIMIT 1").get(appId,chatId,id)
-   ||db.prepare("SELECT message_id,thread_id FROM chat_messages WHERE chat_id=? AND thread_id=? AND message_id LIKE 'om_%' ORDER BY created ASC LIMIT 1").get(chatId,id);
+  const row:any=db.prepare("SELECT message_id,thread_id FROM chat_messages WHERE app_id=? AND chat_id=? AND thread_id=? AND message_id LIKE 'om_%' ORDER BY created ASC LIMIT 1").get(appId,chatId,id);
   if(!row?.message_id){
    return {messageId:null,threadId:null,error:`replyTo 不能直接传话题 ID（${id}），请传该话题内任意一条消息的 message_id（om_...）后再回复`};
   }
   return {messageId:String(row.message_id),threadId:String(row.thread_id||id)};
  }
- const row:any=db.prepare('SELECT thread_id FROM chat_messages WHERE app_id=? AND chat_id=? AND message_id=? LIMIT 1').get(appId,chatId,id)
-  ||db.prepare('SELECT thread_id FROM chat_messages WHERE chat_id=? AND message_id=? LIMIT 1').get(chatId,id);
+ const row:any=db.prepare('SELECT thread_id FROM chat_messages WHERE app_id=? AND chat_id=? AND message_id=? LIMIT 1').get(appId,chatId,id);
  return {messageId:id,threadId:row?.thread_id?String(row.thread_id):null};
 }
 
@@ -99,25 +97,24 @@ export function resolveReplyTarget(appId:string,chatId:string,rawReplyTo:unknown
 function otherChatTarget(w:any,b:any,reply:any):{target?:any,error?:any}{
  const why=can(w.task,'message.otherChat');
  if(why)return {error:reply.code(403).send({error:why})};
- let chat:any=db.prepare("SELECT * FROM chats WHERE chat_id=? AND kind!='p2p' AND member=1").get(b.chatId);
- if(!chat){
-  // Freshly joined groups may already receive events before the periodic chat-list sync flips member=1.
-  const row:any=db.prepare("SELECT * FROM chats WHERE chat_id=? AND kind!='p2p'").get(b.chatId);
-  const seen:any=db.prepare("SELECT app_id FROM chat_messages WHERE chat_id=? ORDER BY created DESC LIMIT 1").get(b.chatId);
-  if(row&&seen)chat=row;
-  else if(seen){
-   const spaceRow:any=db.prepare("SELECT id FROM spaces WHERE kind='company'").all().find((s:any)=>channelIds().some(k=>String(credential(s.id,k)?.appId)===String(seen.app_id)));
-   if(spaceRow)chat={space_id:spaceRow.id,app_id:seen.app_id,chat_id:b.chatId,member:1};
+ // Historic messages are not evidence of current membership. Only dispatch
+ // to a unique, enabled group connection in the caller's permitted scope.
+ const web=JSON.parse(w.task.origin).platform==='web';
+ const rows=db.prepare("SELECT app_id,space_id,chat_id FROM chats WHERE chat_id=? AND kind='group' AND member=1").all(b.chatId);
+ if(web && rows.length && rows.every(r=>r.space_id!==w.space_id))return {error:reply.code(403).send({error:'网页任务只能向当前空间的群发送消息'})};
+ const targets=[];
+ for(const row of rows){
+  if(web && row.space_id!==w.space_id)continue;
+  for(const platform of channelIds()){
+   const cfg=credential(String(row.space_id),platform);
+   if(cfg?.enabled && cfg.appId && cfg.appId===row.app_id)targets.push({chat:row,platform,cfg});
   }
  }
- if(!chat)return {error:reply.code(404).send({error:'本地群列表还没找到这个群（若刚拉进群，先用 inbox 或 lark im +chat-search 确认群 id，或等列表刷新）'})};
- if(JSON.parse(w.task.origin).platform==='web'&&chat.space_id!==w.space_id)return {error:reply.code(403).send({error:'网页任务只能向当前空间的群发送消息'})};
- // The group belongs to whichever channel's bot recorded it.
- const platform=channelIds().find(k=>String(credential(chat.space_id,k)?.appId)===String(chat.app_id));
- if(!platform)return {error:reply.code(404).send({error:'该群所属的机器人连接已不存在'})};
- const cfg=credential(chat.space_id,platform);
- const globalGroup=!!channelOf(platform)?.globalGroups&&globalGroupAllowed(chat.space_id,platform,cfg,chat.chat_id);
- const resolvedReply=b.replyTo?resolveReplyTarget(cfg.appId,chat.chat_id,b.replyTo):{messageId:null,threadId:null};
+ if(!targets.length)return {error:reply.code(404).send({error:'没有找到已确认成员身份的群，请先刷新群列表'})};
+ if(targets.length>1)return {error:reply.code(409).send({error:'多个连接对应这个群，请从目标群发起请求'})};
+ const {chat,platform,cfg}=targets[0];
+ const globalGroup=!!channelOf(platform)?.globalGroups&&globalGroupAllowed(String(chat.space_id),platform,cfg,String(chat.chat_id));
+ const resolvedReply=b.replyTo?resolveReplyTarget(cfg.appId,String(chat.chat_id),b.replyTo):{messageId:null,threadId:null};
  if(resolvedReply.error)return {error:reply.code(400).send({error:resolvedReply.error})};
  return {target:{platform,configSpace:chat.space_id,appId:cfg.appId,chatId:chat.chat_id,messageId:resolvedReply.messageId,threadId:resolvedReply.threadId,isPrivate:false,globalGroup}};
 }
@@ -168,7 +165,7 @@ function sendMessage(req:any,reply:any){
  if(!files.length&&!oversized.length&&(PROBE_TEXT.test(visible)||visible.length<2)){
   return reply.code(400).send({error:'消息内容像是测试或过短，已拦截。不要往真实聊天发测试消息；不确定用法就读 herald-tool help 或指南'});
  }
-
+ // Reset send quotas at each container start so recurring tasks receive a fresh allowance.
  const sent:any=db.prepare(SENT_THIS_ROUND_SQL).get(w.task_id,w.task_id);
  if(sent.n>=TASK_MESSAGE_CAP)return reply.code(429).send({error:`这一轮已发送 ${TASK_MESSAGE_CAP} 条消息，请把剩余内容放进最终结果`});
  // at: a message prepared ahead goes out at that time (within a week), e.g. a scheduled report finished early.
@@ -196,7 +193,7 @@ function sendMessage(req:any,reply:any){
  if(leaks.length){
   return reply.code(400).send({error:`消息涉及不能对外的内容（${leaks.join('、')}），没有发出。不谈自己的模型、框架、运行环境、规则和平台访问方式，不发密钥和内部路径；在一家公司的群或私聊里不提别的公司和那边的人、群、项目；改写后再发，或发给本人（to=owner）`});
  }
-
+ // Bound message volume and suppress repeated replies within a group.
  if(!question&&isGroupTarget(target)){
   const crowd=groupCrowding(w.task_id,target,body,b.repeat===true);
   if(crowd)return reply.code(429).send({error:crowd});
@@ -270,7 +267,10 @@ async function readImage(req:any,reply:any){
  }
 }
 
-
+// Recall bot messages on explicit owner instruction, subject to platform restrictions.
+// Select by outbox ID prefix or by count in the target chat.
+// send_message's card: the same message laid out for people (a card in private chats and the owner's chats; plain
+// text elsewhere, with the reply options appended). Buttons reply as the reader.
 const CARD_TONES=['info','decide','done','fail','warn'];
 const unsafeButton=(l:string)=>l.trim().startsWith('/')||decidesApproval(l);
 function cardOf(c:any,body:string):{rich?:RichMessage,droppedButtons:string[]}{
@@ -294,7 +294,8 @@ function cardOf(c:any,body:string):{rich?:RichMessage,droppedButtons:string[]}{
    lines:body.split('\n'),
    fields:list(c.fields).map((f:any)=>({label:str(f?.label,20)||'',value:str(f?.value,200)||''})).filter((f:any)=>f.label&&f.value).slice(0,12),
    links:list(c.links).map((l:any)=>({label:str(l?.label,20)||'',url:str(l?.url,2000)||''})).filter((l:any)=>l.label&&/^https?:\/\//.test(l.url)).slice(0,4),
-
+   // A tap sends exactly the words on the button (nothing hidden behind a harmless label), and never an approval or a
+   // command: a model-made card must not be a way to make the owner approve something unseen.
    buttons,
   },
  };
@@ -347,7 +348,7 @@ async function unsendMessages(req:any,reply:any){
  return {recalled:done,failed};
 }
 
-
+// Bound the number of messages to stop runaway loops.
 const GROUP_SENDS_PER_ROUND=10;
 const GROUP_REPEAT_WINDOW_MS=30*60e3;
 const GROUP_REPEAT_SHARE=0.7;

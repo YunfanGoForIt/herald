@@ -1,7 +1,8 @@
 // Role-based access control (RBAC) helpers for multi-user / team mode.
 // Personal mode populates a synthetic `owner` actor so every route check passes seamlessly.
 import {db} from '../store.ts';
-import {profile} from '../profile.mjs';
+import {IS_TEAM} from '../profile.mjs';
+import {sharedTurn, sharedDataAllowed} from '../team/threads.ts';
 import {pluginAuthorize} from '../extension-hooks.ts';
 
 export type ActorRole = 'owner' | 'admin' | 'member' | 'guest';
@@ -22,14 +23,25 @@ export function normalizeRole(raw: unknown): ActorRole {
 }
 
 /** Whether the dashboard has completed initial administrator setup. */
-export function personalOnboarded(): boolean {
- return !!db.prepare('SELECT id FROM admin').get();
+export function dashboardInitialized(): boolean {
+ return !!db.prepare("SELECT id FROM admin UNION ALL SELECT id FROM users WHERE id='owner' LIMIT 1").get();
 }
 
-export function isTeamMode(): boolean {
- const p = profile as any;
- return p?.mode === 'team' || p?.IS_TEAM === true || process.env.HERALD_MODE === 'team';
+/** @deprecated Kept for extensions checking administrator setup. Use dashboardInitialized(). */
+export const personalOnboarded = dashboardInitialized;
+
+/** Personal welcome flows are independent of administrator setup and isolated per account. */
+export function personalOnboardingComplete(userId = 'owner'): boolean {
+ return !!db.prepare("SELECT 1 FROM users WHERE id=? AND json_extract(meta,'$.onboardingComplete')=1").get(userId);
 }
+
+export function completePersonalOnboarding(userId = 'owner'): boolean {
+ const result = db.prepare(`UPDATE users SET meta=json_set(meta,'$.onboardingComplete',json('true'))
+  WHERE id=? AND status='active' AND coalesce(json_extract(meta,'$.onboardingComplete'),0)<>1`).run(userId);
+ return result.changes === 1;
+}
+
+export const isTeamMode = () => IS_TEAM;
 
 export function spacesForUser(userId: string, role: string): string[] {
  const r = normalizeRole(role);
@@ -61,6 +73,16 @@ export function requireRole(req: any, roles: ActorRole[]): Actor {
  return actor;
 }
 
+/** Changes to the account that speaks for the owner affect the entire instance. */
+export function requireFullOwner(req: unknown): Actor {
+ const actor = requireRole(req,['owner']);
+ const spaces = new Set(writableSpaces(actor));
+ if (!actor.isOwner || db.prepare('SELECT id FROM spaces').all().some(row => !spaces.has(String(row.id)))) {
+  throw httpError(403,'需要拥有全部工作空间权限的所有者');
+ }
+ return actor;
+}
+
 /** Plugins may narrow assigned permissions. Both list and record reads use the same scope. */
 export function readableSpaces(actor: Actor): string[] {
  return actor.spaces.filter(spaceId => pluginAuthorize(actor, 'space.read', {spaceId}) !== false);
@@ -81,7 +103,7 @@ export function requireSpaceAccess(req: any, spaceId: string, level: 'read' | 'w
  const id = String(spaceId || '').trim();
  if (!id) throw httpError(400, '缺少空间标识');
  const manager = actor.role === 'owner' || actor.role === 'admin';
- if ((!manager && !actor.spaces.includes(id)) || pluginAuthorize(actor, 'space.read', {spaceId: id}) === false) {
+ if (!actor.spaces.includes(id) || pluginAuthorize(actor, 'space.read', {spaceId: id}) === false) {
   throw httpError(403, '无权访问该空间');
  }
  if (level === 'write') {
@@ -109,11 +131,15 @@ export function taskVisibility(actor: Actor, alias = 'tasks'): {sql: string; par
  const spaceScope = `${alias}.space_id IN (${spaces.map(() => '?').join(',')})`;
  if (actor.isOwner) return {sql: spaceScope, params: spaces};
  const o = `${alias}.origin`;
- const scope = `${spaceScope} AND json_extract(${o},'$.ownerAnswerId') IS NULL
+ // The task API carries the full prompt and events. Peers use only the chat projection.
+ const scope = `${spaceScope}
+  AND (coalesce(json_extract(${o},'$.sharedThread'),0)=0 OR (${sharedTurn(alias)} AND ${sharedDataAllowed(alias)}))
+  AND json_extract(${o},'$.ownerAnswerId') IS NULL
   AND NOT (coalesce(json_extract(${o},'$.answeredByOwner'),0) AND ${alias}.prompt LIKE '本人回复了你此前提出的问题。%')`;
  if (actor.role === 'admin') {
-  const sql = `(${scope} AND (json_extract(${o}, '$.webThread') IS NULL OR
-    (json_extract(${o}, '$.webThread') <> 'main' AND json_extract(${o}, '$.userId')=?))
+  const sql = `(${scope} AND coalesce(json_extract(${o}, '$.webThread'),'') <> 'main'
+   AND ((coalesce(json_extract(${o}, '$.platform'),'') <> 'web' AND json_extract(${o}, '$.webThread') IS NULL)
+    OR json_extract(${o}, '$.userId')=?)
    AND COALESCE(json_extract(${o}, '$.ownerDM'), 0)=0
    AND COALESCE(json_extract(${o}, '$.privateOnly'), 0)=0
    AND COALESCE(json_extract(${o}, '$.isPrivate'), 0)=0)`;
@@ -140,7 +166,7 @@ export function requireTaskAccess(req: any, task: {id: string; space_id: string;
  const actor = requireSpaceAccess(req, task.space_id, level);
  if (actor.isOwner) return actor;
  const origin = JSON.parse(task.origin);
- if (actor.role !== 'admin' && level === 'write' && (origin.platform !== 'web' || origin.userId !== actor.userId)) {
+ if ((actor.role !== 'admin' || origin.sharedThread) && level === 'write' && (origin.platform !== 'web' || origin.userId !== actor.userId)) {
   throw httpError(403, '只能操作自己的任务');
  }
  const visible = taskVisibility(actor);

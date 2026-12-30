@@ -4,8 +4,9 @@
 // message came from. What differs between platforms is declared here as capabilities.
 import {mountIsolated} from './isolate.ts';
 import {requireCompatible} from './version.ts';
-import {existsSync, readdirSync, readFileSync} from 'node:fs';
-import {join, resolve} from 'node:path';
+import {readFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {bundledDirs, channelDirs, validChannelId} from './extension-paths.ts';
 import {pathToFileURL} from 'node:url';
 import type {FastifyInstance} from 'fastify';
 import type {Inbound} from './conversation/collab.ts';
@@ -20,12 +21,53 @@ export type Received = {
  hasFiles?: boolean,
  /** Called once the message is recorded (fresh: first time seen). */
  recorded?: (row: any, fresh: boolean) => void,
+ /** A persisted, single-use reply. Wait for dispatch and resume an interrupted delivery with this outbox id. */
+ durableReply?: string,
+};
+type Connection = {platform: string; configSpace: string; appId: string};
+type ChannelSender = {senderId: string; tenantId?: string; unionId?: string};
+/** A bot-visible event. The sender is a platform identity, with no implied local role or grant. */
+export type ChannelEvent = Readonly<Connection & ChannelSender & {
+ type: string; eventId: string; data: Readonly<Record<string, unknown>>;
+ /** Fetch just this event's text and quoted passage, where supported, using the bot's access. */
+ read?: () => Promise<{text: string; quote?: string}>;
+}>;
+type Option = {label: string; value: string};
+export type CardField = {name: string; label: string; required?: boolean} & (
+ | {type?: 'text'; initial?: string; multiline?: boolean; placeholder?: string}
+ | {type: 'select'; options: Option[]; initial?: string; placeholder?: string}
+ | {type: 'multiSelect'; options: Option[]; initial?: string[]; placeholder?: string}
+ | {type: 'checkbox'; initial?: boolean}
+);
+export type CardForm = {extension: string; action: string; submit?: string; fields: CardField[]};
+export type CardFeature = 'subtitle' | 'image' | 'timeline' | 'buttons' | 'buttonLayout' | NonNullable<CardField['type']>;
+export type TimelineItem = {
+ label: string; time?: string; detail?: string; badge?: string; items?: string[];
+ state?: 'done' | 'active' | 'pending' | 'failed';
+};
+type CardValues = {
+ /** Text and single-select fields. A missing optional field is an empty string. */
+ values: Readonly<Record<string, string>>;
+ selections?: Readonly<Record<string, readonly string[]>>;
+ checks?: Readonly<Record<string, boolean>>;
+};
+/** One submission per card. Deduplicate external side effects by outboxId across process restarts. */
+export type CardSubmission = Readonly<Connection & ChannelSender & CardValues & {
+ outboxId: string; messageId: string; chatId: string; action: string;
+}>;
+export {parseCardValues} from './conversation/card-fields.ts';
+export type ChannelHooks = {
+ onEvent?: (event: ChannelEvent) => void | Promise<void>;
+ /** Called only for the form naming this extension. Throw for a failed submission. Each connector defines retry limits. */
+ onSubmit?: (form: CardSubmission) => void | Promise<void>;
 };
 export type ChannelContext = {
  /** Hand a received message to the core's pipeline. */
  receive: (m: Inbound, x: Received) => Promise<void>,
  /** Connection status shown on the scene's card and in events. */
  status: (text: string) => void,
+ dispatchChannelEvent: (ev: Omit<ChannelEvent, keyof Connection>) => Promise<void>,
+ submitCardForm: (extension: string, submission: Omit<CardSubmission, keyof Connection>) => Promise<void>,
 };
 
 /** A message's structured form, beside its plain text (outbox.rich). A channel that can render it (Feishu cards) shows
@@ -33,6 +75,13 @@ export type ChannelContext = {
  *  fail, warn. fields: key facts as label and value; more: a list folded away by default; links: opened as buttons. */
 export type RichMessage = {
  title: string,
+ subtitle?: string,
+ tag?: string,
+ /** Explicitly allow a display-only card in a group. Interactive callbacks stay private. */
+ groupCard?: boolean,
+ /** Native resources render inline. HTTPS references are links and never fetched by the host. */
+ image?: {alt: string; caption?: string} & ({key:string; url?:never} | {url:string; key?:never}),
+ buttonLayout?: 'row' | 'column',
  tone?: 'info' | 'decide' | 'done' | 'fail' | 'warn',
  lines?: string[],
  fields?: {label: string, value: string}[],
@@ -43,6 +92,9 @@ export type RichMessage = {
  headline?: string,
  /** Reply buttons: a tap sends `reply` as the reader's own message (as if typed), so the conversation goes on. */
  buttons?: {label: string, reply: string}[],
+ timeline?: TimelineItem[],
+ /** A form is delivered only to its named extension, separately from replies and approvals. */
+ form?: CardForm,
 };
 
 /** What deliver throws when the platform answered and refused the message (bad receiver, no permission, content
@@ -68,16 +120,22 @@ export interface Channel {
  /** Sending the same outbox row again never posts it twice (Feishu: the uuid of each piece), so a send that got no answer
   *  (timeout, 5xx, rate limit) is retried a few times instead of being left for the owner to check. */
  idempotentDelivery?: boolean;
+ /** Supported rich components. The plain body remains authoritative on fallback. */
+ cards?: readonly CardFeature[];
  /** Redraw a card this bot sent from the outbox row as it is now (its rich form changed); absent: cannot. */
  redraw?(config: any, messageId: string, o: any): Promise<void>;
  /** Take back a message this bot sent (absent: the platform cannot, or not yet here). */
  unsend?(config: any, messageId: string): Promise<void>;
  /** A reaction as the pick-up signal (absent: the platform has none). */
- react?(config: any, messageId: string, emoji?: string): Promise<boolean>;
+ react?(config: any, messageId: string, emoji?: string): Promise<boolean | string>;
+ /** Confirm the bot's membership in one group. A null answer is inconclusive. */
+ resolveChat?(config:any, space:string, chatId:string):Promise<{member:boolean;name?:string}|null>;
+ /** Remove this bot's own reaction, defaulting to its pick-up signal. */
+ unreact?(config: any, messageId: string, emoji?: string): Promise<boolean>;
  /** Without reactions: a canned answer to a greeting (no model run), or null to stay silent. */
  greet?(text: string, isOwner: boolean): string | null;
  /** Only these senders may start work (others are recorded, not answered). */
- admit?(config: any, senderId: string): boolean;
+ admit?(config: any, senderId: string, message: Readonly<Inbound>): boolean;
  /** A "typing…" signal while Herald works. */
  typing?(config: any, origin: any): void;
  /** Group replies attach to the asking message or its topic (otherwise a reply is a plain message to the chat). */
@@ -109,10 +167,15 @@ export interface Channel {
 }
 export type LoadedChannel = Channel & {dir: string};
 
-const ROOT = resolve('channels');
+
 const channels = new Map<string, LoadedChannel>();
 export const allChannels = () => [...channels.values()];
 export const channelOf = (id: string | null | undefined) => (id && channels.get(id)) || null;
+/** A channel capability describes its renderer. Group policy or size limits may still require plain text. */
+export function supportsCard(platform: string, ...features: CardFeature[]): boolean {
+ const cards = channelOf(platform)?.cards;
+ return !!cards?.length && features.every(feature => cards.includes(feature));
+}
 /** Channels whose bots use the shared bot form (App ID/Secret, owner, private chat, supervisor). */
 export const botChannels = () => allChannels().filter(c => c.config.save === 'bot').map(c => c.id);
 /** Channel ids, for credential lookups (kinds). */
@@ -120,11 +183,12 @@ export const channelIds = () => [...channels.keys()];
 
 /** Loads channels/<id>/channel.ts (with channel.json). */
 export async function loadChannels() {
- const dirs = existsSync(ROOT) ? readdirSync(ROOT, {withFileTypes: true}).filter(d => d.isDirectory() && existsSync(join(ROOT, d.name, 'channel.ts'))).map(d => join(ROOT, d.name)) : [];
- for (const dir of dirs) {
+ for (const dir of channelDirs(bundledDirs('channel'))) {
   try {
    const manifest = JSON.parse(readFileSync(join(dir, 'channel.json'), 'utf8'));
    const id = dir.split('/').pop()!;
+   if (channels.has(id)) throw new Error('渠道标识已注册');
+   if (!validChannelId(id)) throw new Error('渠道标识无效或保留');
    if (manifest.name !== id || !/^\d+\.\d+\.\d+/.test(String(manifest.version))) throw new Error('channel.json 要有 name（= 文件夹名）和 version（x.y.z）');
    const warn = requireCompatible(manifest);
    if (warn) console.warn(`[channel ${id}] ${warn}`);

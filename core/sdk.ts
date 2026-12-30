@@ -21,16 +21,16 @@ export {AGENT, ORG, TAGLINE, resolvedAgentName, OWNER, OWNER_FULL, TZ, TZ_LABEL,
 export {kbWrite, workspaceOf, sessionHome, ensureDirIn, readFileIn, writeFileIn, attachmentsFor, openFileIn, taskRoots} from './sdk/data.ts';
 
 // ---- auth: actor resolution, team RBAC guards, auth providers
-export {getActor, setActor, requireRole, requireSpaceAccess, requireTaskAccess, spacesForUser, readableSpaces, writableSpaces, taskVisibility, normalizeRole, isTeamMode, personalOnboarded, isAdminId, authProviders, publicAuthProviders, pluginAuthorize} from './sdk/auth.ts';
-export type {Actor, ActorRole} from './sdk/auth.ts';
+export {taskAuthorization, getActor, setActor, requireRole, requireFullOwner, requireSpaceAccess, requireTaskAccess, spacesForUser, readableSpaces, writableSpaces, taskVisibility, normalizeRole, isTeamMode, dashboardInitialized, personalOnboarded, personalOnboardingComplete, completePersonalOnboarding, isAdminId, authProviders, publicAuthProviders, pluginAuthorize} from './sdk/auth.ts';
+export type {Actor, ActorRole, TaskAuthorizationWait} from './sdk/auth.ts';
 
 // ---- permissions (core/access): who asks, where data may flow, what a task may do, single approvals
 export {can, must, authorizedWork, taskAuthority, requestSource, ownerSpoke, ownerApproved, ownerSeat, ownerPrivateSeat, ownerReleased, disclosable, taint, delegatedTask, memberConfig, ownerOverview, taskAudience, tierOf, hookOrigin, fromHook, readableScopes, writableScopes, requireApproval, fingerprint, grantCovers, grantWrite, defineCapabilities, ownerAsked, ownerAlias, taskOrigin} from './sdk/access.ts';
 export type {Audience, CliTier, RequestSource, TaskAuthority, Capability} from './sdk/access.ts';
 
 // ---- messaging: channels, outbound queue, inbound flush, choices, history
-export {enqueue, ownerDestination, notifyOwner, tokenStats, isOwnerDestination, record, registerChat, defineChannel, channelOf, channelTool, refused, receiptReminder, restartConnectors, redrawSent, flushInbound, EARLIER_MS, earlierMessages, defineChoiceKind, choiceKind, choiceState, choicesOf} from './sdk/messaging.ts';
-export type {Inbound, Channel, ChannelContext, Received, RichMessage, Choice, ChoiceKind, ChoiceState} from './sdk/messaging.ts';
+export {enqueue, ownerDestination, notifyOwner, tokenStats, isOwnerDestination, record, registerChat, defineChannel, channelSetup, supportsCard, parseCardValues, channelOf, channelTool, refused, receiptReminder, restartConnectors, redrawSent, flushInbound, EARLIER_MS, earlierMessages, defineChoiceKind, choiceKind, choiceState, choicesOf} from './sdk/messaging.ts';
+export type {Inbound, Channel, ChannelSetupTarget, ChannelContext, Received, RichMessage, ChannelHooks, ChannelEvent, CardSubmission, CardForm, CardFeature, CardField, TimelineItem, Choice, ChoiceKind, ChoiceState} from './sdk/messaging.ts';
 
 // ---- runtime: tasks, broker, secrets, prompts, CLI, kernel events
 export {recorded, taskCreate, kick, brokerURL, ownerInbox, changedBy, secret, redact, runExtensionTool, emitCoreEvent, runtimeFacts, extensionRouteTask, extensionSelectHarness, runPluginMigrations, registerTaskRole, taskRoleMeta, taskRoles, sceneWith, systemFor, sessionSystem, lineDiff, updateNote, cliUserOf, guestForwards, HERALD_VERSION, satisfies} from './sdk/runtime.ts';
@@ -45,3 +45,7 @@ export {
 
 // ---- versioned contracts between installed extensions
 export {defineService, getService, requireService, listServices, type ExtensionService} from './sdk/services.ts';
+
+// ---- team context, scoped collaboration, execution profiles and SDK compatibility
+export {teamContext, teamPolicy, saveTeamPolicy, currentChannelRecipient, channelMember, bindChannelMember, unbindChannelMember, actorForUserId, refreshActor, activeSkillActor, skillDestinations, managedSkillSpaces, validateSkillMarkdown, listPersonalSkills, readPersonalSkill, savePersonalSkill, removePersonalSkill, publishSpaceSkill, spaceSkillExists, effectiveCacheTtlMs, parseExecutionConfig, executionProviders, executionProfiles, executionCredentialKind, executionRelay, executionProfileStatus, webChat, teamTasks, hookLimits, SDK_FEATURES, supportsSdk} from './sdk/team.ts';
+export type {ExecutionUsage, ExecutionCandidate, ExecutionSelection, TeamContext, TeamPolicy, ChannelIdentity, SkillTask, CacheTtlContext, TaskRouteContext, TaskRoute, ExecutionConfig, ExecutionProfile, ExecutionProvider, WebChatThread, WebChatMessage, WebChatInput, WebChatDelivery, TeamTaskSummary, TaskQuery, WebTaskRequest, SdkFeature} from './sdk/team.ts';

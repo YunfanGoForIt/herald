@@ -13,7 +13,7 @@ import {readFileSync,existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {randomBytes} from 'node:crypto';
 import {root,event,getSetting} from '../store.ts';
-import {sessionHome} from '../container/files.ts';
+import {sessionHome,workspaceOf} from '../container/files.ts';
 import {profile,OWNER,AGENT} from '../profile.mjs';
 import {ownerApproved,ownerSpoke} from '../access/index.ts';
 import {enqueue} from '../conversation/collab.ts';
@@ -88,7 +88,7 @@ export async function gitRemoteTool(w:any,b:any){
  const env=['-e','HOME=/tmp','-e',`GIT_SSH_COMMAND=${ssh}`,'-e','GIT_CONFIG_GLOBAL=/dev/null','-e','GIT_CONFIG_NOSYSTEM=1','-e','GIT_TERMINAL_PROMPT=0','-e','GIT_ASKPASS=/bin/false','-e','SSH_ASKPASS=/bin/false','-e',`GIT_CONFIG_COUNT=${forced.length}`,...forced.flatMap(([k,v],n)=>['-e',`GIT_CONFIG_KEY_${n}=${k}`,'-e',`GIT_CONFIG_VALUE_${n}=${v}`]),
   '-e',`ACTION=${action}`,'-e',`URL=${url}`,'-e',`DEST=${dir}`,'-e',`REF=${ref}`,'-e',`PATHS=${paths.join('\n')}`];
  const key=readFileSync(join(KEYS,'id_ed25519'),'utf8'),hosts=existsSync(join(KEYS,'known_hosts'))?readFileSync(join(KEYS,'known_hosts'),'utf8'):'';
- const mounts=['-v',`${sessionHome(w.task)}:/session:rw`,'-v',`${join(root,'spaces',w.task.space_id,'workspace')}:/workspace:${w.task.mode==='work'||action==='sync'?'rw':'ro'}`];
+ const mounts=['-v',`${sessionHome(w.task)}:/session:rw`,'-v',`${workspaceOf(w.task)}:/workspace:${w.task.mode==='work'||action==='sync'?'rw':'ro'}`];
  const script=`umask 077; mkdir -p ${tmp} && cat > ${tmp}/id && printf '%s' "$1" > ${tmp}/known_hosts && shift || exit 1
 umask 002
 if [ "$ACTION" = sync ]; then

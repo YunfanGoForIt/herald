@@ -1,6 +1,7 @@
+import {chatAdmission} from '../../team/policy.ts';
 // Inbound message routing pipeline: hooks, small-talk filter, approvals/questions, slash commands, and task dispatch.
 import {db, event, now, collabSettings} from '../../store.ts';
-import {OWNER} from '../../profile.mjs';
+import {IS_TEAM, OWNER} from '../../profile.mjs';
 import {
  record, chatContext, enqueue, ownerCommand, decide, approvalWords, rejectWords, agentBudgetOk, sessionBase, trivialKind, canContinueChat,
  markHandled, currentChatBranch, type Inbound,
@@ -25,17 +26,30 @@ const TASK_PREFIX = /^\/任务\s+/;
 export async function receive(channel: Channel, configSpace: string, config: any, m: Inbound, x: Received) {
  const c = config;
  if (!m.messageId || !m.chatId) return;
- const {row, fresh, repliedTo, implicitThread} = record(configSpace, c.appId, m, x.self, c.ownerId || '');
+ const recorded = record(configSpace, c.appId, m, x.self, c.ownerId || '');
+ const {row, fresh, implicitThread} = recorded;
+ let {repliedTo} = recorded;
  x.recorded?.(row, fresh);
+ // A persisted card tap may already have been recorded when the server stopped. Only resume the same
+ // unanswered private reply. Resolve the quote again so question and approval rules stay in force.
+ if (!fresh && x.durableReply && m.isPrivate && m.replyTo && !row.handled && !row.task_id &&
+     row.space_id === configSpace && row.chat_id === m.chatId && row.sender_id === m.senderId && row.reply_to === m.replyTo) {
+  repliedTo = db.prepare(`SELECT * FROM outbox WHERE id=? AND platform_message_id=? AND status='sent'
+    AND json_extract(origin,'$.appId')=? AND (json_extract(origin,'$.chatId')=? OR
+    (json_extract(origin,'$.ownerDM')=1 AND json_extract(origin,'$.openId')=?))`)
+    .get(x.durableReply, m.replyTo, c.appId, m.chatId, m.senderId);
+  if (db.prepare("SELECT 1 FROM tasks WHERE json_extract(origin,'$.cardTap')=? LIMIT 1").get(x.durableReply)) return;
+ }
  const ambient = fresh && !m.backfill && !row.addressed && !row.implicit && !m.isPrivate && !m.system && m.senderId !== x.self;
- if (ambient) ambientCollect(configSpace, channel, c, m, row);
- if (!fresh || m.backfill || !(row.addressed || (row.implicit && collabSettings().implicitReplies))) return;
+ if (!fresh && !repliedTo) return;
  const implicit = !row.addressed, isOwner = !!c.ownerId && m.senderId === c.ownerId;
- if (channel.admit && !isOwner && !channel.admit(c, m.senderId)) {
-  markHandled(row.id, 'ignored');
-  event('collab', `${channel.label}里有未授权的用户发来消息（${m.senderId.slice(0, 8)}…），没有回复`, configSpace);
+ if (channel.admit && !isOwner && m.senderId !== x.self && !channel.admit(c, m.senderId, m)) {
+  markHandled(row.id, 'denied');
+  if (!ambient) event('collab', `${channel.label}里有未授权的用户发来消息（${m.senderId.slice(0, 8)}…），没有回复`, configSpace);
   return;
  }
+ if (ambient) return ambientCollect(configSpace, channel, c, m, row);
+ if (m.backfill || !(row.addressed || (row.implicit && collabSettings().implicitReplies))) return;
  const privateEntry = isSupervisor(configSpace, channel.id, c.appId) && m.isPrivate && isOwner && !!c.privateChatId && m.chatId === c.privateChatId;
  const globalGroup = !!channel.globalGroups && !m.isPrivate && globalGroupAllowed(configSpace, channel.id, c, m.chatId);
  const space = privateEntry || globalGroup ? 'private' : configSpace;
@@ -48,12 +62,25 @@ export async function receive(channel: Channel, configSpace: string, config: any
   }
   return;
  }
- if (!(isOwner && m.isPrivate && repliedTo?.kind === 'ask')) archiveMessage(space, channel, c, m);
  const origin = {
   platform: channel.id, configSpace, appId: c.appId, senderId: m.senderId, senderName: m.senderName, senderType: m.senderType,
   chatId: m.chatId, messageId: m.messageId, threadId: m.threadId || null, isPrivate: m.isPrivate, globalGroup, isOwner, selfId: x.self,
-  ...(implicitThread ? {implicitThread: true} : {}), ...(x.origin || {}),
+  ...(implicitThread ? {implicitThread: true} : {}), ...(x.origin || {}), ...(x.durableReply ? {cardTap: x.durableReply} : {}),
  };
+ const memberDirect = !isOwner && m.senderType !== 'app';
+ if (IS_TEAM && memberDirect) {
+  try {
+   const decision = chatAdmission(configSpace, {platform:channel.id, appId:c.appId, senderId:m.senderId});
+   Object.assign(origin,{teamAdmission:decision.delegated?'delegated':'review',teamUserId:decision.userId});
+  } catch (error:any) {
+   if (error.statusCode !== 403) throw error;
+   markHandled(row.id,'denied');
+   if (!implicit) enqueue(origin,error.message,{kind:'notice'});
+   return;
+  }
+ }
+ // Private member conversations never enter the space-wide message archive.
+ if (!(m.isPrivate && (IS_TEAM || (isOwner && repliedTo?.kind === 'ask')))) archiveMessage(space, channel, c, m);
  const command0 = nudged(c.appId, m) || m.text.trim();
  const hookRes = await inboundBefore({...m, text: command0}, {channel, configSpace, space, origin, isOwner, row, repliedTo, implicit});
  if (hookRes?.drop) {
@@ -162,16 +189,15 @@ export async function receive(channel: Channel, configSpace: string, config: any
   budgetDrop(channel, c, m, row, configSpace);
   return;
  }
- const memberDirect = !isOwner && m.senderType !== 'app';
- const delegated = memberDirect;
+ const delegated = memberDirect && (origin as any).teamAdmission !== 'review';
  if (!implicit) void channel.react?.(c, m.messageId);
  const CONTINUATION_RE = /^(直接|继续|开始|用这|改一下|按这|再|补|顺便|还有|好的|行|可以|对|是的|嗯)/;
  const linkOnly = (id: string) => db.prepare('UPDATE chat_messages SET task_id=? WHERE id=?').run(id, row.id);
  const item: BurstItem = {command, origin, link: linkOnly, continued: repliedTo?.task_id || null};
- const key = JSON.stringify([space, channel.id, c.appId, m.chatId, m.threadId, m.senderType, m.senderId, isOwner]);
- burstCollect(key, item, async (items) => {
+ const key = JSON.stringify([space, channel.id, c.appId, m.chatId, m.threadId, m.senderType, m.senderId, isOwner, (origin as any).teamUserId, delegated]);
+ const dispatch = async (items: BurstItem[]) => {
   const requested = items.some(i => TASK_PREFIX.test(i.command));
-  const work = isOwner || requested || delegated;
+  const work = isOwner || requested || memberDirect;
   const prompt = items.map(i => i.command.replace(TASK_PREFIX, '')).join('\n\n');
   const last = items[items.length - 1], at = last.origin;
   const incoming = delegated ? {...at, delegated: true} : at;
@@ -181,7 +207,7 @@ export async function receive(channel: Channel, configSpace: string, config: any
   const quotes = [...new Set(items.map(i => i.continued).filter(Boolean))];
   const quoted: any = quotes.length === 1 && db.prepare('SELECT id,origin,mode,approved,space_id,session_key FROM tasks WHERE id=?').get(quotes[0]!);
   const sessionKey = canContinueChat(source, quoted) && currentChatBranch(quoted) ? quoted.session_key : null;
-  if (work && !requested && at.chatId && prompt.length <= 3000 && (!quotes.length || sessionKey)) {
+  if (work && approved && !requested && at.chatId && prompt.length <= 3000 && (!quotes.length || sessionKey)) {
    const active: any = db.prepare(`SELECT id,origin,mode,approved,space_id,session_key FROM tasks WHERE space_id=? AND mode='work' AND status='running'
     AND json_extract(origin,'$.appId')=? AND json_extract(origin,'$.chatId')=?
     AND json_extract(origin,'$.senderId')=? AND (? IS NULL OR id=?)
@@ -208,7 +234,7 @@ export async function receive(channel: Channel, configSpace: string, config: any
   );
   for (const i of items) i.link(id);
   channel.typing?.(c, at);
-  const granted = work && !isOwner && !delegated ? await startGranted(id, space) : '';
+  const granted = work && !isOwner && !delegated && !memberDirect ? await startGranted(id, space) : '';
   if (granted) enqueue(at, `按${OWNER}的预先授权「${granted}」直接开始（${id.slice(0, 8)}）。`, {taskId: id, kind: 'notice'});
   if (work && !isOwner && !delegated && !granted) {
    enqueue(at, `已记录请求，等待${OWNER}批准（${id.slice(0, 8)}）。`, {taskId: id, kind: 'notice'});
@@ -216,5 +242,8 @@ export async function receive(channel: Channel, configSpace: string, config: any
    const who = `${m.senderName || m.senderId}${m.senderType === 'app' ? '（agent）' : ''}`;
    announceRequest(id, who, where, prompt, {space: configSpace, kind: channel.id, config: c});
   }
- });
+ };
+ // The channel can acknowledge a durable reply only once it has left the in-memory burst buffer.
+ if (x.durableReply) await dispatch([item]);
+ else burstCollect(key, item, dispatch);
 }

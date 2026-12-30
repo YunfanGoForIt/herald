@@ -7,7 +7,7 @@ import {db, root} from '../store.ts';
 import {type LoadedHarness} from '../harness.ts';
 import {join} from 'node:path';
 import {readFileIn} from '../container/files.ts';
-import {COLD_KEEP_TOKENS, sessionBase, sessionKeyFor} from '../conversation/chats.ts';
+import {coldContextTokens, sessionBase, sessionKeyFor} from '../conversation/chats.ts';
 import {rotateSession} from '../store.ts';
 export function inheritNotes(fromHome:string,home:string){
  try{
@@ -18,7 +18,7 @@ export function inheritNotes(fromHome:string,home:string){
 // Generation number of a rotated session folder ('<key>-g<n>', or '<thread key>-r<n>' in a topic thread); 0 for the first one.
 const ROTATED=/-([gr])(\d+)$/;
 const generation=(dir:string)=>Number(dir.match(ROTATED)?.[2])||0;
-export function prepareSessionHome(space:string,sessionKey:string,h?:LoadedHarness|null){
+export function prepareSessionHome(space:string,sessionKey:string,h?:LoadedHarness|null,sessionScope?:string){
  const home=join(root,'spaces',space,'sessions',sessionKey),freshHome=!existsSync(home);
  mkdirSync(home,{recursive:true,mode:0o770});
  chownSync(home,10001,10001);
@@ -26,7 +26,7 @@ export function prepareSessionHome(space:string,sessionKey:string,h?:LoadedHarne
  chmodSync(home,0o770);
  // A fork starts from the busy conversation it branched off: same notes, and a harness that can fork its native session
  // (Claude's --fork-session) resumes the parent's.
- const forkFrom=sessionKey.includes('~')&&!h?.hasSession(home,sessionKey)?sessionKey.slice(0,sessionKey.lastIndexOf('~')):null;
+ const forkFrom=sessionKey.includes('~')&&!h?.hasSession(home,sessionKey,sessionScope)?sessionKey.slice(0,sessionKey.lastIndexOf('~')):null;
  const sessions=join(root,'spaces',space,'sessions');
  if(forkFrom&&freshHome)inheritNotes(join(sessions,forkFrom),home);
  // A rotated session keeps the conversation notes of the previous generation.
@@ -43,21 +43,20 @@ export function prepareSessionHome(space:string,sessionKey:string,h?:LoadedHarne
 }
 // A task that could not start but is still queued waits this long before the next attempt.
 
-
-const COLD_MS=60*60e3;
-const LAST_RUN_SQL="SELECT usage,updated FROM tasks WHERE session_key=? AND usage IS NOT NULL AND mode!='distill' ORDER BY updated DESC LIMIT 1";
+// Rotate large cold conversations and preserve continuity through notes and handoff.
+// Forks of a busy conversation keep the cached prefix.
+const LAST_RUN_SQL="SELECT usage,updated,executor,execution_profile,execution_provider,execution_role FROM tasks WHERE session_key=? AND usage IS NOT NULL AND mode!='distill' ORDER BY updated DESC LIMIT 1";
 export function freshenColdSession(t:any){
  const key=String(t.session_key||'');
  if(!key||key.includes('~')||t.mode==='distill')return;
  const last:any=db.prepare(LAST_RUN_SQL).get(key);
- if(!last||Date.now()-Date.parse(last.updated)<COLD_MS)return;
- let context=0;
- try{context=Number(JSON.parse(last.usage).contextTokens)||0;}catch{}
- if(context<=COLD_KEEP_TOKENS)return;
-
+ if(!last)return;
+ // Use the same generation counter as sessionKeyFor. Non-chat keys receive a suffix.
  let origin:any={};
  try{origin=JSON.parse(t.origin||'{}');}catch{}
  const base=sessionBase(t.space_id,origin);
+ const context=coldContextTokens(t.space_id,key,last,!!base);
+ if(!context)return;
  let next='';
  if(base){
   rotateSession(base);

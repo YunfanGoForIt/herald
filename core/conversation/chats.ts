@@ -1,7 +1,8 @@
 // Chats and what is heard in them: registerChat, record (store a chat message and decide whether it is addressed to
 // Herald, for the owner, or overheard), chatContext (recent history for the model), and which conversation a chat maps
 // to (sessionBase, sessionKeyFor). Part of the collab facade (collab.ts).
-import {db, event, hash, collabSettings, rotateSession, sessionGeneration} from '../store.ts';
+import {db, event, hash, collabSettings, getSetting, rotateSession, sessionGeneration} from '../store.ts';
+import {cacheWindow} from './cache-ttl.ts';
 import {OWNER, profile, localTime} from '../profile.mjs';
 import {sourceOf, taskAuthority, taskOrigin} from '../access/authority.ts';
 const OWNER_NAMES=new Set([OWNER,profile.owner?.nickname,...(profile.owner?.aliases||[])].filter(Boolean).map((x:string)=>x.toLowerCase()));
@@ -91,10 +92,10 @@ export function record(space:string,appId:string,m:Inbound,botOpenId:string,owne
 const CONTEXT_LINE_MAX=700;
 const CONTEXT_RECENT_MAX=14000;
 const CONTEXT_THREAD_MAX=6000;
-const RECENT_SQL='SELECT * FROM chat_messages WHERE app_id=? AND chat_id=? AND created<=? AND created>? ORDER BY created DESC LIMIT ?';
-const THREAD_SQL='SELECT * FROM (SELECT * FROM chat_messages WHERE app_id=? AND chat_id=? AND thread_id=? ORDER BY created DESC LIMIT 29) '
- +'UNION SELECT * FROM (SELECT * FROM chat_messages WHERE app_id=? AND chat_id=? AND thread_id=? ORDER BY created LIMIT 1) ORDER BY created';
-const THREAD_INC_SQL='SELECT * FROM chat_messages WHERE app_id=? AND chat_id=? AND thread_id=? AND created<=? AND created>? ORDER BY created DESC LIMIT 29';
+const RECENT_SQL='SELECT * FROM chat_messages WHERE app_id=? AND chat_id=? AND handled IS NOT \'denied\' AND created<=? AND created>? ORDER BY created DESC LIMIT ?';
+const THREAD_SQL='SELECT * FROM (SELECT * FROM chat_messages WHERE app_id=? AND chat_id=? AND handled IS NOT \'denied\' AND thread_id=? ORDER BY created DESC LIMIT 29) '
+ +'UNION SELECT * FROM (SELECT * FROM chat_messages WHERE app_id=? AND chat_id=? AND handled IS NOT \'denied\' AND thread_id=? ORDER BY created LIMIT 1) ORDER BY created';
+const THREAD_INC_SQL='SELECT * FROM chat_messages WHERE app_id=? AND chat_id=? AND handled IS NOT \'denied\' AND thread_id=? AND created<=? AND created>? ORDER BY created DESC LIMIT 29';
 
 // One message as the model sees it: time, (topic,) sender name and open_id, text.
 function contextLine(r:any,tag=false){
@@ -130,7 +131,8 @@ export function chatContext(appId:string,chatId:string,beforeIso:string,threadId
 export function sessionBase(space:string,origin:any){
  if(!origin?.chatId||(origin.implicit&&!origin.escalated))return '';
  const thread=origin.threadId?[origin.threadId]:[];
- const parts=[space,origin.platform,origin.appId,origin.chatId,!!origin.isPrivate,!!origin.globalGroup,...thread];
+ const account=origin.isPrivate && origin.teamAdmission ? [{userId:origin.teamUserId ?? null, senderId:origin.senderId}] : [];
+ const parts=[space,origin.platform,origin.appId,origin.chatId,!!origin.isPrivate,!!origin.globalGroup,...thread,...account];
  return hash(JSON.stringify(parts)).slice(0,24);
 }
 // A public quote identifies the message, not who may continue a worker or its private branch.
@@ -142,7 +144,7 @@ export function canContinueChat(source: any, target: any): boolean {
  if (a.ownerApproved || b.ownerApproved || a.approvedOperation || b.approvedOperation || a.test || b.test) return false;
  if (a.ownerAnswerId || b.ownerAnswerId || a.answeredByOwner || b.answeredByOwner) return false;
  if (source.session_key?.startsWith('listen-') || target.session_key?.startsWith('listen-')) return false;
- return a.chatId === b.chatId && a.appId === b.appId && a.platform === b.platform && a.senderId === b.senderId
+ return a.chatId === b.chatId && a.appId === b.appId && a.platform === b.platform && a.senderId === b.senderId && a.teamUserId === b.teamUserId
   && !!a.isPrivate === !!b.isPrivate && !!a.globalGroup === !!b.globalGroup && !!a.isOwner === !!b.isOwner
   && (a.senderType === 'app') === (b.senderType === 'app')
   && taskAuthority(source) === taskAuthority(target);
@@ -152,42 +154,43 @@ const THREAD_SESSION_SQL=`SELECT t.session_key k FROM chat_messages m JOIN outbo
  AND t.mode!='distill' AND t.session_key IS NOT NULL AND t.session_key NOT GLOB 'listen-*'
  AND json_extract(t.origin,'$.appId')=m.app_id AND json_extract(t.origin,'$.chatId')=m.chat_id
  AND json_extract(t.origin,'$.platform')=? AND json_extract(t.origin,'$.senderId')=?
+ AND json_extract(t.origin,'$.teamUserId') IS ?
  AND NOT coalesce(json_extract(t.origin,'$.implicit'),0) AND NOT coalesce(json_extract(t.origin,'$.escalated'),0)
  AND NOT coalesce(json_extract(t.origin,'$.ownerApproved'),0)
  AND NOT coalesce(json_extract(t.origin,'$.answeredByOwner'),0) AND json_extract(t.origin,'$.approvedOperation') IS NULL
  AND NOT EXISTS(SELECT 1 FROM tasks history WHERE history.session_key=t.session_key AND history.space_id=t.space_id
   AND coalesce(history.taint,'[]') NOT IN ('','[]'))
  ORDER BY m.created LIMIT 1`;
-
-const CACHE_WARM_MS=60*60e3;
+// Rotate only large sessions whose prompt cache has gone cold.
 export const COLD_KEEP_TOKENS=60000;
-function coldAndBig(last:any){
- if(['queued','scheduled','running'].includes(last.status))return false;
- if(Date.now()-Date.parse(last.updated)<Math.max(CACHE_WARM_MS,collabSettings().episodeMinutes*60e3))return false;
+export function coldContextTokens(space:string,key:string,last:any,chat:boolean){
  let context=0;
  try{context=Number(JSON.parse(last.usage||'{}').contextTokens)||0;}catch{}
- return context>COLD_KEEP_TOKENS;
+ if(context<=COLD_KEEP_TOKENS)return 0;
+ const cache=cacheWindow(key,space,last);
+ // Preserve an explicit minimum episode length, including on a scheduled chat wake.
+ const minimum=chat?(getSetting('collab',{})?.episodeMinutes||0)*60e3:0;
+ return !cache.warm&&cache.ageMs>=minimum?context:0;
 }
 export const sessionKeyFor=(space:string,origin:any,fallback:string)=>{
  // Overheard rounds run in an isolated lightweight session so they stay on the cheap listen model,
  // never serialize behind main-chat tasks, and never disturb the main conversation's prompt cache.
  if(origin?.implicit&&!origin?.escalated)return 'listen-'+String(fallback||'').slice(0,12);
  const base=sessionBase(space,origin);
-
- if(origin?.threadId&&origin.senderId){
-  const r:any=db.prepare(THREAD_SESSION_SQL).get(origin.threadId,origin.appId,origin.chatId,space,origin.platform,origin.senderId);
-  if(r?.k){
-   const g=base?sessionGeneration(base):0;
-   return g?`${r.k}-r${g}`:r.k;
-  }
- }
+ // Resume a topic in its current generation. The first reply supplies only the base key.
  if(!base)return fallback;
+ const thread=origin?.threadId&&origin.senderId
+  ?db.prepare(THREAD_SESSION_SQL).get(origin.threadId,origin.appId,origin.chatId,space,origin.platform,origin.senderId,origin.teamUserId ?? null)?.k
+  :null;
  const key=()=>{
   const g=sessionGeneration(base);
+  if(thread)return g?`${thread}-r${g}`:String(thread);
   return g?`${base}-g${g}`:base;
  };
- const last:any=db.prepare("SELECT status,updated,usage FROM tasks WHERE session_key=? ORDER BY updated DESC LIMIT 1").get(key());
- if(last&&coldAndBig(last))rotateSession(base);
+ const current=key();
+ const last:any=db.prepare("SELECT status,updated,usage,executor,execution_profile,execution_provider,execution_role FROM tasks WHERE session_key=? ORDER BY updated DESC LIMIT 1").get(current);
+ if(!last||['queued','scheduled','running'].includes(last.status)||!coldContextTokens(space,current,last,true))return current;
+ rotateSession(base);
  return key();
 };
 export const local=(iso:string)=>localTime(iso);

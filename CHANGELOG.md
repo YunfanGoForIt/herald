@@ -8,6 +8,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-30
+
+### Added
+
+- **Shared conversations.** Invite members, bind channel identities to workspace accounts and pin conversations. Each turn uses its own execution session with a limited history of published messages. Personal skills stay in private conversations.
+- **Model routing and usage.** Assign execution profiles by workspace and role. Extensions can choose among eligible profiles, observe token costs and cache hits, and tune the cache lifetime. OpenCode and Pi support profiles. Custom harnesses can also use the Gemini relay.
+- **Authorization and channels.** Extensions can pause a task for external consent and resume it after verification. Channels can provide a setup wizard, declare card capabilities and handle forms. Feishu adds document comments, timelines, selection fields and retryable card submissions.
+- **SDK tooling.** Run `node scripts/sdk.mjs features` to inspect host capabilities. Declare required interfaces with `requiresSdk`, validate independent channels with `check-channel` and load them with `HERALD_CHANNELS`. The SDK includes task and conversation APIs, scoped skill directories and opt-in examples.
+
+### Changed
+
+- Team group chats retain their workspace policy. Connections that bind the owner, a private chat or the supervisor require an owner with write access to all spaces.
+- Extensions can request larger webhook limits when the deployment explicitly permits them. Existing limits remain in effect by default.
+
+### Fixed
+
+- **CLI.** `herald status <id> --json -t <seconds>` now includes `timedOut: true` in the latest snapshot when the wait expires, even after receiving progress. The client exits with code 124 and the task keeps running.
+- Recheck permissions after queueing and before retries. Rebinding a channel account invalidates stale form submissions.
+- Keep invalid requests from pausing a model profile for other users. Preserve reasoning token counts across streaming updates.
+
 ## [0.2.0] - 2026-12-30
 
 ### Added
@@ -203,7 +223,8 @@ First public release.
 
 - The dashboard and server messages are in Chinese; strings are not yet extracted for translation.
 
-[Unreleased]: https://github.com/jgwy/herald/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/jgwy/herald/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/jgwy/herald/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/jgwy/herald/compare/v0.1.8...v0.2.0
 [0.1.8]: https://github.com/jgwy/herald/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/jgwy/herald/compare/v0.1.6...v0.1.7

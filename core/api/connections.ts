@@ -7,7 +7,8 @@ import {restartConnectors} from '../conversation/connectors.ts';
 import {allChannels, channelOf} from '../channel.ts';
 import {profile} from '../profile.mjs';
 import {isSupervisor} from '../access/index.ts';
-import {requireRole} from '../auth/guard.ts';
+import {requireFullOwner, requireRole, requireSpaceAccess} from '../auth/guard.ts';
+import {configureChannel, invalidateSetup, merge} from '../conversation/channel-setup.ts';
 
 import type {FastifyInstance} from 'fastify';
 const fail = (message: string, statusCode: number) => Object.assign(new Error(message), {statusCode});
@@ -40,15 +41,19 @@ type ConfigKind = string;
 const known = (kind: string) => !!channelOf(kind) || !!CORE_KINDS[kind];
 const LABEL = (kind: string) => channelOf(kind)?.appName || CORE_KINDS[kind]?.label || kind;
 /** Fields that are write-only: stored, never returned. */
-const SECRETS = (kind: string) => channelOf(kind)?.config.secrets || CORE_KINDS[kind]?.secrets || [];
+const SECRETS = (kind: string) => {
+ const config = channelOf(kind)?.config;
+ return config?.save === 'bot' ? [...new Set(['appSecret', ...config.secrets])] : config?.secrets || CORE_KINDS[kind]?.secrets || [];
+};
 
 /** Validates that the scene exists and has this connector; returns the scene id and kind. */
 function configTarget(req: any): {space: string, kind: ConfigKind, name: string} {
  const space = getSpace(req.params.space);
  if (!space) throw fail('场景不存在', 404);
  const kind = req.params.kind;
+ requireSpaceAccess(req, space.id, req.method === 'GET' ? 'read' : 'write');
  if (!known(kind)) throw fail('连接类型不存在', 404);
- if (kind === 'feishu_login') { if (space.id !== 'private') throw fail('飞书登录应用只在私人场景配置', 400); return {space: space.id, kind, name: space.name}; }
+ if (kind === 'feishu_login') { if (req.method !== 'GET') requireFullOwner(req); if (space.id !== 'private') throw fail('飞书登录应用只在私人场景配置', 400); return {space: space.id, kind, name: space.name}; }
  if (!space.connectors.includes(kind)) throw fail(`「${space.name}」没有${LABEL(kind)}连接`, 400);
  return {space: space.id, kind, name: space.name};
 }
@@ -64,48 +69,35 @@ app.get('/api/config/:space/:kind', async (req: any) => {
   : kind === 'gitlab' && !c ? {defaults: {baseUrl: !gitlabHost || /^https?:\/\//.test(gitlabHost) ? gitlabHost : 'https://' + gitlabHost, proxy: profile.network.intranetProxy || ''}} : {};
  if (!c) return {configured: false, ...extra};
  // Secrets are write-only; supervisor is derived from settings; the two group-mode fields are retired constants.
- const hidden = [...SECRETS(kind), 'supervisor', 'globalGroupMode', 'groupDisclosure', 'ownerOpenId'];
- const safe = Object.fromEntries(Object.entries(c).filter(([k]) => !hidden.includes(k)));
+ const secrets = SECRETS(kind);
+ const hidden = new Set([...secrets, 'supervisor', 'globalGroupMode', 'groupDisclosure', 'ownerOpenId']);
+ const view = await channelOf(kind)?.configView?.(space, c, req.query?.refresh === '1');
+ const safe = Object.fromEntries(Object.entries({...c,...view}).filter(([k]) => !hidden.has(k)));
  return {
   ...safe,
   configured: true,
   updated: (db.prepare('SELECT updated FROM credentials WHERE space_id=? AND kind=?').get(space, kind) as any)?.updated,
-  saved: SECRETS(kind).filter(k => !!c[k]),
+  saved: secrets.filter(k => !!c[k]),
   ...(channelOf(kind)?.config.save === 'bot' ? {supervisor: isSupervisor(space, kind, c.appId)} : {}),
-  ...(await channelOf(kind)?.configView?.(space, c, req.query?.refresh === '1') || {}),
   ...extra,
  };
 });
 
 // Every field is optional on update: a missing field keeps its saved value (an empty secret also keeps the saved one).
-const platformSchema = z.object({
- appId: z.string().trim().min(1).max(100).optional(),
- appSecret: z.string().max(1000).optional(),
- ownerId: z.string().trim().max(200).optional(),
- privateChatId: z.string().trim().max(200).optional(),
- listenChats: z.array(z.string().trim().min(1).max(200)).max(100).optional(),
- supervisor: z.boolean().optional(),
- enabled: z.boolean().optional(),
-});
 const gitlabSchema = z.object({
  baseUrl: z.string().url().optional(),
  token: z.string().max(500).optional(),
  proxy: z.string().max(300).regex(/^(|(https?|socks5h?):\/\/[^\s]+)$/).optional(),
  enabled: z.boolean().optional(),
 });
-/** Merges the update into the saved value: undefined and empty-string secrets keep what was there. */
-function merge(old: any, update: any, secrets: string[]) {
- const out = {...old};
- for (const [k, v] of Object.entries(update)) {
-  if (v === undefined || (secrets.includes(k) && v === '')) continue;
-  out[k] = v;
- }
- return out;
-}
-
 app.put('/api/config/:space/:kind', async (req: any, reply) => {
- requireRole(req, ['owner', 'admin']);
+ const actor = requireRole(req, ['owner', 'admin']);
  const {space, kind} = configTarget(req);
+ const channel = channelOf(kind);
+ if (channel) {
+  await configureChannel(actor, space, channel, req.body);
+  return {ok:true};
+ }
  const old = credential(space, kind) || {};
 
  if (kind === 'gitlab') {
@@ -114,15 +106,6 @@ app.put('/api/config/:space/:kind', async (req: any, reply) => {
   if (!body.token) return reply.code(400).send({error: '请填写个人访问令牌'});
   saveCredential(space, kind, body);
   event('config', 'GitLab 配置已保存', space);
-  return {ok: true};
- }
-
- // A channel with its own rules (e.g. WeChat: the token comes from the QR login).
- const ch = channelOf(kind);
- if (ch && ch.config.save !== 'bot') {
-  saveCredential(space, kind, ch.config.save(old, req.body));
-  event('config', `${ch.label}连接设置已保存`, space);
-  await restartConnectors(space, kind);
   return {ok: true};
  }
 
@@ -139,34 +122,19 @@ app.put('/api/config/:space/:kind', async (req: any, reply) => {
   return {ok: true};
  }
 
- // A channel's bot (the shared bot form: Feishu, QQ, …).
- const p = platformSchema.parse(req.body);
- const wasSupervisor = !!old.appId && isSupervisor(space, kind, old.appId);
- const {supervisor: requested, ...update} = p;
- const body = merge({ownerId: '', privateChatId: '', listenChats: [], enabled: false}, merge(old, update, SECRETS(kind)), []);
- delete body.supervisor;
- if (!body.appId) return reply.code(400).send({error: '请填写 App ID'});
- if (old.appId && body.appId !== old.appId && !p.appSecret) return reply.code(400).send({error: '更换应用时请同时填写新的 App Secret'});
- if (!body.appSecret) return reply.code(400).send({error: '请填写 App Secret'});
- const supervisor = requested ?? wasSupervisor;
- if (supervisor && !body.privateChatId) return reply.code(400).send({error: '设为全局入口时，需要本人私聊会话 ID'});
-
- saveCredential(space, kind, body);
- if (supervisor) setSetting('supervisor', {spaceId: space, kind, appId: body.appId});
- else if (wasSupervisor) setSetting('supervisor', null);
- event('config', `${LABEL(kind)}机器人配置已保存`, space);
- await restartConnectors(space, kind);
- return {ok: true};
+ throw fail('连接类型不存在',404);
 });
 
 app.delete('/api/config/:space/:kind', async (req: any) => {
  requireRole(req, ['owner', 'admin']);
  const {space, kind} = configTarget(req);
  const old = credential(space, kind);
- // A bot's Feishu CLI login and pending user authorization belong to that app and go with it.
+ if (channelOf(kind) && (old?.ownerId || old?.privateChatId || (old?.appId && isSupervisor(space,kind,old.appId)))) requireFullOwner(req);
+ // Linked credentials belong to the application being removed.
  const kinds = [kind, ...(channelOf(kind)?.config.linked || [])];
  for (const k of kinds) db.prepare('DELETE FROM credentials WHERE space_id=? AND kind=?').run(space, k);
  if (channelOf(kind)) {
+  invalidateSetup(space,kind);
   if (old?.appId && isSupervisor(space, kind, old.appId)) setSetting('supervisor', null);
   const live = getSetting('connections', {}) || {};
   delete live[`${space}:${kind}`];

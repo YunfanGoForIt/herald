@@ -1,8 +1,9 @@
+import {teamContext} from './team/context.ts';
 // The points where the core asks extensions: tools and MCP servers, owner actions and friend ops, prompt text,
 // sections, container extras, connectors, status lines, outbound rewrites and routes. Part of the extensions facade
 // (extensions.ts).
 import {failedPlugins, mountIsolated, onPluginFailed} from './isolate.ts';
-import {existsSync, readdirSync, readFileSync} from 'node:fs';
+import {lstatSync, readdirSync, readFileSync} from 'node:fs';
 import {channelOf} from './channel.ts';
 import {join, resolve} from 'node:path';
 import {type FastifyInstance} from 'fastify';
@@ -11,6 +12,8 @@ import {configDir} from './profile.mjs';
 import {taskAudience, type Audience} from './access/who.ts';
 import {savedDataDirs} from './ext-store.ts';
 import {extensionReady} from './extension-start.ts';
+import {builtinRole} from './tasks/role.ts';
+import type {CacheTtlContext, TaskRoute, TaskRouteContext} from './extension-types.ts';
 import {RESERVED, extensions, fail, mcpTools, tools, unregister} from './extension-loader.ts';
 import {type AuthProvider, type BrokerContext, CORE_CONNECTORS, type ConnectorDef, type CoreEvent, type TaskEvent, type HeraldExtension, type PromptTask, type Setting, type Worker} from './extension-types.ts';
 const visible = (tool: {audience?: Audience[]}, a: Audience) => (tool.audience || ['owner', 'member']).includes(a);
@@ -103,7 +106,27 @@ export const extensionGuides = () => extensions.flatMap(e => (e.guides || []).ma
 
 /** Skill folders shipped by extensions: extensions/<name>/skills/<skill>/SKILL.md. */
 export function extensionSkills() {
- return extensions.flatMap(e => { const d = join(e.dir, 'skills'); return existsSync(d) ? readdirSync(d, {withFileTypes: true}).filter(x => x.isDirectory() && existsSync(join(d, x.name, 'SKILL.md'))).map(x => ({id: x.name, dir: join(d, x.name), ext: e.name})) : []; });
+ return extensions.flatMap(e => {
+  const base = e.dir && join(e.dir, 'skills');
+  if (!base || !lstatSync(base, {throwIfNoEntry: false})?.isDirectory()) return [];
+  return readdirSync(base, {withFileTypes: true})
+   .filter(x => x.isDirectory() && /^[A-Za-z0-9._-]+$/.test(x.name) && lstatSync(join(base, x.name, 'SKILL.md'), {throwIfNoEntry: false})?.isFile())
+   .map(x => ({id: x.name, dir: join(base, x.name), ext: e.name}));
+ });
+}
+
+/** The knowledge layer enforces scope and validates the returned directories. */
+export function extensionSkillDirs(task: import('./extension-types.ts').SkillTask) {
+ const dirs = new Set<string>();
+ for (const e of extensions) {
+  try {
+   const paths = e.skillDirs?.(task);
+   if (Array.isArray(paths)) {
+    for (const path of paths) if (typeof path === 'string' && path.startsWith('/')) dirs.add(resolve(path));
+   } else if (paths) void Promise.resolve(paths).catch(() => {});
+  } catch { console.error('[skillDirs]', e.name, '技能目录加载失败'); }
+ }
+ return [...dirs];
 }
 
 /** The extensions' extra task folders (taskFolders hooks). */
@@ -121,14 +144,20 @@ export function dataDirs() {
 
 /** Extra container mounts, environment and PATH entries for a task. */
 export function containerExtras(task: any, executor: string) {
- const out = {mounts: [] as [string, string, string][], env: {} as Record<string, string>, path: [] as string[]};
+ const out = {mounts: [] as [string, string, string][], env: {} as Record<string, string>, path: [] as string[], appendPath: [] as string[]};
  for (const e of extensions) {
   // A throwing hook must not stop every task's container from starting: that extension's mounts are skipped.
   let c: any;
   try { c = e.container?.(task, executor); } catch (err: any) { console.error(`[extension ${e.name}] container hook:`, String(err?.message || err).slice(0, 200)); continue; }
   if (!c) continue;
   for (const [host, target, mode] of c.mounts || []) out.mounts.push([host, target, mode || 'ro']);
-  Object.assign(out.env, c.env || {}); out.path.push(...(c.path || []));
+  Object.assign(out.env, c.env || {});
+  for (const key of ['path', 'appendPath'] as const) {
+   if (!Array.isArray(c[key])) continue;
+   for (const path of c[key]) {
+    if (typeof path === 'string' && path.startsWith('/') && !/[:\x00-\x1f]/.test(path)) out[key].push(resolve(path));
+   }
+  }
  }
  return out;
 }
@@ -258,22 +287,36 @@ export function extensionOutboundChecks(origin: any, body: string, ctx: {task: a
  return out;
 }
 /** First non-null task route classification from loaded extensions. */
-export function extensionRouteTask(task: any, origin: any): {role: string; tier?: string; reason?: string} | null {
+export function extensionRouteTask(task: any, origin: any, context?: Omit<TaskRouteContext,'team'>): TaskRoute | null {
  for (const e of extensions) {
   if (!e.routeTask) continue;
   try {
-   const hit = e.routeTask(task, origin);
-   if (typeof hit?.role === 'string' && hit.role.trim()) return hit;
+   // A classifier may annotate its own copy. Never pass those edits to authorization or dispatch.
+   const hit = e.routeTask(structuredClone(task), structuredClone(origin), structuredClone({team:teamContext(task), ...(context ?? {
+    builtinRole: builtinRole(task, origin), sessionKey: task.session_key || '', previous: null, cacheWarm: false,
+   })}));
+   if (typeof hit?.role === 'string' && hit.role.trim()) return {...hit, role: hit.role.trim()};
   } catch (err: any) { console.error('[routeTask]', e.name, String(err?.message || err).slice(0, 200)); }
  }
  return null;
+}
+/** First valid cache estimate wins. An unavailable estimator must not block dispatch. */
+export function extensionCacheTtlMs(context: CacheTtlContext, defaultTtlMs: number): number {
+ for (const e of extensions) {
+  if (!e.cacheTtlMs) continue;
+  try {
+   const ms = e.cacheTtlMs({...context, defaultTtlMs});
+   if (typeof ms === 'number' && Number.isSafeInteger(ms) && ms >= 0) return ms;
+  } catch { console.error('[cacheTtlMs]', e.name, '缓存时长估算失败'); }
+ }
+ return defaultTtlMs;
 }
 /** First candidate harness ID chosen by a loaded extension's `selectHarness` hook, or null to defer. */
 export function extensionSelectHarness(task: any, role: string, candidates: string[]): string | null {
  for (const e of extensions) {
   if (!e.selectHarness) continue;
   try {
-   const pick = e.selectHarness(task, role, [...candidates]);
+   const pick = e.selectHarness(structuredClone(task), role, [...candidates]);
    if (pick && candidates.includes(pick)) return pick;
   } catch (err: any) { console.error('[selectHarness]', e.name, String(err?.message || err).slice(0, 200)); }
  }
@@ -324,4 +367,31 @@ onPluginFailed(label => {
 export function mountRoutes(app: FastifyInstance) { for (const e of extensions) if (e.routes) mountIsolated(app, `extension ${e.name}`, s => e.routes!(s)); }
 export function mountBrokerRoutes(app: FastifyInstance, ctx: BrokerContext) { for (const e of extensions) if (e.brokerRoutes) mountIsolated(app, `extension ${e.name}`, s => e.brokerRoutes!(s, ctx)); }
 
-/** Where an extension's hooks live. */
+/** Only IDs in the host's original candidate set can affect scheduling. */
+export function extensionSelectExecutionProfile(task: any, role: string, harness: string,
+ profiles: readonly import('./execution/profiles.ts').ExecutionProfile[],
+ providers: ReadonlyMap<string, import('./execution/profiles.ts').ExecutionProvider>) {
+ const candidates = Object.freeze(profiles.map(p => Object.freeze({
+  id: p.id, provider: p.provider, model: p.model, effort: p.effort, protocol: providers.get(p.provider)!.protocol,
+  cacheTtlMs: p.cacheTtlMs, currency: p.currency, inputPrice: p.inputPrice, outputPrice: p.outputPrice,
+  cachePrice: p.cachePrice, cacheWritePrice: p.cacheWritePrice,
+ })));
+ const context = Object.freeze({team: teamContext(task), role, harness, candidates});
+ for (const e of extensions) {
+  if (!e.selectExecutionProfile || !extensionReady(e)) continue;
+  try {
+   const id = e.selectExecutionProfile(structuredClone(task), context);
+   if (typeof id === 'string') {
+    const selected = profiles.find(p => p.id === id);
+    if (selected) return selected;
+   } else if (id != null) void Promise.resolve(id).catch(() => {});
+  } catch { console.error('[selectExecutionProfile]', e.name, '执行档案选择失败'); }
+ }
+ return profiles[0];
+}
+
+export function emitExecutionUsage(event: import('./protocols/model-relay.ts').ExecutionUsage) {
+ for (const e of extensions) {
+  if (e.onExecutionUsage && extensionReady(e)) notify(e.name, 'execution.usage', () => e.onExecutionUsage!(event));
+ }
+}

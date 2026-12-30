@@ -1,4 +1,5 @@
 // Event log, live SSE listener registry, and owner alert throttling/routing.
+import {teamContext} from '../team/context.ts';
 import {randomBytes} from 'node:crypto';
 import {AGENT} from '../profile.mjs';
 import {isSupervisor} from '../access/who.ts';
@@ -39,10 +40,13 @@ const taskEvents = new Set(['task', 'approval', 'running', 'blocked', 'complete'
 /** A retry or handover is logged as progress for CLI consumers, but still changes task state. */
 export function publishTaskState(task: string, kind = 'task', ts = now()) {
  if (!extensions.some(e => e.onEvent || e.onTaskEvent)) return;
- const row = db.prepare('SELECT space_id,status,executor FROM tasks WHERE id=?').get(task) as any;
+ const row = db.prepare('SELECT space_id,status,executor,mode,approved,origin,session_key,execution_role,execution_profile FROM tasks WHERE id=?').get(task) as any;
  if (!row || (kind !== 'task' && row.status !== (kind === 'approval' ? 'queued' : kind))) return;
  const type = row.status === 'complete' ? 'task.completed' : 'task.' + row.status;
- emitTaskEvent({type, ts, taskId: task, spaceId: row.space_id, data: {id: task, status: row.status, executor: row.executor}} as TaskEvent);
+ emitTaskEvent({
+  type, ts, taskId:task, spaceId:row.space_id, team:teamContext(row),
+  data:{id:task,status:row.status,executor:row.executor,role:row.execution_role,profileId:row.execution_profile},
+ } as TaskEvent);
 }
 
 export function event(kind: string, message: string, space: string | null = null, task: string | null = null) {

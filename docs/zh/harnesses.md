@@ -405,3 +405,68 @@ try {
 - [ ] `limitReset`、`authFailed`、`refused` 只匹配确定的错误文字。
 - [ ] 运行器写 `/tmp/herald-task.json`，用 `sessionSystem` 保持系统提示词，记 `/checkpoint`，收到 SIGTERM 不报失败，翻译了 `task.mcpServers`。
 - [ ] 错误信息里没有令牌；`scripts/check` 输出 `check: OK`。
+
+## 为同一个执行器配置多条模型通道
+
+服务商定义上游地址和协议，执行档案把它与执行器、模型、推理强度、计价及适用范围关联起来。OpenCode 支持 OpenAI 兼容协议，Pi 另支持 Anthropic Messages。下例让私人空间的工作任务先使用 `daily`，失败时在同一执行器上切换到 `standby`。将示例地址和模型名替换为实际值。
+
+```json
+{
+  "execution": {
+    "providers": [
+      {"id": "primary", "protocol": "openai", "endpoint": "https://a.example.org/v1"},
+      {"id": "backup", "protocol": "openai", "endpoint": "https://b.example.org/v1"}
+    ],
+    "profiles": [
+      {"id": "daily", "harness": "opencode", "provider": "primary", "model": "model-a",
+       "roles": ["work"], "spaces": ["private"], "effort": "high", "cacheTtlMs": 1800000,
+       "currency": "USD", "inputPrice": 2, "outputPrice": 8, "cachePrice": 0.2},
+      {"id": "standby", "harness": "opencode", "provider": "backup", "model": "model-b",
+       "roles": ["work"], "spaces": ["private"], "effort": "medium"}
+    ]
+  }
+}
+```
+
+可在看板的模型设置中管理，或在 `config/profile.json` 声明 `execution` 交由部署管理。声明存在时看板保留凭据管理和临时停用功能。仅拥有全部空间权限的本人能访问 `/api/execution`。在看板分别录入各服务商的主密钥和备用密钥，宿主加密保存。地址需使用 HTTPS，本地测试可用回环 HTTP。地址中不能含认证信息或查询参数。
+
+- `roles` 和 `spaces` 同时匹配才进入候选池，省略某一项表示匹配该维度的全部值。未匹配任何档案的任务沿用原生连接。命中策略后只在匹配池内调度，停用或拒绝凭据的档案也保留其作用范围。全部不可用时等待最早的冷却结束，或在没有恢复时间时阻塞。
+- 指定执行器和常设路由在候选池内优先，随后由 `selectHarness` 和执行器顺序决定。同执行器内默认按档案声明顺序，接手和可恢复的知识整理任务优先复用已选通道。档案不会授予额外的任务权限。
+- `effort` 可单独配置。省略时运行器沿用角色设置，对 OpenAI 和 Anthropic 协议，显式设置时中转按协议写入请求，请选择上游模型支持的值。`cacheTtlMs` 是缓存复用窗口，单位毫秒，零表示关闭。
+- 单价按每百万 token 计算，币种默认 USD。未填的输入、输出和缓存读取单价按零记账，缓存写入单价 `cacheWritePrice` 默认沿用输入单价。用量记录的 `provider` 为 `profile:<档案 ID>`。密钥被拒后仅暂停该档案，轮换凭据后可重新调度。
+
+### 接入自定义执行器
+
+在 `defineHarness` 声明 `executionProfiles: ['openai']`（支持 Messages 时加入 `'anthropic'`），用 SDK 的 `executionRelay(options).register(broker, '/v1/my-agent', ctx)` 注册中转。`options` 沿用 `createModelRelay` 的参数，`getConfig` 提供原生连接。中转按已认证工作令牌关联的任务选择档案并固定模型。支持的相对路径为 `/chat/completions`、`/responses`、`/messages`，可带 `/v1` 前缀。
+
+当 `input(task, space, protocol)` 收到第三个参数时，仅传递运行所需的协议选项，保留宿主已选择的模型和强度。运行器按 `task.sessionScope` 分目录保存原生会话，`hasSession(home, key, sessionScope)` 应检查同一目录。未配置档案时沿用原目录。目录分离控制自动恢复行为，工作区和任务权限仍由原有空间及会话策略管理。可参考 `harnesses/pi` 和 `tests/execution-profiles.test.mjs`。
+
+### 为任务选择档案并观察用量
+
+在扩展清单的 `requiresSdk` 中声明 `execution.select-profile` 和 `execution.usage`。下面的扩展按任务标题选择同一执行器下的备用档案，并记录每次调用的缓存读取占比。
+
+```ts
+import {defineExtension} from '@herald/sdk';
+
+export default defineExtension({
+ selectExecutionProfile(task, {role, candidates}) {
+  if (role !== 'work' || !task.title?.startsWith('[batch]')) return null;
+  return candidates.find(p => p.id === 'standby')?.id ?? null;
+ },
+ onExecutionUsage(event) {
+  if (event.status !== 'settled' || !event.inputTokens) return;
+  const share = event.cacheReadTokens / event.inputTokens;
+  console.info(event.profileId, share, event.cost, event.currency);
+ },
+});
+```
+
+- 宿主先确定执行器，再过滤当前空间和角色无权使用的档案，以及停用、冷却、缺少凭据和本轮已失败的档案。仅在仍有多个候选且没有明确恢复目标时调用选择器。`task` 是副本，`context.team` 和 `context.candidates` 只读。同步返回首个有效候选 ID 的扩展生效。全部跳过、报错或返回无效值时采用第一个候选。
+- `executionRelay` 在用量记录结束时投递一次 `ExecutionUsage`，一个请求内的密钥重试和多个流式片段共享一个事件 ID。原生连接的档案 ID 可为空。按 `sessionTag`、档案和模型分组，可比较同一会话中相邻调用的间隔与缓存命中情况。没有会话时 `sessionTag` 为空。只对 `settled` 使用计数和费用，`inputTokens` 含缓存读取和写入量。其余状态是 `usage_unknown`、`outcome_unknown` 或 `rejected`。事件省略正文、URL、凭据和用户标识。回调异步工作不阻塞响应，重启后不重放事件。
+- 支持 Gemini 的执行器可声明 `executionProfiles: ['gemini']`，在清单要求 `execution.gemini`。模型填单个 ID。使用 `/models/<id>:generateContent` 或 `/models/<id>:streamGenerateContent?alt=sse`，可带 `/v1` 或 `/v1beta` 前缀。基础地址上的版本优先，否则使用请求路径中的版本，默认 `v1beta`。宿主始终使用档案中的模型 ID 并添加服务商密钥。执行器自行解释推理强度。
+
+### 独立目录开发
+
+把 `HERALD_HARNESSES` 指向执行器目录或包含多个执行器的父目录，执行 `node scripts/sdk.mjs check-harness "$HERALD_HARNESSES"`。构建看板和启动宿主时传入相同的目录。每个目录包含 `harness.json`、`harness.ts` 和可选的 `web/index.tsx`。建议为执行器使用唯一 ID。同名替换时，在构建与启动环境都设置 `HERALD_REPLACE_HARNESSES`，用逗号分隔允许替换的执行器 ID。校验命令也检查目录中 driver.mjs、run.mjs 和 login.mjs 的 JavaScript 语法。
+
+服务端入口从 `@herald/sdk` 导入。由宿主启动的独立宿主机驱动可以从 `@herald/sdk/driver` 导入轻量接口。另行启动登录助手时，通过 `node --import /absolute/path/to/core/sdk/register.ts /path/to/login.mjs` 启用解析。容器执行器通过 broker 请求授权资源。仅加载可信的宿主机代码。

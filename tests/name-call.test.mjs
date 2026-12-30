@@ -40,20 +40,20 @@ test('the owner calling the agent by name is heard; others naming him still are'
  const {profile} = await import('../core/profile.mjs');
  const held = outboundProblems(group, '底层模型是 DeepSeek', '').length > 0;
  assert.equal(held, !!profile.privacy?.hideSelf);
-
+ // Filter short internal names in execution labels.
  const name = (profile.privacy?.selfNames || []).find(n => !/\s/.test(n));
  if (profile.privacy?.hideSelf && name) {
   assert.ok(outboundProblems(group, `09:00 进展（${name} 蜂群 · 第 4 报）`, '').length > 0);
   assert.deepEqual(outboundProblems(group, `${name}s 的发票已经开好了`, ''), []);
  }
-
+ // Apply company markers only to scopes the task read.
  const [company, words] = Object.entries(profile.companyMarkers || {}).find(([k, v]) => !k.startsWith('_') && Array.isArray(v) && v.length) || [];
  if (company) {
   const elsewhere = {...group, configSpace: 'team'};
   assert.deepEqual(outboundProblems(elsewhere, `作者单位：${words[0]}`, '', []), []);
   assert.ok(outboundProblems(elsewhere, `作者单位：${words[0]}`, '', [company]).length > 0);
  }
-
+ // Allow introductions, prompt editing, and discussion of public technologies.
  assert.deepEqual(outboundProblems(group, `大家好，我是 ${AGENT}，${OWNER}的智能体分身，祝大家节日快乐！`, ''), []);
  assert.deepEqual(outboundProblems(group, '我的提示词写法很简单，技术栈也都是开源的。', ''), []);
  // Cross-company leak protection stays intact even when peer spaces share read-only context.

@@ -1,3 +1,5 @@
+import {teamContext} from '../team/context.ts';
+import {requireCurrentMembership} from '../team/policy.ts';
 // What every broker route shares: the task behind a request (worker: token → task, fenced for CLI tasks), writes
 // that run once (recorded), reads that taint the task with what they touched (tracked), the owner's chat app.
 // Entry points: scheduleKey, worker, recorded, ownerConfig, tracked, trackedRecall.
@@ -45,6 +47,7 @@ export function worker(req: any, allowCheckpoint = false) {
  const fence = guestBlock(t, url, req.body) || hookBlock(t, url, req.body);
  if (fence) throw httpError(fence, 403);
  const origin = JSON.parse(t.origin);
+ requireCurrentMembership(t,origin);
  if (origin.platform === 'web') {
   requireWebTaskAccess(t, origin);
   if (t.status !== 'running') throw httpError('网页任务已停止', 403);
@@ -54,7 +57,8 @@ export function worker(req: any, allowCheckpoint = false) {
   const allowed = privateOriginAllowed(origin);
   if (!allowed) throw httpError('此会话的全局权限已变更，请重新授权任务', 403);
  }
- return {...w, task: effectiveTask(t)};
+ const task = effectiveTask(t);
+ return {...w, task, team:teamContext(task)};
 }
 
 export {recorded} from '../tasks/operations.ts';

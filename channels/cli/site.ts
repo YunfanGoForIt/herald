@@ -11,7 +11,7 @@ import {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {AGENT, profile, configDir} from '../../core/profile.mjs';
-import {credential, event, getSetting, setSetting} from '../../core/store.ts';
+import {db, credential, event, getSetting, setSetting} from '../../core/store.ts';
 import {enqueue} from '../../core/conversation/collab.ts';
 import {cliScripts, cliText} from '../../core/extensions.ts';
 
@@ -235,17 +235,29 @@ export function announceRelease() {
  const conf = CLI_CONF().releaseChat, version = servedVersion();
  if (!conf?.chatId || !version) return;
  const done = String(getSetting('cliAnnounced', '') || '');
- if (done === version) return;
+ if (done && vnum(done) >= vnum(version)) return;
  const all = releases(), current = all.find(r => r.version === version);
  if (!current) return;
  const fresh = done ? all.filter(r => vnum(r.version) > vnum(done) && vnum(r.version) <= vnum(version)) : [current];
  const c = credential(conf.space, 'feishu');
  if (!c?.enabled) return;
  const url = String(profile.publicUrl || '').replace(/\/+$/, '');
- const text = `${AGENT} CLI 更新到 ${version}（${current.date}）。下次运行 herald 会自动更新。\n\n`
-  + fresh.map(r => `${r.version}\n${r.items.map(i => '· ' + plain(i)).join('\n')}`).join('\n\n')
-  + `\n\n全部更新记录：${url}/cli#changelog（终端里 herald changelog）`;
- enqueue({platform: 'feishu', configSpace: conf.space, appId: c.appId, chatId: conf.chatId}, text, {kind: 'message'});
+ const title = `${AGENT} CLI  v${version}`;
+ const lines = fresh.flatMap(r => [
+  ...(fresh.length > 1 ? [`**v${r.version}**`] : []),
+  ...r.items.map(item => '• ' + item),
+ ]);
+ const note = '下次运行 herald 时自动更新 · 终端查看记录：herald changelog';
+ const href = /^https?:\/\//.test(url) ? url + '/cli#changelog' : '';
+ const text = [title + ' · ' + current.date, plain(lines.join('\n').replaceAll('**','')),note,href].filter(Boolean).join('\n\n');
+ const rich = {
+  title, subtitle: current.date + '  ·  版本更新', groupCard: true,
+  lines: lines.join('\n\n').split('\n'), note,
+  links: href ? [{label:'查看完整更新记录',url:href}] : [],
+ };
+ const id = enqueue({platform:'feishu', configSpace:conf.space, appId:c.appId, chatId:conf.chatId},
+  text, {kind:'message', ref:'cli-release:' + version, rich:rich.lines.length <= 40 ? rich : undefined});
+ if (!id || db.prepare('SELECT status FROM outbox WHERE id=?').get(id)?.status !== 'pending') return;
  setSetting('cliAnnounced', version);
- event('config', `CLI ${version} 的更新记录已发到发布群`, conf.space);
+ event('config', `CLI ${version} 更新公告已加入发送队列`, conf.space);
 }

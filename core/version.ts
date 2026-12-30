@@ -12,6 +12,21 @@ export const HERALD_VERSION: string = (() => {
  try { return String(JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version); } catch { return '0.0.0'; }
 })();
 
+// Interface availability is independent of deployment settings and user permissions.
+export const SDK_FEATURES = Object.freeze([
+ 'team.context', 'team.tasks', 'team.channel-membership', 'chat.shared',
+ 'identity.claim', 'identity.invite', 'execution.profiles', 'execution.cache-ttl',
+ 'harness.replace', 'harness.external', 'harness.driver', 'execution.select-profile', 'execution.usage', 'execution.gemini', 'auth.task-resume',
+ 'channel.replace', 'channel.group-membership', 'channel.message-admission', 'channel.group-card', 'channel.image-link', 'skills.validate', 'instance.scratch',
+ 'channel.rich', 'channel.form-options', 'channel.setup', 'channel.external',
+ 'channel.events', 'channel.forms', 'skills.scoped', 'container.append-path',
+ 'hooks.limits', 'web.full-bleed', 'web.rail', 'web.avatar',
+] as const);
+export type SdkFeature = typeof SDK_FEATURES[number];
+export function supportsSdk(feature: string): feature is SdkFeature {
+ return (SDK_FEATURES as readonly string[]).includes(feature);
+}
+
 type V = [number, number, number];
 const cmp = (a: V, b: V) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 
@@ -71,12 +86,20 @@ export function satisfies(version: string, range: string): boolean | null {
 export function requireCompatible(manifest: any): string {
  const r = heraldRange(manifest);
  if (r.ok) return r.warn || '';
- if (process.env.HERALD_ALLOW_INCOMPATIBLE === '1') return `${r.error}（HERALD_ALLOW_INCOMPATIBLE=1，仍然加载）`;
+ if (!r.missingSdk && process.env.HERALD_ALLOW_INCOMPATIBLE === '1') return `${r.error}（HERALD_ALLOW_INCOMPATIBLE=1，仍然加载）`;
  throw Object.assign(new Error(r.error), {expected: true});   // a plain refusal: no stack in the log
 }
 
 /** What a manifest's `herald` field says about this kernel: ok, missing (warn), incompatible or unreadable (refuse). */
-export function heraldRange(manifest: any, version = HERALD_VERSION): {ok: boolean, warn?: string, error?: string} {
+export function heraldRange(manifest: any, version = HERALD_VERSION): {ok: boolean, warn?: string, error?: string, missingSdk?: boolean} {
+ const required: unknown = manifest?.requiresSdk;
+ if (required !== undefined) {
+  if (!Array.isArray(required) || required.some(item => typeof item !== 'string')) {
+   return {ok:false, missingSdk:true, error:'requiresSdk 必须是功能名称数组'};
+  }
+  const missing = required.filter(id => !supportsSdk(id));
+  if (missing.length) return {ok:false,missingSdk:true,error:'当前宿主缺少 SDK 接口：' + missing.join(', ')};
+ }
  const range = manifest?.herald;
  if (range === undefined || range === null || range === '') return {ok: true, warn: `没有写 herald（适配的内核版本范围），按兼容处理；当前内核 ${version}`};
  if (typeof range !== 'string') return {ok: false, error: 'herald 要是版本范围字符串，如 ">=0.6 <1"'};

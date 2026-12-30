@@ -4,6 +4,7 @@ import {constants as fsc} from 'node:fs';
 import {join} from 'node:path';
 import {closeSync, fchmodSync, fchownSync, fstatSync, ftruncateSync, mkdirSync, openSync, readlinkSync, realpathSync, statSync} from 'node:fs';
 import {hash, root} from '../store.ts';
+import {taskOrigin} from '../access/authority.ts';
 import {taskFolders} from '../extensions.ts';
 
 
@@ -68,12 +69,34 @@ export function writeFileIn(base: string, rel: string, data: Buffer | string) {
 }
 // Host folders behind a task's /workspace and /session (extensions add their own folders through taskFolders).
 // A friend's (guest scene) task sees only that person's own folder as /workspace.
-export function workspaceOf(t:any){
- let o:any={};
- try{o=JSON.parse(t.origin||'{}');}catch{}
- if(t.space_id==='guest'&&o.cliUser)return join(root,'spaces','guest','workspace',String(o.cliUser));
- // A webhook's task (origin.platform 'hook', access/hook.ts) never sees its space's workspace: one folder per session.
- if(o.platform==='hook')return join(root,'spaces',t.space_id,'hooks',sessionKeyOf(t));
+/** The directory name is scoped by the authenticated account. Never use a UI-supplied
+ * path or a display name as a host directory component. */
+export function memberWorkspace(space:string, userId:string) {
+ if (!userId || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(space)) throw fileError('成员工作目录无效',403);
+ return join(root,'spaces',space,'members',hash(userId),'workspace');
+}
+// Only these subdirectories are provisioned on demand. All mount and
+// attachment paths must be resolved using the same scope.
+export function scopedWorkspace(t:any, o=taskOrigin(t)): string | null {
+ const base = join(root,'spaces',t.space_id);
+ if (o.ownerAnswerId && (o.sharedThread || o.memberWorkspace || o.teamAdmission))
+  return join(base,'answers',hash(String(o.ownerAnswerId)),'workspace');
+ if (o.teamAdmission && o.isPrivate && !o.teamUserId) {
+  const subject = hash(JSON.stringify([o.platform,o.appId,o.senderId]));
+  return join(base,'contacts',subject,'workspace');
+ }
+ if (o.teamUserId && o.isPrivate) return memberWorkspace(t.space_id,o.teamUserId);
+ if (o.platform === 'web' && o.sharedThread && o.webThread)
+  return join(base,'threads',hash(String(o.webThread)),'workspace');
+ if (o.platform === 'web' && o.memberWorkspace && !o.sharedThread) return memberWorkspace(t.space_id,o.userId);
+ if (o.platform === 'hook') return join(base,'hooks',sessionKeyOf(t));
+ return null;
+}
+export function workspaceOf(t:any) {
+ const o = taskOrigin(t);
+ const scoped = scopedWorkspace(t,o);
+ if (scoped) return scoped;
+ if (t.space_id === 'guest' && o.cliUser) return join(root,'spaces','guest','workspace',String(o.cliUser));
  return join(root,'spaces',t.space_id,'workspace');
 }
 export function taskRoots(t:any){return [workspaceOf(t),sessionHome(t),...taskFolders(t).map(f=>f.host)];}

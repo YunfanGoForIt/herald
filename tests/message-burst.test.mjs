@@ -1,4 +1,4 @@
-
+// Coalesce consecutive messages from the same person in one chat.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync, writeFileSync} from 'node:fs';

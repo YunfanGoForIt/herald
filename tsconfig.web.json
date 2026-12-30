@@ -20,6 +20,8 @@
     "channels/*/web/**/*.tsx",
     "harnesses/*/web/**/*.ts",
     "harnesses/*/web/**/*.tsx",
+    "examples/*/web/**/*.ts",
+    "examples/*/web/**/*.tsx",
     "extensions/*/web/**/*.ts",
     "extensions/*/web/**/*.tsx"
   ]

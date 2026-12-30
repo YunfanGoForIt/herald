@@ -29,7 +29,8 @@ const harness = sdk.defineHarness({
  mcpTransports: ['stdio', 'http', 'sse'],
  launch: {where: 'container', runner: 'run.mjs'},
  model: () => configOf()?.model,
- input: () => {
+ input: (_task, _space, protocol) => {
+  if (protocol) return {provider: protocol, piMode: 'rpc'};
   const cfg = configOf();
   return {
    provider: cfg?.provider === 'anthropic' ? 'anthropic' : 'openai',
@@ -44,16 +45,12 @@ const harness = sdk.defineHarness({
   if (!cfg?.model?.trim()) return {ok: false, reason: '没有配置 Pi 模型名称'};
   return {ok: true};
  },
- hasSession: home => existsSync(join(home, 'pi', 'session.json')),
+ hasSession: (home, _key, scope) => existsSync(join(home, 'pi', scope || '', 'session.json')),
+ executionProfiles: ['openai','anthropic'],
  relayed: true,
  relayRoutes: ['/v1/pi/'],
  brokerRoutes(broker, ctx) {
-  const factory = (sdk as any).createModelRelay;
-  if (typeof factory !== 'function') {
-   broker.post('/v1/pi/*', async (_req, reply) => reply.code(503).send({error: '控制服务尚未挂载统一模型中转引擎 createModelRelay'}));
-   return;
-  }
-  factory({
+  sdk.executionRelay({
    id: 'pi',
    label: 'Pi',
    db: sdk.db,

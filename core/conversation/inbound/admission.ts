@@ -2,7 +2,8 @@
 import {appendFileSync, mkdirSync} from 'node:fs';
 import {join} from 'node:path';
 import {db, root, credential, event, now, collabSettings} from '../../store.ts';
-import {AGENT} from '../../profile.mjs';
+import {chatAdmission} from '../../team/policy.ts';
+import {AGENT, IS_TEAM} from '../../profile.mjs';
 import {chatContext, decide, markHandled, notifyOwner, trivial, type Inbound} from '../collab.ts';
 import {taskCreate} from '../../tasks/scheduler.ts';
 import {globalGroupAllowed} from '../../access/index.ts';
@@ -34,7 +35,7 @@ export function nudged(appId: string, m: Inbound) {
  const bare = !m.text.replace(/<at[^>]*>[^<]*<\/at>/g, '').replace(/@\S+/g, '').replace(/[\s，。！!？?~～、,.]/g, '').length;
  if (!bare || m.isPrivate) return null;
  const since = new Date(Date.now() - NUDGE_WINDOW_MS).toISOString();
- const prev: any = db.prepare(`SELECT text FROM chat_messages WHERE app_id=? AND chat_id=? AND sender_id=? AND message_id<>? AND addressed=0
+ const prev: any = db.prepare(`SELECT text FROM chat_messages WHERE app_id=? AND chat_id=? AND sender_id=? AND message_id<>? AND handled IS NOT 'denied' AND addressed=0
   AND created>=? AND coalesce(thread_id,'')=? ORDER BY created DESC LIMIT 1`).get(appId, m.chatId, m.senderId, m.messageId, since, m.threadId || '');
  return prev?.text?.trim() ? prev.text.trim() : null;
 }
@@ -125,19 +126,34 @@ export function archiveMessage(space: string, channel: Channel, c: any, m: Inbou
 const AMBIENT_QUIET_MS = 60e3;
 const AMBIENT_MAX_WAIT_MS = 240e3;
 const DAY_MS = 864e5;
-type Buf = {space: string, channel: Channel, c: any, items: {m: Inbound, rowId: string}[], first: number, timer?: any};
+type AmbientItem = {m: Inbound, rowId: string, admission?: ReturnType<typeof chatAdmission>};
+type Buf = {space: string, channel: Channel, c: any, items: AmbientItem[], first: number, timer?: any};
 const ambientBuf = new Map<string, Buf>();
+
+// Ambient messages can wait several minutes. Check the same binding when
+// collecting and flushing so revocation also removes a pending observation.
+function ambientMember(space: string, channel: Channel, c: any, m: Inbound) {
+ if (!IS_TEAM || m.senderType === 'app' || m.senderId === c.ownerId) return undefined;
+ try {
+  return chatAdmission(space, {platform: channel.id, appId: c.appId, senderId: m.senderId});
+ } catch (error: any) {
+  if (error.statusCode === 403) return null;
+  throw error;
+ }
+}
 
 export function ambientCollect(configSpace: string, channel: Channel, c: any, m: Inbound, row: any, delay?: number) {
  const s = collabSettings();
  if (!s.implicitReplies || !s.ambientMinutes) return;
- const k = c.appId + ':' + m.chatId;
+ const admission = ambientMember(configSpace, channel, c, m);
+ if (admission === null) { markHandled(row.id,'denied'); return; }
+ const k = JSON.stringify([configSpace,channel.id,c.appId,m.chatId]);
  let b = ambientBuf.get(k);
  if (!b) {
   b = {space: configSpace, channel, c, items: [], first: Date.now()};
   ambientBuf.set(k, b);
  }
- b.items.push({m, rowId: row.id});
+ b.items.push({m, rowId: row.id, admission});
  if (b.timer) clearTimeout(b.timer);
  const buf = b;
  const wait = delay ?? Math.max(0, Math.min(AMBIENT_QUIET_MS, b.first + AMBIENT_MAX_WAIT_MS - Date.now()));
@@ -151,7 +167,17 @@ export function ambientCollect(configSpace: string, channel: Channel, c: any, m:
 async function ambientFire(b: Buf) {
  const s = collabSettings(), c = credential(b.space, b.channel.id);
  if (!c?.enabled || c.appId !== b.c.appId) return;
- const live = b.items.filter(x => !(db.prepare('SELECT task_id FROM chat_messages WHERE id=?').get(x.rowId) as any)?.task_id);
+ const lookup = db.prepare('SELECT task_id FROM chat_messages WHERE id=?');
+ const live = b.items.filter(x => {
+  if (lookup.get(x.rowId)?.task_id) return false;
+  const current = ambientMember(b.space, b.channel, c, x.m);
+  if (current === null || current?.userId !== x.admission?.userId || current?.delegated !== x.admission?.delegated ||
+      (b.channel.admit && x.m.senderId !== c.ownerId && !b.channel.admit(c,x.m.senderId,x.m))) {
+   markHandled(x.rowId,'denied');
+   return false;
+  }
+  return true;
+ });
  const humans = live.filter(x => x.m.senderType !== 'app' && x.m.senderId !== c.ownerId && !trivial(x.m.text));
  if (!humans.length) return;
  const chatId = humans[0].m.chatId, since = new Date(Date.now() - DAY_MS).toISOString();
@@ -159,12 +185,13 @@ async function ambientFire(b: Buf) {
  const recent: any = db.prepare("SELECT COUNT(*) n,MAX(created) last FROM tasks WHERE json_extract(origin,'$.chatId')=? AND json_extract(origin,'$.ambient')=1 AND created>?").get(chatId, since);
  if (recent.n >= s.ambientDailyMax) return;
  if (recent.last && Date.now() - Date.parse(recent.last) < s.ambientMinutes * 60e3) return;
- const last = humans[humans.length - 1].m;
+ const {m: last, admission} = humans[humans.length - 1];
  const globalGroup = !!b.channel.globalGroups && globalGroupAllowed(b.space, b.channel.id, c, chatId);
  const space = globalGroup ? 'private' : b.space;
  const origin = {
   platform: b.channel.id, msgTime: last.created, configSpace: b.space, appId: c.appId, senderId: last.senderId, senderName: last.senderName,
   senderType: last.senderType, chatId, messageId: last.messageId, threadId: last.threadId || null, isPrivate: false, globalGroup,
+  ...(admission ? {teamAdmission: admission.delegated ? 'delegated' : 'review', teamUserId: admission.userId} : {}),
   isOwner: last.senderId === c.ownerId, implicit: true, ambient: true,
  };
  const lines = live.map(x => {

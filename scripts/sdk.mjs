@@ -19,9 +19,9 @@ function scaffold(root, dir, pkg) {
  const name = basename(dir);
  if (!/^[a-z][a-z0-9-]{1,48}$/.test(name)) throw Error('Use a lowercase kebab-case folder name such as team-portal');
  if (existsSync(dir)) throw Error('Choose a new folder: '+dir);
- const range = '~' + version.split('.').slice(0,2).join('.') + '.0';
+ const range = '~' + version;
  pack(root, join(dir,'vendor'),pkg);
- write(join(dir,'extension.json'), json({name, version:'1.0.0', description:'Team portal', herald:range}));
+ write(join(dir,'extension.json'), json({name, version:'1.0.0', description:'Team portal', herald:range, requiresSdk:['team.tasks','chat.shared']}));
  write(join(dir,'package.json'), json({name, private:true, type:'module', devDependencies:{
   '@herald/sdk':'file:./vendor/herald-sdk-'+version+'.tgz',
   '@types/node':dev['@types/node'], '@types/react':dev['@types/react'], typescript:dev.typescript,
@@ -30,7 +30,7 @@ function scaffold(root, dir, pkg) {
   strict:true, target:'ES2022', module:'ESNext', moduleResolution:'Bundler', jsx:'react-jsx',
   noEmit:true, skipLibCheck:true, allowImportingTsExtensions:true,
  }, include:['index.ts','web/**/*.tsx']}));
- write(join(dir,'index.ts'), `import {defineExtension, defineService, readableSpaces, requireRole, type Actor} from '@herald/sdk';
+ write(join(dir,'index.ts'), `import {defineExtension, defineService, readableSpaces, requireRole, teamTasks, webChat, type Actor} from '@herald/sdk';
 
 function summary(actor: Actor) {
  return {spaces: readableSpaces(actor).length};
@@ -44,6 +44,16 @@ export default defineExtension({
   app.get('/api/${name}/summary', async req => {
    const actor = requireRole(req, ['owner', 'admin', 'member', 'guest']);
    return summary(actor);
+  });
+  // Resolve the actor from this request. Never cache a member's view across requests.
+  app.get('/api/${name}/workspace', async req => {
+   const actor = requireRole(req, ['owner', 'admin', 'member']);
+   const {threads, sharedSpaces} = webChat.listThreads(actor);
+   return {
+    sharedSpaces,
+    conversations: threads.filter(t => t.shared).map(t => ({id:t.id, title:t.title, spaceId:t.spaceId})),
+    active: teamTasks.list(actor, {filter:'active'}).tasks,
+   };
   });
  },
 });
@@ -72,19 +82,30 @@ function emit(root, args) {
  execFileSync(join(root,'node_modules/.bin/tsc'), args, {cwd:root,stdio:'inherit'});
 }
 
-async function check(root, dir) {
+async function check(root, dir, kind) {
  const {heraldRange, satisfies} = await import(pathToFileURL(join(root,'core/version.ts')).href);
- const {serverEntry, webEntry} = await import(pathToFileURL(join(root,'core/extension-paths.ts')).href);
- const manifest=JSON.parse(read(join(dir,'extension.json')));
+ const {serverEntry, webEntry, validChannelId} = await import(pathToFileURL(join(root,'core/extension-paths.ts')).href);
+ const file = kind + '.json';
+ const manifest=JSON.parse(read(join(dir,file)));
  if (manifest.name!==basename(dir) || !manifest.description || !manifest.version || satisfies(manifest.version,'*')!==true) {
-  throw Error('Check extension.json name, description and version');
+  throw Error('Check '+file+' name, description and version');
  }
+ if (kind === 'channel' && !validChannelId(manifest.name)) throw Error('Invalid or reserved channel name');
  const compatible = heraldRange(manifest);
  if (!compatible.ok) throw Error(compatible.error);
  if (compatible.warn) console.warn(compatible.warn);
- const server = serverEntry(dir);
+ const server = kind === 'extension' ? serverEntry(dir) : join(dir,kind+'.ts');
+ if (server && !existsSync(server)) throw Error('Missing entry: '+basename(server));
  if (!server) throw Error('Missing server entry (index.ts, index.mjs, index.js)');
- execFileSync(process.execPath, ['--check',server], {stdio:'inherit'});
+ // Node --check may parse a .ts entry as JavaScript outside a package scope.
+ // Check TS entries with the compiler below, enforcing native type stripping.
+ if (kind === 'harness') {
+  for (const name of ['driver.mjs','run.mjs','login.mjs']) {
+   const source = join(dir,name);
+   if (existsSync(source)) execFileSync(process.execPath, ['--check',source], {stdio:'inherit'});
+  }
+ }
+ if (!server.endsWith('.ts')) execFileSync(process.execPath, ['--check',server], {stdio:'inherit'});
  const web = webEntry(dir);
  const entries = [server,web].filter(file => file && /\.tsx?$/.test(file));
  if (web && /\.(jsx?|mjs)$/.test(web)) {
@@ -95,13 +116,14 @@ async function check(root, dir) {
  try {
   const paths = {
    '@herald/sdk':[join(root,'core/sdk.ts')], '#herald/sdk':[join(root,'core/sdk.ts')],
+   '@herald/sdk/driver':[join(root,'core/sdk-base.ts')],
    '@herald/sdk/web':[join(root,'web/sdk.ts')], '@herald/web-sdk':[join(root,'web/sdk.ts')],
    'react':[join(root,'node_modules/@types/react/index.d.ts')],
    'react/*':[join(root,'node_modules/@types/react/*')],
   };
   const config=join(tmp,'tsconfig.json');
   write(config,json({
-   compilerOptions:{strict:true,skipLibCheck:true,noEmit:true,allowImportingTsExtensions:true,
+   compilerOptions:{strict:true,skipLibCheck:true,noEmit:true,allowImportingTsExtensions:true,erasableSyntaxOnly:true,
     target:'ES2022',module:'ESNext',moduleResolution:'Bundler',jsx:'react-jsx',
     typeRoots:[join(root,'node_modules/@types')],types:['node','react'],paths},
    files:[...entries,join(root,'core/ambient.d.ts'),join(root,'web/virtual-plugins.d.ts')],
@@ -126,7 +148,7 @@ function pack(root, dest, pkg) {
    seen.add(file);
    if (!/^(core|web|channels|prompts)\//.test(file)) throw Error('Unexpected SDK type dependency: '+file);
    const src = existsSync(join(out,file)) ? join(out,file) : join(root,file);
-   const text = read(src).replace(/(from\s+|import\()(['"])(\.\.?\/[^'"]+)\2/g, (_,keyword,quote,spec) => {
+   const text = read(src).replace(/(from\s+|import\(|import\s+)(['"])(\.\.?\/[^'"]+)\2/g, (_,keyword,quote,spec) => {
     const imported = spec.replace(/\.(ts|tsx)$/, '').replace(/\.mjs$/, '');
     const ext = spec.endsWith('.mjs') ? '.mts' : '.ts';
     const dep = relative(out, resolve(out,dirname(file),imported+'.d'+ext));
@@ -136,11 +158,12 @@ function pack(root, dest, pkg) {
    write(join(kit,file),text);
   }
   collect('core/sdk.d.ts');
+  collect('core/sdk-base.d.ts');
   collect('web/sdk.d.ts');
   const {dependencies:d,devDependencies:dev}=pkg;
   write(join(kit,'package.json'), json({
    name:'@herald/sdk',version:pkg.version,private:true,type:'module',license:pkg.license,
-   exports:{'.':{types:'./core/sdk.d.ts'},'./web':{types:'./web/sdk.d.ts'}},
+   exports:{'.':{types:'./core/sdk.d.ts'},'./driver':{types:'./core/sdk-base.d.ts'},'./web':{types:'./web/sdk.d.ts'}},
    dependencies:{fastify:d.fastify,zod:d.zod,'@types/node':dev['@types/node'],'@types/react':dev['@types/react']},
   }));
   mkdirSync(dest,{recursive:true});
@@ -152,10 +175,27 @@ export async function main(root) {
  const [command,arg] = process.argv.slice(2);
  const pkg = JSON.parse(read(join(root,'package.json')));
  try {
+  if (command === 'features') {
+   const {SDK_FEATURES} = await import(pathToFileURL(join(root,'core/version.ts')).href);
+   console.log(JSON.stringify({version:pkg.version, features:SDK_FEATURES},null,2));
+   return;
+  }
   if (command === 'pack') return pack(root, resolve(arg || 'sdk-packages'),pkg);
   if (command === 'init' && arg) return scaffold(root,resolve(arg),pkg);
-  if (command === 'check' && arg) return await check(root,resolve(arg));
-  throw Error('Usage: node scripts/sdk.mjs init <new-directory> | check <directory> | pack [output-directory]');
+  if (['check','check-channel','check-harness'].includes(command) && arg) {
+   const kind = command.split('-')[1] || 'extension';
+   const {externalDirs} = await import(pathToFileURL(join(root,'core/extension-paths.ts')).href);
+   const dirs = externalDirs(resolve(arg),kind+'.json');
+   if (!dirs.length) throw Error('Expected a component directory or a parent containing '+kind+'.json manifests');
+   let failed = 0;
+   for (const dir of dirs) {
+    try { await check(root,dir,kind); }
+    catch (error) { failed++; console.error(basename(dir)+': '+error.message); }
+   }
+   if (failed) process.exitCode=1;
+   return;
+  }
+  throw Error('Usage: node scripts/sdk.mjs init <new-directory> | check <directory> | check-channel <directory> | check-harness <directory> | features | pack [output-directory]');
  } catch (e) {
   console.error(e.message);
   process.exitCode=1;

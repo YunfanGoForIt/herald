@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import { ArrowDown, ArrowUp } from 'lucide-react';
 import { request } from '../api';
 import { Badge, Button, Card, ErrorNote, Facts, Field, Loading, Note } from '../components/ui';
-import { brand } from '../brand';
+import { useApp } from '../context';
+import { ExecutionProfiles } from './ExecutionProfiles';
 import type { Tone } from '../format';
 
 type HField = {
@@ -110,6 +111,9 @@ function Connection({ h, onSaved }: { h: Harness; onSaved: (v: View) => void }) 
 }
 
 export function Models() {
+  const { state } = useApp();
+  const actor = state.actor;
+  const owner = actor?.role === 'owner' && actor.adminView && state.spaces.every(s => actor.writableSpaces.includes(s.id));
   const [v, setV] = useState<View | null>(null);
   const [order, setOrder] = useState<string[]>([]);
   const [models, setModels] = useState<Record<string, Record<string, string>>>({});
@@ -161,9 +165,10 @@ export function Models() {
 
   return (
     <div className="models">
+      {owner && <ExecutionProfiles roles={v.roles} efforts={v.efforts} />}
       <Card
         title="已注册执行器"
-        subtitle="按优先级顺序调度：第一个可用的执行器承接新任务；遇到额度上限或服务异常时自动切换至下一个。"
+        subtitle="按优先级依次选择可用执行器。匹配执行档案的任务只使用对应档案，其他任务使用下方的默认连接。"
       >
         <Facts
           items={[

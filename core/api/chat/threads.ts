@@ -2,10 +2,12 @@
 import {randomBytes} from 'node:crypto';
 import type {FastifyInstance} from 'fastify';
 import {z} from 'zod';
-import {db, now, rotateSession, sessionGeneration} from '../../store.ts';
+import {db, MAIN_WHERE, now, rotateSession, sessionGeneration} from '../../store.ts';
 import {sessionBase, sessionKeyFor} from '../../conversation/chats.ts';
 import {ownerInbox} from '../../broker/desk.ts';
-import {getActor, readableSpaces, requireRole, requireSpaceAccess, writableSpaces} from '../../auth/guard.ts';
+import {IS_TEAM} from '../../profile.mjs';
+import {sharedTurn, sharedResult, TEAM_SPACE} from '../../team/threads.ts';
+import {type Actor, getActor, readableSpaces, requireRole, requireSpaceAccess, writableSpaces} from '../../auth/guard.ts';
 import {isWebDebouncing, normalizeUserMessages} from '../chat-coalesce.ts';
 
 export const fail = (message: string, statusCode = 400) => Object.assign(new Error(message), {statusCode});
@@ -57,26 +59,6 @@ function ownerDmChatId(): string | null {
  }
 }
 
-export const MAIN_WHERE = `
- mode != 'distill'
- AND COALESCE(json_extract(origin, '$.background'), 0) = 0
- AND COALESCE(json_extract(origin, '$.hideFromMainChat'), 0) = 0
- AND COALESCE(json_extract(origin, '$.superseded'), 0) = 0
- AND json_extract(origin, '$.internal') IS NULL
- AND (
-  json_extract(origin, '$.webThread') = 'main'
-  OR (
-   json_extract(origin, '$.webThread') IS NULL
-   AND COALESCE(json_extract(origin, '$.isOwner'), 0) = 1
-   AND (
-    COALESCE(json_extract(origin, '$.isPrivate'), 0) = 1
-    OR COALESCE(json_extract(origin, '$.ownerDM'), 0) = 1
-    OR COALESCE(json_extract(origin, '$.privateOnly'), 0) = 1
-   )
-  )
- )
-`;
-
 // One set of prepared lookups per page, never materializing other tasks' transcripts.
 function ownerLookups() {
  return {
@@ -107,6 +89,8 @@ function formatMessageRow(row: any, lookups?: ReturnType<typeof ownerLookups>) {
  return {
   id: row.id,
   taskId: row.id,
+  userId: origin.userId,
+  senderName: origin.senderName || origin.userId,
   proactive: isAuthResume,
   proactiveKind: isAuthResume ? 'auth_resume' : '',
   spaceId: row.space_id,
@@ -220,6 +204,12 @@ function previewTextForTask(row: any, owner: boolean): string {
 
 export function ensureThreadAccess(req: any, thread: any, level: 'read' | 'write' = 'read') {
  const actor = requireSpaceAccess(req, thread.space_id, level);
+ if (thread.shared) {
+  if (!IS_TEAM || !db.prepare(`SELECT 1 FROM spaces WHERE id=? AND ${TEAM_SPACE}`).get(thread.space_id)) {
+   throw fail('该空间未开放共享对话', 403);
+  }
+  return actor;
+ }
  if (String(thread.user_id) !== actor.userId && (level === 'write' || !actor.isOwner)) {
   throw fail('无权访问该对话', 403);
  }
@@ -230,7 +220,7 @@ export function ensureThreadAccess(req: any, thread: any, level: 'read' | 'write
 export function requireMainThread(req: any, level: 'read' | 'write' = 'read') {
  const actor = requireRole(req, ['owner']);
  requireSpaceAccess(req, 'private', level);
- if (readableSpaces(actor).length !== actor.spaces.length) throw fail('主对话需要完整的空间权限', 403);
+ if (readableSpaces(actor).length !== actor.spaces.length || db.prepare('SELECT id FROM spaces').all().some(row => !actor.spaces.includes(String(row.id)))) throw fail('主对话需要完整的空间权限', 403);
  return actor;
 }
 
@@ -239,7 +229,7 @@ export function resolveChatSpace(req: any, requested?: string, level: 'read' | '
  if (!actor) throw fail('请先登录', 401);
  const ids = level === 'write' ? writableSpaces(actor) : readableSpaces(actor);
  const spaceId = requested || ids.find(id => id !== 'shared' && id !== 'guest');
- if (!spaceId) throw fail('当前账号没有可用的对话空间', 403);
+ if (!spaceId || !ids.includes(spaceId)) throw fail('当前账号没有可用的对话空间', 403);
  requireSpaceAccess(req, spaceId, level);
  if (!db.prepare("SELECT id FROM spaces WHERE id=? AND kind NOT IN ('shared','guest')").get(spaceId)) {
   throw fail('请选择可对话的空间', 400);
@@ -252,156 +242,239 @@ const SIDE_VISIBLE = `mode!='distill'
  AND COALESCE(json_extract(origin,'$.superseded'),0)=0
  AND COALESCE(json_extract(origin,'$.hideFromMainChat'),0)=0`;
 const SIDE_WHERE = `json_extract(origin,'$.webThread')=? AND space_id=?
- AND json_extract(origin,'$.userId')=? AND ${SIDE_VISIBLE}`;
+ AND json_extract(origin,'$.userId')=? AND coalesce(json_extract(origin,'$.sharedThread'),0)=0 AND ${SIDE_VISIBLE}`;
+
+const SHARED_WHERE = `json_extract(origin,'$.webThread')=? AND space_id=? AND ${sharedTurn()}`;
+
+export function sideQuery(thread: any) {
+ if (thread.shared) return {where: SHARED_WHERE, params: [thread.id, thread.space_id]};
+ return {where: SIDE_WHERE, params: [thread.id,thread.space_id,thread.user_id]};
+}
+
+function requireThreadManager(req: any, row: any) {
+ const actor = ensureThreadAccess(req, row, 'write');
+ if (!actor.isOwner && actor.userId !== row.user_id) throw fail('只有创建者或所有者可以管理共享对话',403);
+}
+
+export interface WebChatThread {
+ id: string;
+ isMain: boolean;
+ canWrite: boolean;
+ canManage: boolean;
+ shared: boolean;
+ pinned: boolean;
+ spaceId: string;
+ userId: string;
+ title: string;
+ running: number;
+ pendingApprovals: number;
+ preview: string;
+ updated: string;
+}
+
+export interface WebChatMessage {
+ id: string;
+ taskId: string | null;
+ userId?: string;
+ senderName?: string;
+ spaceId: string;
+ mode: string;
+ title: string;
+ status: string;
+ userText: string;
+ userMessages: ReturnType<typeof normalizeUserMessages>;
+ images: {url: string; name: string}[];
+ assistantText: string;
+ progress: string;
+ error: string;
+ created: string;
+ updated: string;
+}
+
+export function listThreads(actor: Actor): {threads: WebChatThread[]; sharedSpaces: string[]} {
+ const req = {actor};
+ requireRole(req, ['owner', 'admin', 'member', 'guest']);
+ const manager = actor.isOwner;
+ const readable = readableSpaces(actor);
+ const writable = new Set(writableSpaces(actor));
+ let canSeeMain = false;
+ if (manager) {
+  try { requireMainThread(req); canSeeMain = true; }
+  catch (err: any) { if (err.statusCode !== 403) throw err; }
+ }
+ const threads: WebChatThread[] = [];
+
+ if (canSeeMain) {
+  const mainLast: any = db.prepare(`SELECT id, title, result, status, updated, created, origin, prompt FROM tasks WHERE ${MAIN_WHERE} ORDER BY created DESC LIMIT 1`).get();
+  const counts = db.prepare(`SELECT count(*) FILTER (WHERE status IN ('queued','running')) running,
+   count(*) FILTER (WHERE status IN ('awaiting_approval','blocked')) pending
+   FROM tasks WHERE status IN ('queued','running','awaiting_approval','blocked') AND ${MAIN_WHERE}`).get();
+  const latestProactive = fetchProactiveOwnerMessages(1)[0];
+
+  let mainPreview = previewTextForTask(mainLast, true);
+  let mainUpdated = mainLast?.updated || now();
+  if (latestProactive && (!mainLast || latestProactive.created > mainUpdated)) {
+   mainPreview = latestProactive.assistantText.replace(/\s+/g, ' ').slice(0, 80);
+   mainUpdated = latestProactive.created;
+  }
+
+  threads.push({
+   id: 'main',
+   isMain: true,
+   canManage: false,
+   pinned: false,
+   shared: false,
+   userId: actor.userId,
+   canWrite: writable.has('private'),
+   spaceId: 'private',
+   title: '主对话',
+   running: Number(counts?.running || 0),
+   pendingApprovals: Number(counts?.pending || 0),
+   preview: mainPreview || '直接在这里开聊，共享记忆与上下文',
+   updated: mainUpdated,
+  });
+ }
+
+ const sharedSpaces = IS_TEAM
+  ? db.prepare(`SELECT id FROM spaces WHERE ${TEAM_SPACE}`).all().map(row => String(row.id)).filter(id => readable.includes(id)) : [];
+ const rows = readable.length ? db.prepare(`SELECT * FROM web_threads
+   WHERE space_id IN (${readable.map(() => '?').join(',')})
+   AND ((shared=0 ${manager ? '' : 'AND user_id=?'}) OR
+    (shared=1 AND space_id IN (SELECT value FROM json_each(?))))
+   ORDER BY pinned DESC, updated DESC, rowid DESC LIMIT 60`)
+  .all(...readable, ...(manager ? [] : [actor.userId]), JSON.stringify(sharedSpaces)) as any[] : [];
+
+ // Reuse the bounded, indexed lookups across threads with the same visibility.
+ const lookups = new Map<string, ReturnType<typeof prepareSummary>>();
+ function prepareSummary(where: string, shared: boolean) {
+  return {
+   last: db.prepare(`SELECT id,${shared ? sharedResult : 'result'} result,prompt,origin,updated FROM tasks
+    WHERE ${where} ORDER BY created DESC,rowid DESC LIMIT 1`),
+   counts: db.prepare(`SELECT count(*) FILTER (WHERE status IN ('queued','running')) running,
+     count(*) FILTER (WHERE status IN ('awaiting_approval','blocked')) pending
+    FROM tasks WHERE status IN ('queued','running','awaiting_approval','blocked') AND ${where}`),
+  };
+ }
+ for (const r of rows) {
+  const {where,params} = sideQuery(r);
+  const lookup = lookups.get(where) || prepareSummary(where, r.shared);
+  lookups.set(where, lookup);
+  const last = lookup.last.get(...params);
+  const counts = lookup.counts.get(...params);
+  const canWrite = Boolean(r.shared || actor.userId === r.user_id) && writable.has(r.space_id);
+  threads.push({
+   id: r.id,
+   isMain: false,
+   canWrite,
+   canManage: canWrite && (actor.isOwner || actor.userId === r.user_id),
+   shared: Boolean(r.shared),
+   pinned: Boolean(r.pinned),
+   spaceId: r.space_id,
+   userId: r.user_id,
+   title: r.title,
+   running: Number(counts?.running || 0),
+   pendingApprovals: Number(counts?.pending || 0),
+   preview: previewTextForTask(last, actor.isOwner && !r.shared) || '空白支线会话',
+   updated: last?.updated || r.updated,
+  });
+ }
+
+ return {threads, sharedSpaces: sharedSpaces.filter(space => writable.has(space))};
+}
+
+export function createThread(actor: Actor, input: {spaceId?: string; title?: string; shared?: boolean}) {
+ const req = {actor};
+ const p = z.object({
+  spaceId: z.string().optional(),
+  title: z.string().trim().max(80).optional(),
+  shared: z.boolean().default(false),
+ }).parse(input || {});
+ const spaceId = resolveChatSpace(req, p.spaceId, 'write');
+ if (p.shared && (!p.spaceId || !IS_TEAM || !db.prepare(`SELECT 1 FROM spaces WHERE id=? AND ${TEAM_SPACE}`).get(spaceId))) {
+  throw fail('请在团队工作空间中新建共享对话', 403);
+ }
+ const id = 'side-' + randomBytes(12).toString('hex');
+ const ts = now();
+ const title = p.title || (p.shared ? '新对话' : '新支线对话');
+ const sessionKey = `web-${id}`;
+ db.prepare('INSERT INTO web_threads(id, space_id, user_id, title, session_key, created, updated, shared) VALUES(?,?,?,?,?,?,?,?)')
+  .run(id, spaceId, actor.userId, title, sessionKey, ts, ts, Number(p.shared));
+ return {ok: true, id, spaceId, shared: p.shared, userId: actor.userId, title, sessionKey, created: ts};
+}
+
+export function updateThread(actor: Actor, id: string, input: {title?: string; pinned?: boolean}) {
+ const req = {actor};
+ if (id === 'main') throw fail('主对话不可重命名', 400);
+ const row: any = db.prepare('SELECT * FROM web_threads WHERE id=?').get(id);
+ if (!row) throw fail('会话不存在', 404);
+ requireThreadManager(req, row);
+ const p = z.object({
+  title: z.string().trim().min(1).max(80).optional(),
+  pinned: z.boolean().optional(),
+  shared: z.boolean().optional(),
+  spaceId: z.string().optional(),
+ }).parse(input || {});
+ if (p.shared !== undefined && p.shared !== Boolean(row.shared)) throw fail('更改可见范围请新建对话',409);
+ const pinned = p.pinned ?? Boolean(row.pinned);
+ const title = p.title ?? String(row.title);
+ const spaceId = String(row.space_id);
+ if (p.spaceId && p.spaceId !== spaceId) throw fail('切换空间请新建对话', 409);
+ db.prepare('UPDATE web_threads SET title=?, pinned=?, updated=? WHERE id=?').run(title, Number(pinned), now(), id);
+ return {ok: true, id, title, pinned, spaceId};
+}
+
+export function deleteThread(actor: Actor, id: string) {
+ const req = {actor};
+ if (id === 'main') throw fail('主对话不可删除', 400);
+ const row: any = db.prepare('SELECT * FROM web_threads WHERE id=?').get(id);
+ if (!row) throw fail('会话不存在', 404);
+ requireThreadManager(req, row);
+ db.prepare('DELETE FROM web_threads WHERE id=?').run(id);
+ return {ok: true};
+}
+
+export function messages(actor: Actor, id: string, count = 60): {threadId: string; messages: WebChatMessage[]} {
+ const req = {actor};
+ const limit = Math.max(10, Math.min(120, Math.trunc(Number(count)) || 60));
+ if (id === 'main') {
+  requireMainThread(req);
+  const taskRows = db.prepare(
+   `SELECT id, space_id, title, prompt, status, mode, executor, result, error, created, updated, origin
+    FROM tasks WHERE ${MAIN_WHERE} ORDER BY created DESC LIMIT ?`
+  ).all(limit) as any[];
+  const lookups = ownerLookups();
+  const taskMsgs = taskRows.map(row => formatMessageRow(row, lookups));
+  const proactiveMsgs = fetchProactiveOwnerMessages(limit, lookups);
+  const merged = [...taskMsgs, ...proactiveMsgs]
+   .sort((a, b) => String(a.created).localeCompare(String(b.created)))
+   .slice(-limit);
+  return {threadId: id, messages: merged};
+ }
+ const thread: any = db.prepare('SELECT * FROM web_threads WHERE id=?').get(id);
+ if (!thread) throw fail('会话不存在', 404);
+ ensureThreadAccess(req, thread, 'read');
+ const {where,params} = sideQuery(thread);
+ const fields = thread.shared
+  ? `json_extract(origin,'$.webUserText') prompt,'' executor,${sharedResult} result,'' error`
+  : 'prompt,executor,result,error';
+ const rows = db.prepare(
+  `SELECT id, space_id, title, status, mode, created, updated, origin, ${fields}
+   FROM tasks WHERE ${where} ORDER BY created DESC, rowid DESC LIMIT ?`
+ ).all(...params, limit) as any[];
+ rows.reverse();
+ const lookups = actor.isOwner && !thread.shared ? ownerLookups() : undefined;
+ return {threadId: id, messages: rows.map(row => formatMessageRow(row, lookups))};
+}
 
 export function registerThreadRoutes(app: FastifyInstance) {
- app.get('/api/chat/threads', async (req: any) => {
-  const actor = requireRole(req, ['owner', 'admin', 'member', 'guest']);
-  const manager = actor.isOwner;
-  const readable = readableSpaces(actor);
-  const writable = new Set(writableSpaces(actor));
-  let canSeeMain = false;
-  if (manager) {
-   try { requireMainThread(req); canSeeMain = true; }
-   catch (err: any) { if (err.statusCode !== 403) throw err; }
-  }
-  const threads: any[] = [];
-
-  if (canSeeMain) {
-   const mainLast: any = db.prepare(`SELECT id, title, result, status, updated, created, origin, prompt FROM tasks WHERE ${MAIN_WHERE} ORDER BY created DESC LIMIT 1`).get();
-   const mainRunning = Number((db.prepare(`SELECT COUNT(*) AS c FROM tasks WHERE ${MAIN_WHERE} AND status IN ('queued','running')`).get() as any)?.c || 0);
-   const mainApprovals = Number((db.prepare(`SELECT COUNT(*) AS c FROM tasks WHERE ${MAIN_WHERE} AND status IN ('awaiting_approval','blocked')`).get() as any)?.c || 0);
-   const latestProactive = fetchProactiveOwnerMessages(1)[0];
-
-   let mainPreview = previewTextForTask(mainLast, true);
-   let mainUpdated = mainLast?.updated || now();
-   if (latestProactive && (!mainLast || latestProactive.created > mainUpdated)) {
-    mainPreview = latestProactive.assistantText.replace(/\s+/g, ' ').slice(0, 80);
-    mainUpdated = latestProactive.created;
-   }
-
-   threads.push({
-    id: 'main',
-    isMain: true,
-    canWrite: writable.has('private'),
-    spaceId: 'private',
-    title: '主对话',
-    running: mainRunning,
-    pendingApprovals: mainApprovals,
-    preview: mainPreview || '直接在这里开聊，共享记忆与上下文',
-    updated: mainUpdated,
-   });
-  }
-
-  const rows = readable.length ? db.prepare(`SELECT * FROM web_threads
-    WHERE space_id IN (${readable.map(() => '?').join(',')}) ${manager ? '' : 'AND user_id=?'}
-    ORDER BY updated DESC LIMIT 60`).all(...readable, ...(manager ? [] : [actor.userId])) as any[] : [];
-
-  // Count only active tasks once. Each preview then needs one indexed latest-row lookup.
-  const active = new Map<string, {running: number; pending: number}>();
-  if (rows.length) {
-   const counts = db.prepare(`SELECT json_extract(origin,'$.webThread') AS thread,
-     space_id, json_extract(origin,'$.userId') AS author,
-     count(*) FILTER (WHERE status IN ('queued','running')) running,
-     count(*) FILTER (WHERE status IN ('awaiting_approval','blocked')) pending
-    FROM tasks WHERE status IN ('queued','running','awaiting_approval','blocked')
-     AND json_extract(origin,'$.webThread') IS NOT NULL AND ${SIDE_VISIBLE}
-    GROUP BY thread, space_id, author`).all() as any[];
-   for (const c of counts) active.set(JSON.stringify([c.thread, c.space_id, c.author]), c);
-  }
-  const latest = db.prepare(`SELECT id,result,prompt,origin,updated FROM tasks
-   WHERE ${SIDE_WHERE} ORDER BY created DESC, id DESC LIMIT 1`);
-  for (const r of rows) {
-   const last: any = latest.get(r.id, r.space_id, r.user_id);
-   const counts = active.get(JSON.stringify([r.id, r.space_id, r.user_id]));
-   threads.push({
-    id: r.id,
-    isMain: false,
-    canWrite: actor.userId === r.user_id && writable.has(r.space_id),
-    spaceId: r.space_id,
-    userId: r.user_id,
-    title: r.title,
-    running: counts?.running || 0,
-    pendingApprovals: counts?.pending || 0,
-    preview: previewTextForTask(last, actor.isOwner) || '空白支线会话',
-    updated: last?.updated || r.updated,
-   });
-  }
-
-  return {threads};
- });
-
- app.post('/api/chat/threads', async (req: any) => {
-  const p = z.object({
-   spaceId: z.string().optional(),
-   title: z.string().trim().max(80).optional(),
-  }).parse(req.body || {});
-  const spaceId = resolveChatSpace(req, p.spaceId, 'write');
-  const actor = getActor(req);
-  const id = 'side-' + randomBytes(5).toString('hex');
-  const ts = now();
-  const title = p.title || '新支线对话';
-  const sessionKey = `web-${id}`;
-  db.prepare('INSERT INTO web_threads(id, space_id, user_id, title, session_key, created, updated) VALUES(?,?,?,?,?,?,?)')
-   .run(id, spaceId, actor?.userId || 'owner', title, sessionKey, ts, ts);
-  return {ok: true, id, spaceId, userId: actor?.userId || 'owner', title, sessionKey, created: ts};
- });
-
- app.patch('/api/chat/threads/:id', async (req: any) => {
-  const id = String(req.params?.id || '');
-  if (id === 'main') throw fail('主对话不可重命名', 400);
-  const row: any = db.prepare('SELECT * FROM web_threads WHERE id=?').get(id);
-  if (!row) throw fail('会话不存在', 404);
-  ensureThreadAccess(req, row, 'write');
-  const p = z.object({
-   title: z.string().trim().min(1).max(80).optional(),
-   spaceId: z.string().optional(),
-  }).parse(req.body || {});
-  const title = p.title ?? row.title;
-  const spaceId = String(row.space_id);
-  if (p.spaceId && p.spaceId !== spaceId) throw fail('切换空间请新建对话', 409);
-  db.prepare('UPDATE web_threads SET title=?, updated=? WHERE id=?').run(title, now(), id);
-  return {ok: true, id, title, spaceId};
- });
-
- app.delete('/api/chat/threads/:id', async (req: any) => {
-  const id = String(req.params?.id || '');
-  if (id === 'main') throw fail('主对话不可删除', 400);
-  const row: any = db.prepare('SELECT * FROM web_threads WHERE id=?').get(id);
-  if (!row) throw fail('会话不存在', 404);
-  ensureThreadAccess(req, row, 'write');
-  db.prepare('DELETE FROM web_threads WHERE id=?').run(id);
-  return {ok: true};
- });
-
- app.get('/api/chat/threads/:id/messages', async (req: any) => {
-  const id = String(req.params?.id || 'main');
-  const limit = Math.max(10, Math.min(120, Number(req.query?.limit || 60)));
-  if (id === 'main') {
-   requireMainThread(req);
-   const taskRows = db.prepare(
-    `SELECT id, space_id, title, prompt, status, mode, executor, result, error, created, updated, origin
-     FROM tasks WHERE ${MAIN_WHERE} ORDER BY created DESC LIMIT ?`
-   ).all(limit) as any[];
-   const lookups = ownerLookups();
-   const taskMsgs = taskRows.map(row => formatMessageRow(row, lookups));
-   const proactiveMsgs = fetchProactiveOwnerMessages(limit, lookups);
-   const merged = [...taskMsgs, ...proactiveMsgs]
-    .sort((a, b) => String(a.created).localeCompare(String(b.created)))
-    .slice(-limit);
-   return {threadId: id, messages: merged};
-  }
-  const thread: any = db.prepare('SELECT * FROM web_threads WHERE id=?').get(id);
-  if (!thread) throw fail('会话不存在', 404);
-  const actor = ensureThreadAccess(req, thread, 'read');
-  const rows = db.prepare(
-   `SELECT id, space_id, title, prompt, status, mode, executor, result, error, created, updated, origin
-    FROM tasks
-    WHERE ${SIDE_WHERE}
-    ORDER BY created DESC, id DESC LIMIT ?`
-  ).all(id, thread.space_id, thread.user_id, limit) as any[];
-  rows.reverse();
-  const lookups = actor.isOwner ? ownerLookups() : undefined;
-  return {threadId: id, messages: rows.map(row => formatMessageRow(row, lookups))};
- });
+ const actor = (req: any) => {
+  const user = getActor(req);
+  if (!user) throw fail('请先登录',401);
+  return user;
+ };
+ app.get('/api/chat/threads', async (req: any) => listThreads(actor(req)));
+ app.post('/api/chat/threads', async (req: any) => createThread(actor(req),req.body));
+ app.patch('/api/chat/threads/:id', async (req: any) => updateThread(actor(req),req.params.id,req.body));
+ app.delete('/api/chat/threads/:id', async (req: any) => deleteThread(actor(req),req.params.id));
+ app.get('/api/chat/threads/:id/messages', async (req: any) => messages(actor(req),req.params.id,req.query?.limit));
 }

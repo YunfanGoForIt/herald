@@ -4,10 +4,10 @@ import type {FastifyInstance} from 'fastify';
 import {z} from 'zod';
 import {db, event, now} from '../../store.ts';
 import {OWNER} from '../../profile.mjs';
-import {createDashboardTask} from '../web-task.ts';
+import {awaitingApproval, createDashboardTask} from '../web-task.ts';
 import {running} from '../../tasks/lifecycle.ts';
 import {stopTask, taskCreate} from '../../tasks/scheduler.ts';
-import {getActor} from '../../auth/guard.ts';
+import {getActor, type Actor} from '../../auth/guard.ts';
 import {
  WEB_COALESCE_MAX_CHARS,
  armWebDebounce,
@@ -26,9 +26,7 @@ import {
 } from './threads.ts';
 import {saveWebUploadImages} from './uploads.ts';
 
-export async function handleSendMessage(req: any) {
- const id = String(req.params?.id || 'main');
- const p = z.object({
+const messageSchema = z.object({
   text: z.string().trim().max(40000).default(''),
   spaceId: z.string().optional(),
   mode: z.enum(['work', 'qa']).optional(),
@@ -41,17 +39,35 @@ export async function handleSendMessage(req: any) {
    mime: z.string().trim().max(60),
    dataUrl: z.string().max(14_000_000),
   })).max(6).optional(),
- }).parse(req.body || {});
+ });
+export type WebChatInput = z.input<typeof messageSchema>;
+
+export interface WebChatDelivery {
+ ok: boolean;
+ taskId: string;
+ threadId: string;
+ spaceId: string;
+ sessionKey: string;
+ images: {url: string; name: string}[];
+ coalesced: false | 'notice' | 'debounce' | 'queued' | 'superseded';
+ awaitingApproval?: boolean;
+ noticeReason?: string;
+ supersededTaskId?: string;
+ debounceMs?: number;
+}
+
+export async function sendMessage(actor: Actor, id: string, input: WebChatInput): Promise<WebChatDelivery> {
+ const req = {actor};
+ const p = messageSchema.parse(input || {});
 
  const incomingImages = p.images || [];
  if (!p.text && !incomingImages.length) throw fail('请输入消息或附带图片', 400);
 
- const actor = getActor(req);
- if (!actor) throw fail('请先登录', 401);
  let spaceId: string;
  let sessionKey: string;
  let sharedBase = '';
  let sideTitle = '';
+ let generation = '';
 
  if (id === 'main') {
   requireMainThread(req, 'write');
@@ -65,7 +81,12 @@ export async function handleSendMessage(req: any) {
   ensureThreadAccess(req, thread, 'write');
   spaceId = String(thread.space_id);
   if (p.spaceId && p.spaceId !== spaceId) throw fail('切换空间请新建对话', 409);
-  sessionKey = p.newSession ? `${thread.session_key}-${randomBytes(2).toString('hex')}` : thread.session_key;
+  if (thread.shared) {
+   if (p.newSession && thread.user_id !== actor.userId && !actor.isOwner) throw fail('只有对话创建者或所有者可以重置上下文',403);
+   generation = p.newSession ? randomBytes(16).toString('hex') : thread.session_key;
+   // A fresh executor session for each turn prevents reuse across people, grants and private questions.
+   sessionKey = 'web-team-' + randomBytes(16).toString('hex');
+  } else sessionKey = p.newSession ? `${thread.session_key}-${randomBytes(2).toString('hex')}` : thread.session_key;
   const isDefaultTitle = thread.title === '新支线对话' || thread.title === '新对话';
   const fallbackTitle = incomingImages.length ? `图片对话（${incomingImages.length}张）` : thread.title;
   sideTitle = isDefaultTitle ? (p.text || fallbackTitle).replace(/\s+/g, ' ').slice(0, 28) : thread.title;
@@ -75,7 +96,8 @@ export async function handleSendMessage(req: any) {
  const ts = now();
  const promptText = p.text || '请查看我发送的图片并回复。';
  const immediate = Boolean(p.newSession) || isImmediateWebCommand(p.text);
- const {userId, isOwner} = actor;
+ const {userId} = actor;
+ const isOwner = actor.isOwner && !generation;
  const webPlatform = isOwner ? 'dashboard' : 'web';
 
  // Approval belongs to the approved prompt. Member follow-ups must go through taskCreate
@@ -125,7 +147,7 @@ export async function handleSendMessage(req: any) {
  const title = (p.text || `[图片 × ${savedImages.length}]`).replace(/\s+/g, ' ').slice(0, 60);
  if (id !== 'main') {
   db.prepare('UPDATE web_threads SET title=?, session_key=?, updated=? WHERE id=?')
-   .run(sideTitle, sessionKey, ts, id);
+   .run(sideTitle, generation || sessionKey, ts, id);
  }
 
  // Only short, text-only additions fit the live tool-result channel. Larger inputs need a
@@ -214,6 +236,11 @@ export async function handleSendMessage(req: any) {
   webUserText: p.text,
   webUserMessages: [initialPart],
  };
+ if (generation) {
+  origin.sharedThread = true;
+  origin.threadGeneration = generation;
+  origin.senderName = actor.displayName;
+ }
  if (savedImages.length) {
   origin.hasImages = true;
   origin.webImages = savedImages;
@@ -227,7 +254,7 @@ export async function handleSendMessage(req: any) {
   ok: true,
   taskId,
   coalesced: false,
-  awaitingApproval: !isOwner,
+  awaitingApproval: awaitingApproval(taskId),
   debounceMs: delayMs,
   threadId: id,
   spaceId,
@@ -237,6 +264,11 @@ export async function handleSendMessage(req: any) {
 }
 
 export function registerMessageRoutes(app: FastifyInstance) {
+ const handleSendMessage = (req: any) => {
+  const actor = getActor(req);
+  if (!actor) throw fail('请先登录',401);
+  return sendMessage(actor, req.params.id, req.body);
+ };
  app.post('/api/chat/threads/:id/messages', {bodyLimit: 26 * 1024 * 1024}, handleSendMessage);
  app.post('/api/chat/threads/:id/send', {bodyLimit: 26 * 1024 * 1024}, handleSendMessage);
 }

@@ -442,7 +442,7 @@ test('model-relay supports Gemini streaming, key ring cooldown failover, semapho
  );
  assert.deepEqual(
   extractUsageFromEvent('gemini', {usageMetadata: {promptTokenCount: 200, candidatesTokenCount: 80, thoughtsTokenCount: 20, cachedContentTokenCount: 50}}),
-  {input_tokens: 200, output_tokens: 100, cached_tokens: 50, cache_write_tokens: undefined},
+  {input_tokens: 200, output_tokens: 100, reasoning_tokens: 20, cached_tokens: 50, cache_write_tokens: undefined},
  );
 
  const makeReply = () => {

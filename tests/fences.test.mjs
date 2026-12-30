@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync, rmSync, writeFileSync, mkdirSync, symlinkSync, existsSync} from 'node:fs';
+import {mkdtempSync, rmSync, writeFileSync, mkdirSync, symlinkSync, existsSync, utimesSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {randomBytes} from 'node:crypto';
@@ -37,4 +37,25 @@ test('file reads stay inside the task folders', {skip: !existsSync('/proc/self/f
  assert.equal(String(readFileIn([root], join(root, 'ok.txt'))), 'ok');
  assert.throws(() => readFileIn([root], join(root, '..', 'secret.txt')));
  assert.throws(() => readFileIn([root], join(root, 'link.txt')));
+});
+
+test('scratch cleanup rejects redirected folders and preserves external targets',async()=>{
+ const {workScratchArgs}=await import('../core/tasks/container-env.ts');
+ const ws=join(dir,'scratch-work'),other=join(dir,'scratch-external');
+ mkdirSync(ws);mkdirSync(other);
+ const marker=join(other,'marker');
+ writeFileSync(marker,'keep');
+ utimesSync(marker,1,1);
+ symlinkSync(other,join(ws,'.tmp'),'dir');
+ assert.deepEqual(workScratchArgs(ws),[]);
+ assert.ok(existsSync(marker));
+ rmSync(join(ws,'.tmp'));
+ assert.deepEqual(workScratchArgs(ws),['-e','TMPDIR=/workspace/.tmp']);
+ const old=join(ws,'.tmp','old');
+ mkdirSync(old);
+ symlinkSync(other,join(old,'external'),'dir');
+ utimesSync(old,1,1);
+ workScratchArgs(ws);
+ assert.ok(existsSync(marker));
+ if (process.platform==='linux') assert.equal(existsSync(old),false);
 });

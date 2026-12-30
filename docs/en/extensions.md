@@ -103,14 +103,14 @@ pnpm start
 
 Open `/#/team-portal` in a development instance after signing in. The template adds a page, a protected `GET /api/team-portal/summary` endpoint and a versioned summary service. It counts only the spaces visible to the signed-in user. Import `@herald/sdk` on the server and `@herald/sdk/web` in the dashboard. The host resolves the modules to its own registry, database and React instance. Existing `#herald/sdk`, `@herald/web-sdk` and in-tree relative imports still work.
 
-The check command validates the manifest, compatibility, syntax and types without starting the plugin. For editor support, run `pnpm install` in the generated project. For an existing project, run `node scripts/sdk.mjs pack ../team-portal/vendor`, then install with `pnpm add -D ./vendor/herald-sdk-0.2.0.tgz`. The archive contains declarations and package metadata. The running host supplies the implementation. Rebuild the package when upgrading the host. Keep SDK imports and React external in your bundler.
+The check command validates the manifest, compatibility, syntax and types without starting the plugin. For editor support, run `pnpm install` in the generated project. For an existing project, run `node scripts/sdk.mjs pack ../team-portal/vendor`, then install with `pnpm add -D ./vendor/herald-sdk-0.2.1.tgz`. The archive contains declarations and package metadata. The running host supplies the implementation. Rebuild the package when upgrading the host. Keep SDK imports and React external in your bundler.
 
 Use the same `HERALD_EXTENSIONS` when building and starting. It accepts a single plugin or a parent directory containing trusted plugins. The server loads `index.ts`, `index.mjs` or `index.js` in that order. The web entry may be `web/index.tsx`, `.jsx`, `.mjs` or `.js`. Rebuild after changing dashboard code. Only install trusted code, since extensions run in the control process.
 
 **Extension responsibilities and permissions**
 
 - Move branding, navigation, pages, settings and sign-in components into `defineWebExtension`. Read actor-specific data via `useExtensionState<T>(name)`. Filter it in the server hook `stateForActor(actor)`. Global `state()` is for unrestricted administrators.
-- Protect endpoints with `requireRole`, `requireSpaceAccess` and `requireTaskAccess`. Use `taskVisibility(actor, alias)` for lists. Execution choices go through `routeTask` and `selectHarness`. Check authority with `taskAuthority`, `can` and `must`. Use the task's current delegation when migrating older member settings.
+- Protect endpoints with `requireRole`, `requireSpaceAccess` and `requireTaskAccess`. Use `taskVisibility(actor, alias)` for lists. Execution choices go through `routeTask` and `selectHarness`. Check authority with `taskAuthority`, `can` and `must`. Use `delegatedTask(task)` to identify delegated work.
 - Observe transitions in `onTaskEvent` and release resources via `start({signal})`. Migrations run synchronously, one transaction per version. Verify the upstream login before calling `startIdentitySession`. Owners link an existing local account via an authenticated POST. Provider and tenant scope each binding.
 - Keep organization-specific review systems and catalogs in a separate provider extension. Publish a versioned `services` contract. Look up the API when needed, pass the verified actor and share the interface between both plugins. If the provider is missing or incompatible, `getService` returns undefined and `requireService` throws a 503 error.
 
@@ -274,7 +274,7 @@ export default defineExtension({
 | `routes` | `(app: FastifyInstance) => void` | Dashboard service `127.0.0.1:18760`, behind the dashboard login. Section 8. |
 | `cliRoutes` | `(app, ctx: CliContext) => void` | Same server, paths under `/api/cli/`; `ctx = {cliUser(req), ownerOnly(user)}`. |
 | `hooks` | `(app) => void` | Same server, prefix `/api/hooks/<name>/`; raw bodies; no login, no Origin check. |
-| `hookLimits` | `{bodyLimit?: number, perMinute?: number}` | Limits for `hooks`: body bytes (default 64 KB, clamped to 1 KB–1 MB), requests per minute for this extension (default 60, clamped to 1–600). |
+| `hookLimits` | `{bodyLimit?: number, perMinute?: number}` | Limits for `hooks`: body bytes (default 64 KB, default deployment range 1 KiB–1 MiB), requests per minute for this extension (default 60, default deployment range 1–600). |
 | `brokerRoutes` | `(app, ctx: BrokerContext) => void` | Broker `:18761`, reachable only from task containers; `ctx = {worker(req, allowCheckpoint?)}`. |
 | `guestRoutes` | `string[]` | Exact broker paths from `brokerRoutes` that guest CLI tasks may call. |
 
@@ -777,3 +777,46 @@ Secrets and data
 Failure
 - [ ] `container` never throws (a throw drops its mounts for that task); async errors are caught; nothing blocks the event loop.
 - [ ] Tested locally (section 2) and after deployment with `herald ask --test`, using test chats or accounts for tools that write outside.
+
+## Team extensions in a separate checkout
+
+Run these from the host. Skip initialization for existing extensions. The checker accepts a single directory or a parent directory of extensions.
+
+```sh
+node scripts/sdk.mjs features
+node scripts/sdk.mjs init ../team-portal
+node scripts/sdk.mjs check ../team-portal
+```
+
+Use `herald` in `extension.json` for the version range and `"requiresSdk": ["team.tasks", "chat.shared"]` for mandatory interfaces. The loader checks them before import. Use `supportsSdk(name)` for optional interfaces. Feature availability is independent of deployment settings and permissions. Extensions run in the host process. Install trusted code only.
+
+The generated `GET /api/team-portal/workspace` combines active tasks and shared conversations for the authenticated actor. For writes, validate the request body and use the following handlers.
+
+```ts
+import {defineExtension, requireRole, teamTasks, webChat, z} from '@herald/sdk';
+
+export default defineExtension({
+ routes(app) {
+  app.post('/api/planning/start', async req => {
+   const actor = requireRole(req, ['owner', 'admin', 'member']);
+   const {spaceId, title, prompt} = z.object({
+    spaceId: z.string(), title: z.string(), prompt: z.string(),
+   }).strict().parse(req.body);
+   return teamTasks.submit(actor, {spaceId, title, prompt});
+  });
+  app.post('/api/planning/shared', async req => {
+   const actor = requireRole(req, ['owner', 'admin', 'member']);
+   const {spaceId, title} = z.object({spaceId: z.string(), title: z.string()}).strict().parse(req.body);
+   return webChat.createThread(actor, {spaceId, title, shared: true});
+  });
+ },
+});
+```
+
+- `teamTasks.submit` returns `id` and `awaitingApproval`. Page with `teamTasks.list(actor, {...query, ...next})`. Send turns with `webChat.sendMessage(actor, thread.id, {text})`. Shared threads require a team workspace. Each speaker has a separate execution session with limited published history.
+- In team mode, supervisor groups retain their workspace policy and member DMs use account-scoped workspaces. Set `{"web":"review","chat":"members","memberConfig":false}` per workspace under `profile.team.spaces`. Web requests default to review, direct chat requests to delegation. The members policy requires a bound writer. After verifying the channel identity, use `bindChannelMember(owner, {platform, appId, senderId}, userId)`. This binding is independent of sign-in. Derive actors from authenticated requests. SDK calls respect both live membership and any narrower request scope.
+- `routeTask(task, origin, context)` exposes `context.team`, `builtinRole`, `previous` and `cacheWarm`. Add roles through `registerTaskRole`. Execution and cache choices preserve origin and authority. See [harnesses](harnesses.md) and [channel events](channels.md).
+- Use `container().appendPath` for user tools that follow system tools. Select nested collections via `skillDirs(task)` under non-null `task.userSkillDir` and `task.spaceSkillDir`. Only private conversations can use personal skills. Load a directory under `examples/` with `HERALD_EXTENSIONS`. See the optional `example-skill-review` and `example-fleet` extensions for review workflows and title-only proposals across instances.
+- Web pages can set `fullBleed` and `visible(state)`. Set `navOverrides.rail` for compact navigation. The server hook `publicAvatar` serves a PNG, JPEG or WebP up to 512 KiB at `/api/auth/avatar`.
+- For large chunks, declare `hookLimits: {bodyLimit: 8388608, perMinute: 900}` in the extension and set `HERALD_HOOK_LIMITS='{"transfer":{"bodyLimit":8388608,"perMinute":900}}'` in the deployment, replacing transfer with the extension name. The lower value wins per field. Maximum deployment limits are 16 MiB and 3600 requests per minute. Align any reverse proxy body limits. Verify signatures over the raw body inside the extension.
+- `validateSkillMarkdown(id, text)` validates content without writing a file. `instanceShmDir()` creates a private temporary directory for the current process on first use. Clean up individual files promptly. When given a name, it returns a path prefix for `mkdtemp` on Linux.

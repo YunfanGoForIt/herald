@@ -1,4 +1,4 @@
-
+// Adopt live containers after restarts and reclaim stalled execution slots.
 import {test, after} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync, writeFileSync} from 'node:fs';

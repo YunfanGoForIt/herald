@@ -4,22 +4,23 @@ import {randomBytes, scrypt as scryptCb, timingSafeEqual} from 'node:crypto';
 import {promisify} from 'node:util';
 import * as OTPAuth from 'otpauth';
 import QRCode from 'qrcode';
-import {existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync} from 'node:fs';
-import {join} from 'node:path';
-import {db, root, seal, unseal, hash, event, credential, saveCredential, now} from '../store.ts';
+import {db, seal, unseal, hash, event, credential, saveCredential, now} from '../store.ts';
 import {AGENT, OWNER, TZ, ORG, TAGLINE} from '../profile.mjs';
 import {extensions} from '../extension-loader.ts';
 import {extensionReady} from '../extension-start.ts';
 import {publicAuthProviders} from '../extension-hooks.ts';
+import {publicAvatarUrl} from './avatar.ts';
+import {SETUP_TOKEN, setupToken, validSetupToken, atomicEnrollment, consumeClaim, pendingClaim, cancelClaim} from '../auth/enrollment.ts';
+import {enrollmentProviders} from '../auth/invitations.ts';
 import {actorForUserId} from '../auth/actor.ts';
-import {personalOnboarded as initialized, isTeamMode, readableSpaces, requireRole, setActor} from '../auth/guard.ts';
+import {dashboardInitialized as initialized, isTeamMode, readableSpaces, requireRole, setActor} from '../auth/guard.ts';
 
 const scryptAsync = promisify(scryptCb);
 const SESSION_HOURS = 12;
 const secure = process.env.HERALD_HTTPS === '1';
 
 // Setup in progress (between showing the TOTP QR code and the first valid code), keyed by a setup cookie.
-const pending = new Map<string, {username: string, password: string, secret: string, expires: number}>();
+const pending = new Map<string, {username: string, password: string, secret: string, expires: number, setupHash: string}>();
 
 export async function digest(password: string): Promise<string> {
  const salt = randomBytes(16).toString('hex');
@@ -48,8 +49,12 @@ function sessionTokenOf(req: any): string {
 export function authenticated(req: any): boolean {
  const token = sessionTokenOf(req);
  if (!token) return false;
- const row: any = db.prepare('SELECT token, user_id FROM sessions WHERE token=? AND expires>?').get(hash(token), Date.now());
+ const row: any = db.prepare('SELECT user_id, auth_provider FROM sessions WHERE token=? AND expires>?').get(hash(token), Date.now());
  if (!row) return false;
+ if (row.auth_provider && !publicAuthProviders().some(p => p.id === row.auth_provider)) {
+  db.prepare('DELETE FROM sessions WHERE token=?').run(hash(token));
+  return false;
+ }
  const actor = actorForUserId(row.user_id || 'owner');
  if (!actor) return false;
  setActor(req, actor);
@@ -57,7 +62,7 @@ export function authenticated(req: any): boolean {
  return true;
 }
 
-export function startSession(reply: any, userId = 'owner', binding?: readonly [provider: string, tenant: string, subject: string]) {
+export function startSession(reply: any, userId = 'owner', binding?: readonly [provider: string, tenant: string | null, subject: string | null]) {
  db.prepare('DELETE FROM sessions WHERE expires<=?').run(Date.now());
  const token = randomBytes(32).toString('base64url');
  // Keep identity metadata on the session itself so logout and expiry remove it too.
@@ -67,35 +72,35 @@ export function startSession(reply: any, userId = 'owner', binding?: readonly [p
  reply.setCookie('herald', token, {path: '/', httpOnly: true, sameSite: useLax ? 'lax' : 'strict', secure, maxAge: SESSION_HOURS * 3600});
 }
 
-// First run: whoever reaches the page first must not become the admin. Until there is one, a one-time setup token is
-// written to <data>/control/setup-token (root only); the setup form asks for it.
-const SETUP_TOKEN = join(root, 'control', 'setup-token');
-function setupToken(): string {
- if (initialized()) { try { unlinkSync(SETUP_TOKEN); } catch {} return ''; }
- if (existsSync(SETUP_TOKEN)) return readFileSync(SETUP_TOKEN, 'utf8').trim();
- const t = randomBytes(18).toString('base64url');
- mkdirSync(join(root, 'control'), {recursive: true, mode: 0o700});
- writeFileSync(SETUP_TOKEN, t + '\n', {mode: 0o600});
- return t;
-}
-const sameToken = (a: string, b: string) => a.length > 0 && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
-
 export async function authRoutes(app: any) {
  const first = setupToken();
  if (first) console.log(`[setup] 管理员还没有初始化。请从 ${SETUP_TOKEN} 读取初始化令牌。`);
  app.get('/api/auth/status', async (req: any) => {
   const f = credential('private', 'feishu_login'), ok = authenticated(req);
   const mode = isTeamMode() ? 'team' : 'personal';
-  const providers = publicAuthProviders();
+  const providers = enrollmentProviders();
   const loginExtensions = extensions.filter(extensionReady).filter(ext =>
    ext.authProviders?.length ? providers.some(p => p.extension === ext.name) : ext.loginUi === true
   ).map(ext => ext.name);
   // The login page only needs to know whether to offer Feishu/providers; the binding is for a signed-in session.
-  return {initialized: initialized(), authenticated: ok, feishu: !!f?.appId, mode, providers, loginExtensions, agent: AGENT, owner: OWNER, timeZone: TZ, orgName: ORG, tagline: TAGLINE,
+  const passwordlessOwner = !!db.prepare("SELECT 1 FROM admin WHERE password='sso-only'").get();
+  return {initialized: initialized(), authenticated: ok, avatarUrl: publicAvatarUrl(), passwordlessOwner,
+   pendingClaim: ok ? undefined : pendingClaim(req), feishu: !!f?.appId, mode, providers, loginExtensions, agent: AGENT, owner: OWNER, timeZone: TZ, orgName: ORG, tagline: TAGLINE,
    ...(ok ? {
     actor: req.actor ? {userId: req.actor.userId, displayName: req.actor.displayName, role: req.actor.role, isOwner: req.actor.isOwner, spaces: readableSpaces(req.actor)} : null,
     feishuLogin: req.actor?.isOwner ? {configured: !!(f?.appId && f?.appSecret), owner: f?.ownerOpenId ? String(f.ownerName || '已绑定') : null} : undefined,
    } : {})};
+ });
+
+ app.post('/api/auth/claim', {config: {rateLimit: {max: 6, timeWindow: '1 minute'}}}, async (req: any, reply: any) => {
+  const {userId, binding} = consumeClaim(reply, req.body?.token);
+  startSession(reply, userId, binding);
+  return {ok: true};
+ });
+
+ app.post('/api/auth/claim/cancel', async (_req: any, reply: any) => {
+  cancelClaim(reply);
+  return {ok: true};
  });
 
  // Forget the owner's Feishu account; Feishu sign-in then refuses everyone until bound again.
@@ -111,7 +116,7 @@ export async function authRoutes(app: any) {
  app.post('/api/auth/setup', {config: {rateLimit: {max: 6, timeWindow: '1 minute'}}}, async (req: any, reply: any) => {
   if (initialized()) return reply.code(409).send({error: '管理员已初始化'});
   const {username, password, setupToken: given} = req.body || {};
-  if (typeof given !== 'string' || !sameToken(given.trim(), setupToken())) {
+  if (!validSetupToken(given)) {
    return reply.code(403).send({error: `初始化令牌不对：在服务器的 ${SETUP_TOKEN}`});
   }
   const valid = typeof username === 'string' && username.length >= 1 && username.length <= 64
@@ -120,7 +125,7 @@ export async function authRoutes(app: any) {
   for (const [id, p] of pending) if (p.expires < Date.now()) pending.delete(id);
   const secret = new OTPAuth.Secret({size: 20}).base32;
   const id = randomBytes(24).toString('base64url');
-  pending.set(id, {username, password: await digest(password), secret, expires: Date.now() + 10 * 60000});
+  pending.set(id, {username, password: await digest(password), secret, setupHash: hash(given.trim()), expires: Date.now() + 10 * 60000});
   reply.setCookie('herald_setup', id, {path: '/api/auth', httpOnly: true, sameSite: 'strict', secure, maxAge: 600});
   return {qr: await QRCode.toDataURL(otp(secret, username).toString()), secret};
  });
@@ -129,19 +134,21 @@ export async function authRoutes(app: any) {
  app.post('/api/auth/setup/finish', {config: {rateLimit: {max: 8, timeWindow: '1 minute'}}}, async (req: any, reply: any) => {
   const id = req.cookies?.herald_setup;
   const p = id ? pending.get(id) : undefined;
-  if (initialized() || !p || p.expires < Date.now()) return reply.code(400).send({error: '初始化已失效，请重新开始'});
+  if (initialized() || !p || p.expires < Date.now() || p.setupHash !== hash(setupToken())) return reply.code(400).send({error: '初始化已失效，请重新开始'});
   const delta = otp(p.secret, p.username).validate({token: String(req.body?.code || ''), window: 1});
   if (delta === null) return reply.code(400).send({error: '动态验证码不正确'});
   const recovery = Array.from({length: 10}, () => randomBytes(8).toString('hex'));
   const sealedSecret = seal(p.secret);
   const counter = Math.floor(Date.now() / 30000) + delta;
   const recoveryJson = JSON.stringify(recovery.map(hash));
-  db.prepare('INSERT INTO admin VALUES(1,?,?,?,?,?)')
-   .run(p.username, p.password, sealedSecret, counter, recoveryJson);
-  const ts = now();
-  db.prepare(`INSERT OR IGNORE INTO users(id, username, display_name, role, status, password_hash, totp_secret, last_counter, recovery, meta, created, updated)
-   VALUES('owner', ?, ?, 'owner', 'active', ?, ?, ?, ?, '{}', ?, ?)`)
-   .run(p.username, OWNER || p.username, p.password, sealedSecret, counter, recoveryJson, ts, ts);
+  atomicEnrollment(() => {
+   db.prepare('INSERT INTO admin VALUES(1,?,?,?,?,?)')
+    .run(p.username, p.password, sealedSecret, counter, recoveryJson);
+   const ts = now();
+   db.prepare(`INSERT INTO users(id, username, display_name, role, status, password_hash, totp_secret, last_counter, recovery, meta, created, updated)
+    VALUES('owner', ?, ?, 'owner', 'active', ?, ?, ?, ?, '{}', ?, ?)`)
+    .run(p.username, OWNER || p.username, p.password, sealedSecret, counter, recoveryJson, ts, ts);
+  });
   pending.clear();
   setupToken();   // removes the token file now that there is an admin
   reply.clearCookie('herald_setup', {path: '/api/auth'});
@@ -175,7 +182,7 @@ export async function authRoutes(app: any) {
    return {ok: true};
   }
   const user: any = typeof username === 'string' && validPass
-   ? db.prepare("SELECT * FROM users WHERE username=? AND status='active'").get(username)
+   ? db.prepare("SELECT * FROM users WHERE id<>'owner' AND username=? AND status='active'").get(username)
    : null;
   if (!user?.password_hash || !(await check(password, user.password_hash))) {
    return reply.code(401).send({error: '账号、密码或验证码不正确'});
@@ -203,6 +210,7 @@ export async function authRoutes(app: any) {
  app.post('/api/auth/logout', async (req: any, reply: any) => {
   const token = sessionTokenOf(req);
   if (token) db.prepare('DELETE FROM sessions WHERE token=?').run(hash(token));
+  cancelClaim(reply);
   reply.clearCookie('herald', {path: '/'});
   reply.clearCookie('herald', {path: '/'});
   return {ok: true};

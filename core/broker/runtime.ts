@@ -84,7 +84,7 @@ export async function startRuntime(save:any){useSaveDoc(save);if(!getSetting('ep
  broker.addHook('onResponse',done);
  broker.addHook('onRequestAbort',done);
  broker.addHook('preSerialization',async(req:any,reply:any,payload:any)=>{if(!['/shell','/send','/inbox','/schedule','/guide','/knowledge/read','/usage','/tool','/recall','/company-context','/task-history','/web-search','/skills'].includes(String(req.url).split('?')[0])||!payload||typeof payload!=='object'||Array.isArray(payload)||reply.statusCode>=300)return payload;try{const w=worker(req,true);const n=[receiptReminder(w.task),takeNotices(w.task_id)].filter(Boolean).join('\n\n');if(n)return {...payload,notice:n};}catch{}return payload;});
-
+ // Include route and task ID in internal error events for traceability.
  broker.setErrorHandler((e:any,req:any,reply)=>{reply.code(e.statusCode||500).send({error:e.statusCode?e.message:'内部操作失败'});if(!e.statusCode)event('error',`${String(req.url).split('?')[0]}：${String(e.message).slice(0,300)}`,null,req.livenessTask||null);});
  // Routes by domain (core/broker/routes/).
  lifecycleRoutes(broker);

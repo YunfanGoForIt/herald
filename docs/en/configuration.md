@@ -191,3 +191,41 @@ The neutral default prompts are in `prompts/` (see `prompts/README.md`). Don't e
 ## Settings that live in the dashboard
 
 Some behaviour is set on the dashboard, not in files: the harness order and per-role models and effort; collaboration (群协作): parallel tasks (default 4), replies to other agents per group per hour (default 8), chat context messages (default 20), session rotation threshold (default 60 000 tokens), polling interval; the daily brief time (偏好, default `20:00` in the profile's zone); member work and standing grants (set by talking to the agent). They are stored in the `settings` table and included in backups.
+
+## External sign-in and team invitations
+
+Both features are off by default. Set each variable on the control service to a comma-separated list of `authProviders[].id` values and restart the service.
+
+- `HERALD_OWNER_CLAIM_PROVIDERS` lets the first owner verify their identity with an approved provider and enter the one-time token from `<data>/control/setup-token`. Password and TOTP setup remains available until setup completes. A passwordless owner needs a working sign-in provider. Bind and test another identity before retiring the original provider.
+- `HERALD_TEAM_INVITE_PROVIDERS` enables invitations in team mode. In the members page, an owner or global administrator chooses a provider, tenant, member or guest role, and space permissions. Optionally restrict redemption to one external subject. A blank tenant matches only an empty tenant. The invitation code appears once, expires after 24 hours, and can be revoked on the members page. The recipient verifies their identity with the chosen provider and enters the code.
+
+The provider extension verifies the upstream response and ties it to the browser that began authentication. Use stable `{subject, tenant}` values and check `ctx.identityBound(identity)`. Call `ctx.startIdentitySession(reply, identity)` for an existing binding. For an unbound identity, call `ctx.prepareIdentityClaim(reply, identity)` and redirect to `/`. An HttpOnly cookie identifies the pending claim for five minutes. The dashboard asks the user to confirm by POST. A provider handling its own same-origin POST can call `ctx.claimInitialOwner(reply, setupToken, identity)` or `ctx.acceptInvitation(reply, token, identity)` directly. Keep tokens in request bodies.
+
+Use `dashboardInitialized()` for administrator setup. The legacy `personalOnboarded()` retains that meaning. Read and finish per-account welcome flows with `personalOnboardingComplete(userId)` and `completePersonalOnboarding(userId)`.
+
+## Resume a task after authorization
+
+Declare `auth.task-resume` in the extension manifest's `requiresSdk` list. For example, a document tool may need consent before accessing a drive. Before any external write, use the broker's `ctx.worker(req)` or the tool's `Worker` to pause the current attempt. Only approved dashboard, web and chat tasks with an identifiable local requester are eligible.
+
+```ts
+import {taskAuthorization, type Worker, type Actor} from '@herald/sdk';
+
+const provider = 'drive.files';
+
+export function begin(worker: Worker) {
+  return taskAuthorization.wait(worker, provider);
+}
+
+export function finish(actor: Actor, state: string, granted: boolean) {
+  return granted
+    ? taskAuthorization.resume(actor, provider, state)
+    : taskAuthorization.decline(actor, provider, state);
+}
+```
+
+1. Call `begin` on the server. The task becomes `blocked`, its worker token is revoked immediately and the executor stops. The returned `TaskAuthorizationWait` includes a single-use `state`, `expiresAt` in Unix milliseconds, `provider`, `userId`, `spaceId`, `taskId` and `attempt`. The optional third argument to `wait(worker, provider, ttlMs)` sets a lifetime of up to one hour, defaulting to ten minutes.
+2. Deliver the consent link privately to the requester. Associate `state` with the extension's server-side flow. The host stores only its hash. Keep the raw value out of logs, prompts, tool responses and group chats. Set a fixed provider name in server code, preferably prefixed with the extension name.
+3. Verify the provider response, scopes, initiating session and account ownership, then store credentials securely. Call `finish` with the authenticated local actor. Pass `true` only after a verified grant. Pass `false` for an explicit refusal to leave the task blocked. Both decisions consume the state.
+4. The host checks current account, space, channel and shared thread access before queuing the same task with its original source, authority and session. Cancellation, manual resumption and changes to the request or attempt invalidate the callback. Expired, consumed or mismatched states return 409. Revoked permissions return 403. Unconfirmed external writes block automatic resumption.
+
+Use these server-side calls outside a database transaction. Pending requests survive service restarts. Perform authorization as a preflight step before entering a recorded write operation.

@@ -28,7 +28,8 @@ const harness = sdk.defineHarness({
  mcpTransports: ['stdio', 'http', 'sse'],
  launch: {where: 'container', runner: 'run.mjs'},
  model: () => configOf()?.model,
- input: () => {
+ input: (_task, _space, protocol) => {
+  if (protocol) return {transport: 'run'};
   const cfg = configOf();
   return {model: cfg?.model || '', transport: cfg?.transport === 'acp' ? 'acp' : 'run'};
  },
@@ -39,16 +40,12 @@ const harness = sdk.defineHarness({
   if (!cfg?.model?.trim()) return {ok: false, reason: '没有配置 OpenCode 模型名称'};
   return {ok: true};
  },
- hasSession: home => existsSync(join(home, 'opencode', 'session.json')),
+ hasSession: (home, _key, scope) => existsSync(join(home, 'opencode', scope || '', 'session.json')),
+ executionProfiles: ['openai'],
  relayed: true,
  relayRoutes: ['/v1/opencode/'],
  brokerRoutes(broker, ctx) {
-  const factory = (sdk as any).createModelRelay;
-  if (typeof factory !== 'function') {
-   broker.post('/v1/opencode/*', async (_req, reply) => reply.code(503).send({error: '控制服务尚未挂载统一模型中转引擎 createModelRelay'}));
-   return;
-  }
-  factory({
+  sdk.executionRelay({
    id: 'opencode',
    label: 'OpenCode',
    db: sdk.db,

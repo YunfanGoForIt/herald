@@ -85,7 +85,7 @@ export async function startGranted(taskId: string, space: string) {
  return g.name;
 }
 
-
+// Expire undecided requests two days after the first notice. Leave unannounced requests pending.
 const REQUEST_EXPIRE_MS = 48 * 3600e3;
 const WAITING_REQUESTS_SQL = "SELECT t.*,MIN(o.created) first_notice,COUNT(o.id) notices FROM tasks t JOIN outbox o ON o.task_id=t.id AND o.kind='approval' "
  + "WHERE t.status='awaiting_approval' GROUP BY t.id";
@@ -100,7 +100,7 @@ function expireRequest(t: any) {
  db.prepare("UPDATE tasks SET status='cancelled',error=?,updated=? WHERE id=? AND status='awaiting_approval'").run('两天内没有得到批准，已自动关闭', now(), t.id);
  event('task', '请求两天内没有得到批准，已自动关闭', t.space_id, t.id);
  const o = origin(t);
-
+ // Only notify the requester of expiry in a direct conversation.
  if (!o.chatId || o.test || o.isOwner || !o.isPrivate) return;
  enqueue(o, `这项请求暂时没有处理，已关闭：「${short(t.title, 40)}」。还需要的话请再说一声。`, {taskId: null, kind: 'notice'});
 }

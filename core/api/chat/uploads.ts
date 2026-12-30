@@ -4,6 +4,8 @@ import {existsSync, mkdirSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import type {FastifyInstance} from 'fastify';
 import {db} from '../../store.ts';
+import {IS_TEAM} from '../../profile.mjs';
+import {TEAM_SPACE, sharedTurn} from '../../team/threads.ts';
 import {requireSpaceAccess, taskVisibility} from '../../auth/guard.ts';
 import {readFileIn} from '../../container/files.ts';
 import {MAX_WEB_IMAGE_BYTES, SAFE_UPLOAD_FILE_RE, webUploadDir, webUploadUrl} from '../../conversation/attachments.ts';
@@ -55,7 +57,10 @@ export function registerUploadRoutes(app: FastifyInstance) {
   const validSpace = db.prepare("SELECT id FROM spaces WHERE id=? AND kind NOT IN ('shared','guest')").get(spaceId);
   if (!validSpace) throw fail('空间不存在', 404);
   const visible = taskVisibility(actor);
-  const linked = db.prepare(`SELECT 1 FROM tasks WHERE space_id=? AND (${visible.sql})
+  const shared = IS_TEAM ? `(${sharedTurn()} AND EXISTS (
+   SELECT 1 FROM web_threads wt WHERE wt.shared=1 AND wt.id=json_extract(tasks.origin,'$.webThread')
+    AND wt.space_id=tasks.space_id AND wt.space_id IN (SELECT id FROM spaces WHERE ${TEAM_SPACE})))` : '0';
+  const linked = db.prepare(`SELECT 1 FROM tasks WHERE space_id=? AND (${visible.sql} OR ${shared})
     AND json_extract(tasks.origin,'$.webImages') IS NOT NULL
     AND EXISTS (SELECT 1 FROM json_each(tasks.origin,'$.webImages') img
                 WHERE json_extract(img.value,'$.url')=?) LIMIT 1`)

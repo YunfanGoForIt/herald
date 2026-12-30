@@ -85,6 +85,8 @@ The request can also come from stdin (or append stdin with `-`). Limits: 30 000 
 | Command | |
 |---|---|
 | `herald status [id]` | Your recent requests with their state, or wait for and print one answer. |
+| `herald status <id> --json` | Print one snapshot immediately, including progress. |
+| `herald status <id> --json -t 30` | Wait up to 30 seconds. On timeout, print the last snapshot with `timedOut: true` and exit 124. If no snapshot arrived, the status is `unknown`. The task keeps running. |
 | `herald cancel <id>` | Stop a request. |
 
 ### Files (friend and owner)

@@ -110,7 +110,7 @@ Task containers sit on `--internal` Docker networks. Their only way to the web i
 | The owner asks for work | Runs at once as authorised work. |
 | Someone else asks (`/任务 …`, or a task's `request_work`) | Waits in `awaiting_approval`; the owner approves on the dashboard or replies `批准 <id>` / `拒绝 <id>` (or `approve <id>` / `reject <id>`). |
 | A tool is about to do something risky (merge, push to a default branch, change repository settings…) | A single-operation approval: the owner gets a short code in his private chat and answers `批准 ab12cd` (or `approve ab12cd`). Covers exactly that one operation. |
-| The owner said "this kind may go ahead without asking" | A *standing grant*: limited by what, where, for whom, how often per day and until when. Deletions, force pushes, making things public, adding people, extension installs and credentials are never covered. |
+| The owner has pre-authorized this class of operations | A *standing grant*: limited by what, where, for whom, how often per day and until when. Deletions, force pushes, making things public, adding people, extension installs and credentials are never covered. |
 | Members of a company should get ordinary work done directly | The owner turns on member work for that company or chat. |
 
 Details: [permissions.md](permissions.md).

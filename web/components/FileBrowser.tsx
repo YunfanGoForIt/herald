@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import { ChevronRight, Download, Folder, FileText, CornerLeftUp } from 'lucide-react';
+import { isTeam } from '../brand';
+import { useApp } from '../context';
 import { api } from '../api';
 import { bytes } from '../format';
 import { useAsync } from '../hooks';
@@ -7,14 +9,27 @@ import { ErrorNote, Loading } from './ui';
 
 /** Browse the scene's work directory and download files. Loads only when rendered. */
 export function FileBrowser({ space }: { space: string }) {
+  const {state} = useApp();
+  const separate = isTeam() && state.actor?.role !== 'owner' && space !== 'guest';
+  const [mine, setMine] = useState(separate);
+  return <>
+    {separate && <div className="button-row">
+      <button className="link" aria-pressed={mine} onClick={() => setMine(true)}>我的文件</button>
+      <button className="link" aria-pressed={!mine} onClick={() => setMine(false)}>空间共享文件</button>
+    </div>}
+    <Directory key={space + ':' + mine} space={space} mine={mine} />
+  </>;
+}
+
+function Directory({space, mine}: {space: string; mine: boolean}) {
   const [path, setPath] = useState('.');
-  const { data, error, loading } = useAsync(() => api.files(space, path), [space, path]);
+  const { data, error, loading } = useAsync(() => api.files(space, path, mine), [space, path, mine]);
   const parts = path === '.' ? [] : path.replace(/^\.\//, '').split('/');
   const up = () => setPath(parts.length <= 1 ? '.' : './' + parts.slice(0, -1).join('/'));
   return (
     <div className="files">
       <div className="files-path">
-        <button type="button" className="link" onClick={() => setPath('.')}>根目录</button>
+        <button type="button" className="link" onClick={() => setPath('.')}>{mine ? '我的文件' : '空间根目录'}</button>
         {parts.map((p, i) => (
           <span key={i}>
             <ChevronRight size={12} />
@@ -38,7 +53,7 @@ export function FileBrowser({ space }: { space: string }) {
               <span>{f.name}</span>
             </button>
           ) : (
-            <a className="file" key={f.name} href={api.fileUrl(space, `${path}/${f.name}`)} download>
+            <a className="file" key={f.name} href={api.fileUrl(space, `${path}/${f.name}`, mine)} download>
               <FileText size={15} />
               <span>{f.name}</span>
               <small className="muted">{bytes(f.size)}</small>

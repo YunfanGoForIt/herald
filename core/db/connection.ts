@@ -1,14 +1,27 @@
 // SQLite connection, data root paths, and master key material.
 import {instance} from '../instance.ts';
 import {DatabaseSync} from 'node:sqlite';
-import {mkdirSync, readFileSync, existsSync} from 'node:fs';
+import {mkdirSync, readFileSync, existsSync, mkdtempSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
 export const INSTANCE_TAG = instance.tag;
 
-/** Per-instance /dev/shm directory; defaults to herald-<name> when HERALD_INSTANCE is unset. */
-export function instanceShmDir(name: string) {
- return join('/dev/shm', INSTANCE_TAG ? `herald-${INSTANCE_TAG}-${name}` : `herald-${name}`);
+let scratch: string | undefined;
+/** With a name, return a path prefix for mkdtemp. Without one, create a private
+ * process directory on first use. Callers should remove their own temporary files. */
+export function instanceShmDir(name?: string) {
+ const prefix = INSTANCE_TAG ? `herald-${INSTANCE_TAG}-` : 'herald-';
+ if (name !== undefined) {
+  if (!/^[A-Za-z0-9_.-]+$/.test(name)) throw new Error('Invalid scratch name');
+  return join('/dev/shm',prefix + name);
+ }
+ if (!scratch) {
+  const dir = mkdtempSync(join(existsSync('/dev/shm') ? '/dev/shm' : tmpdir(),prefix));
+  process.once('exit', () => { try { rmSync(dir,{recursive:true,force:true}); } catch {} });
+  scratch = dir;
+ }
+ return scratch;
 }
 
 export const root = instance.data;

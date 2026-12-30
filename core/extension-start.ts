@@ -13,6 +13,8 @@ export const HOOK_PREFIX = '/api/hooks/';
 const HOOK_BODY_DEFAULT = 64 * 1024;
 const HOOK_BODY_MIN = 1024;
 const HOOK_BODY_MAX = 1024 * 1024;
+const MAX_TRUSTED_BODY = 16 * 1024 * 1024;
+const MAX_TRUSTED_RATE = 3600;
 const HOOK_PER_MINUTE_DEFAULT = 60;
 const HOOK_PER_MINUTE_MAX = 600;
 const MINUTE_MS = 60000;
@@ -24,11 +26,27 @@ function clamp(value: any, min: number, max: number, fallback: number) {
  return Math.min(max, Math.max(min, Math.floor(n)));
 }
 
-/** The limits an extension's hooks run under. */
+// A plugin requests a budget, but only an operator may raise its ceiling. The same
+// per-extension limits apply regardless of content type or the route options.
+function hookPolicy(): Record<string, {bodyLimit?:number; perMinute?:number}> {
+ let raw = profile.hookLimits;
+ if (process.env.HERALD_HOOK_LIMITS) {
+  try { raw = JSON.parse(process.env.HERALD_HOOK_LIMITS); }
+  catch { throw new Error('HERALD_HOOK_LIMITS must be a JSON object keyed by extension name'); }
+ }
+ if (raw && (typeof raw !== 'object' || Array.isArray(raw))) throw new Error('Invalid hook limits');
+ return raw || {};
+}
+
 export function hookLimits(e: HeraldExtension) {
- const bodyLimit = clamp(e.hookLimits?.bodyLimit, HOOK_BODY_MIN, HOOK_BODY_MAX, HOOK_BODY_DEFAULT);
- const perMinute = clamp(e.hookLimits?.perMinute, 1, HOOK_PER_MINUTE_MAX, HOOK_PER_MINUTE_DEFAULT);
- return {bodyLimit, perMinute};
+ const policies = hookPolicy();
+ const allowed = e.name && Object.hasOwn(policies, e.name) ? policies[e.name] : undefined;
+ const maxBytes = clamp(allowed?.bodyLimit, HOOK_BODY_MIN, MAX_TRUSTED_BODY, HOOK_BODY_MAX);
+ const maxRate = clamp(allowed?.perMinute, 1, MAX_TRUSTED_RATE, HOOK_PER_MINUTE_MAX);
+ return {
+  bodyLimit: clamp(e.hookLimits?.bodyLimit, HOOK_BODY_MIN, maxBytes, Math.min(maxBytes,HOOK_BODY_DEFAULT)),
+  perMinute: clamp(e.hookLimits?.perMinute, 1, maxRate, Math.min(maxRate,HOOK_PER_MINUTE_DEFAULT)),
+ };
 }
 
 /** Each extension's hooks in a scope of their own: raw bodies, its own body and rate limits, prefix /api/hooks/<name>. */
@@ -39,6 +57,9 @@ export function mountHooks(app: FastifyInstance) {
   // In its own isolated scope like every plug-in route (core/isolate.ts): a hooks() that throws fails only this extension.
   mountIsolated(app, `extension ${e.name}`, scope => {
    // Raw bytes for every content type: the extension verifies a signature over exactly what was sent.
+   scope.addHook('onRoute', route => {
+    route.bodyLimit = Math.min(route.bodyLimit || bodyLimit, bodyLimit);
+   });
    scope.removeAllContentTypeParsers();
    scope.addContentTypeParser('*', {parseAs: 'buffer', bodyLimit}, (_req, body, done) => done(null, body));
    // One fixed one-minute window per extension: a webhook sender may use many addresses, so a per-extension budget

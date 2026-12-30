@@ -1,6 +1,6 @@
 {
   "compilerOptions": {
-    "paths": {"@herald/sdk": ["./core/sdk.ts"]},
+    "paths": {"@herald/sdk": ["./core/sdk.ts"], "@herald/sdk/driver": ["./core/sdk-base.ts"]},
     "target": "ES2022",
     "lib": ["ES2023"],
     "module": "NodeNext",
@@ -15,6 +15,7 @@
     "core/**/*.ts",
     "channels/**/*.ts",
     "extensions/*/*.ts",
+    "examples/*/*.ts",
     "harnesses/*/harness.ts"
   ],
   "exclude": ["node_modules", "dist", "web", "**/web/**", "**/tests/**"]

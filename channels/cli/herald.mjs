@@ -11,7 +11,7 @@ import {spawn} from 'node:child_process';
 import {Readable} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
 
-const VERSION = '0.2.0', RELEASED = '2026-12-30';
+const VERSION = '0.2.1', RELEASED = '2026-12-30';
 // The release date's time zone: the server writes its own offset here when it serves this file (cliText).
 const RELEASE_ZONE = 'UTC+8';
 const VERSION_LABEL = `${VERSION} (released ${RELEASED}, ${RELEASE_ZONE})`;
@@ -311,7 +311,7 @@ async function follow(id, {quiet = false, timeoutMs = 0, json = false} = {}) {
    t = await api(`/api/cli/tasks/${encodeURIComponent(id)}`, {deadline});
   } catch (err) {
    if (err.code !== 124) throw err;
-   if (json) console.log(JSON.stringify(t || {id, status: 'unknown', timedOut: true}, null, 2));
+   if (json) console.log(JSON.stringify({...(t || {id, status: 'unknown'}), timedOut: true}, null, 2));
    else console.error(`Timed out waiting for ${id}. Check later: herald status ${id}`);
    return 124;
   }
@@ -516,7 +516,9 @@ commands.status = {tier: 'visitor', group: 'ask', summary: 'Your recent requests
  'Usage: herald status [id] [--json] [-t <sec>]', '', '  herald status        your recent requests with their state',
  '  herald status <id>   wait for and print the answer to one request',
  '  --json               print one JSON snapshot of the list or a single request, including its progress',
- '  --json -t <sec>      with an id, wait for completion or timeout and print one JSON snapshot'], run: async rest => {
+ '  --json -t <sec>      with an id, wait up to <sec> seconds for completion',
+ '                       on timeout, print the latest snapshot with timedOut: true and exit 124',
+ '                       the request keeps running on the server'], run: async rest => {
  const o = parse(rest, {timeout: {names: ['-t', '--timeout']}, json: {names: ['--json'], bool: true}}, {strict: true, hint: 'status'});
  let timeoutMs = 0;
  if (o.timeout !== undefined) {

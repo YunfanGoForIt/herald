@@ -268,6 +268,11 @@ test('cross-chat notices require a delivered message on the exact platform and a
  }
  const source=await inbound('sender','owner','please inform the team');
  const send=run(source);
+ for(const [kind,member] of [['group',0],['p2p',1]]){
+  db.prepare("UPDATE chats SET kind=?,member=? WHERE chat_id='dest' AND app_id='app'").run(kind,member);
+  assert.equal((await send('/send',{chatId:'dest',text:'This should not leave the task.'})).statusCode,404);
+ }
+ db.prepare("UPDATE chats SET kind='group',member=1 WHERE chat_id='dest' AND app_id='app'").run();
  const res=await send('/send',{chatId:'dest',text:'The project has been completed.'});
  assert.equal(res.statusCode,200);
  const legacy='【来自其他会话的同步】old public body';

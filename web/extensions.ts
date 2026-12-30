@@ -11,8 +11,11 @@ export interface ExtensionPage {
   label: string;
   icon?: ComponentType<{ size?: number }>;
   component: ComponentType<{ id?: string }>;
+  /** Fill the available dashboard area without page padding. The page owns scrolling. */
+  fullBleed?: boolean;
   /** Hidden from the sidebar navigation (still reachable via #/<id>). */
   hidden?: boolean;
+  visible?: (state: AppState) => boolean;
   /** Optional sort order in the sidebar (lower comes first). */
   order?: number;
 }
@@ -36,6 +39,8 @@ export interface ExtensionNavOverrides {
   hide?: string[];
   rename?: Record<string, string>;
   defaultPage?: string;
+  /** Enable the desktop sidebar toggle. True starts with an icon rail, false starts expanded. */
+  rail?: boolean;
 }
 
 export interface ExtensionAuthWeb {
@@ -53,6 +58,7 @@ export interface ExtensionTheme {
 export interface ExtensionSlots {
   overview?: ComponentType;
   sceneHeader?: ComponentType<{ spaceId: string }>;
+  channelSetup?: ComponentType<{ spaceId: string; channel: string }>;
   sceneBody?: ComponentType<{ spaceId: string }>;
   topbarRight?: ComponentType;
   sidebarFooter?: ComponentType;
@@ -100,21 +106,27 @@ export function extensionConnector(state: AppState, connector: ConnectorId) {
 export function extensionPages(state: AppState): ExtensionPage[] {
   return loadedExtensions(state)
     .flatMap(([, web]) => web.pages || [])
+    .filter(page => {
+      try { return !page.visible || page.visible(state); }
+      catch { return false; }
+    })
     .sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
 }
 
-export function extensionNavOverrides(state: AppState): { hide: Set<string>; rename: Record<string, string>; defaultPage?: string } {
+export function extensionNavOverrides(state: AppState) {
   const hide = new Set<string>();
   const rename: Record<string, string> = {};
   let defaultPage: string | undefined;
+  let rail: boolean | undefined;
   for (const [, web] of loadedExtensions(state)) {
     const nav = web.navOverrides;
     if (!nav) continue;
     for (const id of nav.hide || []) hide.add(id);
     if (nav.rename) Object.assign(rename, nav.rename);
     if (nav.defaultPage && !defaultPage) defaultPage = nav.defaultPage;
+    if (typeof nav.rail === 'boolean') rail ??= nav.rail;
   }
-  return { hide, rename, defaultPage };
+  return { hide, rename, defaultPage, rail };
 }
 
 export function extensionSettingsTabs(state: AppState): ExtensionSettingsTab[] {

@@ -216,10 +216,12 @@ export async function runMain({worker = '/opt/worker', session = '/session', tmp
  };
  const checkpoint = (kind, text) => call('/checkpoint', {executor: 'opencode', kind, text}).catch(() => {});
 
- const home = `${session}/opencode`;
+ const scope = /^profile-[a-f0-9]{64}$/.test(task.sessionScope) ? '/' + task.sessionScope : '';
+ const home = `${session}/opencode${scope}`;
+ const userHome = scope ? `${home}/home` : `${session}/home`;
  const sessionFile = `${home}/session.json`;
  mkdirSync(home, {recursive: true});
- mkdirSync(`${session}/home`, {recursive: true});
+ mkdirSync(userHome, {recursive: true});
  writeFileSync(`${tmp}/herald-task.json`, JSON.stringify({broker: task.broker, token: task.token}), {mode: 0o600});
  writeFileSync(`${session}/index.json`, JSON.stringify({
   identity: AGENT, owner: OWNER, timezone: TZ, now: new Date().toISOString(), workspace: task.space, mode: task.mode,
@@ -243,7 +245,7 @@ export async function runMain({worker = '/opt/worker', session = '/session', tmp
  const bin = process.env.HERALD_OPENCODE_BIN || 'opencode';
  const env = {
   ...process.env,
-  HOME: `${session}/home`,
+  HOME: userHome,
   OPENCODE_CONFIG: configPath,
   HERALD_TOKEN: task.token,
   OPENAI_API_KEY: task.token,
@@ -305,7 +307,7 @@ export async function runMain({worker = '/opt/worker', session = '/session', tmp
    void client.close();
   });
   try {
-   await client.initialize({name: 'herald', version: '0.2.0'});
+   await client.initialize({name: 'herald', version: '0.2.1'});
    if (savedSession) {
     try {
      await client.loadSession({sessionId: savedSession, cwd: workspace, mcpServers});
