@@ -37,8 +37,12 @@ test('external checkout → typecheck → same SDK registry → restricted route
  const dest=join(modules,'@herald','sdk');
  mkdirSync(dest,{recursive:true});
  const pkg=JSON.parse(readFileSync(join(portal,'package.json'),'utf8'));
+ const hostPackage=JSON.parse(readFileSync('package.json','utf8'));
+ assert.deepEqual(pkg.engines,hostPackage.engines);
+ assert.equal(pkg.packageManager,hostPackage.packageManager);
  const archive=join(portal,pkg.devDependencies['@herald/sdk'].slice(5));
  execFileSync('tar',['-xzf',archive,'-C',dest,'--strip-components=1']);
+ assert.deepEqual(JSON.parse(readFileSync(join(dest,'package.json'),'utf8')).engines,hostPackage.engines);
  for(const dep of ['@types','fastify','react','zod']) symlinkSync(join(process.cwd(),'node_modules',dep),join(modules,dep),'dir');
  const driver=join(portal,'web','type-test.tsx');
  writeFileSync(driver, "import {instanceShmDir} from '@herald/sdk/driver'; export const temp=()=>instanceShmDir();");

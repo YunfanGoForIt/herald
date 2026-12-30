@@ -6,7 +6,7 @@
 
 | Part | Where |
 |---|---|
-| Client: one file, Node.js 18+, no dependencies | `channels/cli/herald.mjs` |
+| Client: one file, Node.js 26.15.1+, no dependencies | `channels/cli/herald.mjs` |
 | Server: `/api/cli/*`, Feishu sign-in, installer, update check | `channels/cli/server.ts` |
 | Public page and changelog: `/cli`, `/cli/changelog` | `channels/cli/site.ts` |
 | Accounts and keys: tables `cli_users`, `cli_keys`; friends' fence | `channels/cli/guest.ts`, `core/access/` |

@@ -10,7 +10,7 @@ This page takes you from an empty Linux server to a running Herald that answers 
 
 - A Linux server (examples use Debian/Ubuntu). 4 cores and 8 GB of RAM is a sensible start; each running task is a container, so memory grows with parallel tasks.
 - Docker CE, with the service able to use `/run/docker.sock`.
-- Node.js 26.13 or newer, installed as `/usr/local/bin/node` (the systemd unit and the code start helpers from that path), plus `pnpm`, `git`, `curl`.
+- Node.js 26.15.1 or newer, installed as `/usr/local/bin/node` (the systemd unit and the code start helpers from that path), plus `pnpm`, `git`, `curl`.
 - `sqlite3` (used by `deploy/restart-safe.sh`), `tar` and `pigz` (nightly snapshots).
 - At least one harness account: a Claude Code subscription, an API credential for Codex, or a Gemini API key for Antigravity. See [harnesses.md](harnesses.md).
 - Optional: a domain pointing at the server (needed for HTTPS, Feishu sign-in and the CLI for other people), and a chat bot on Feishu/Lark, QQ or WeChat. See [channels.md](channels.md).

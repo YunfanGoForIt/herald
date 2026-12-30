@@ -38,7 +38,7 @@ Everything that makes a deployment yours lives outside the kernel: `config/profi
 
 ## Quick start
 
-You need a Linux server with Docker, Node.js 26 (`>= 26.13.0`), pnpm and git. The full walkthrough, including the worker image, networks, HTTPS and the first login, is in **[docs/en/getting-started.md](docs/en/getting-started.md)**.
+You need a Linux server with Docker, Node.js 26 (`>= 26.15.1`), pnpm and git. The full walkthrough, including the worker image, networks, HTTPS and the first login, is in **[docs/en/getting-started.md](docs/en/getting-started.md)**.
 
 ```sh
 git clone https://github.com/jgwy/herald.git && cd herald

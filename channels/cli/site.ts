@@ -87,7 +87,7 @@ function textPage(url: string, h: Help | null, rel: Release[]) {
  return [
   `# ${AGENT} CLI${h ? ` ${h.version} (${h.released})` : ''}`, '',
   `Ask ${AGENT} from your terminal${h?.tagline.length ? ', ' + h.tagline.join(', ') : ''}.`, '',
-  '## Install (Node.js 18+)', '', `  ${install}`, '  herald login          sign in with Feishu, or with a key the owner gave you', '  herald help start     first steps', '',
+  '## Install (Node.js 26.15.1+)', '', `  ${install}`, '  herald login          sign in with Feishu, or with a key the owner gave you', '  herald help start     first steps', '',
   ...(h ? ['## Commands', '', ...h.groups.flatMap(g => [g.title.toUpperCase(), ...g.commands.map(c => `  ${c.name.padEnd(10)}${c.summary}`), '']),
    '## Guides', '', ...h.topics.flatMap(t => [`### herald help ${t.name} — ${t.summary}`, '', t.help, '']),
    '## Command details', '', ...h.groups.flatMap(g => g.commands.flatMap(c => [`### herald ${c.name}`, '', c.help, '']))] : []),
@@ -177,7 +177,7 @@ footer{color:var(--muted);font-size:13px;padding:36px 0 56px;border-top:1px soli
    <div class="row"><span class="p">$</span><span>herald login</span><span class="c">  # 飞书登录，或用本人给你的密钥</span></div>
    <div class="row"><span class="p">$</span><span>herald help start</span></div>
   </div>
-  <p class="req">需要 Node.js 18 或更新版本。macOS、Linux 和 Windows（WSL）都可以。</p>
+  <p class="req">需要 Node.js 26.15.1 或更新版本。macOS、Linux 和 Windows（WSL）都可以。</p>
  </section>
 
  <section class="block" id="start"><h2>三步上手</h2><p class="sub">不知道怎么做时，直接问；知道要跑什么时，自己提交更快。</p>

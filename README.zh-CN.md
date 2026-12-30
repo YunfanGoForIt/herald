@@ -38,7 +38,7 @@ Herald 是一套自托管的智能体平台：一个内核把飞书 / QQ / 微�
 
 ## 快速开始
 
-需要一台装有 Docker、Node.js 26（`>= 26.13.0`）、pnpm 和 git 的 Linux 服务器。完整步骤（执行镜像、网络、HTTPS、首次登录）见 **[docs/zh/getting-started.md](docs/zh/getting-started.md)**。
+需要一台装有 Docker、Node.js 26（`>= 26.15.1`）、pnpm 和 git 的 Linux 服务器。完整步骤（执行镜像、网络、HTTPS、首次登录）见 **[docs/zh/getting-started.md](docs/zh/getting-started.md)**。
 
 ```sh
 git clone https://github.com/jgwy/herald.git && cd herald
