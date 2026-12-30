@@ -2,12 +2,13 @@
 // IME-safe composer, drag/paste image upload, presence heartbeats, and per-thread SSE updates.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ClipboardEvent, type DragEvent } from 'react';
 import {
-  ArrowUp, ImagePlus, Loader2, MessageSquare, PanelLeft, PanelLeftClose,
+  ArrowUp, ImagePlus, Loader2, MessageSquare, PanelLeft, PanelLeftClose, PanelRight,
   Pin, PinOff, Plus, RotateCcw, Trash2, Users, X,
 } from 'lucide-react';
 import { request } from '../api';
 import { brand } from '../brand';
 import { canWrite as canWriteSpace, useApp } from '../context';
+import { extensionSlots } from '../extensions';
 import { AgentAvatar } from '../components/Logo';
 import { Markdown } from '../components/Markdown';
 import { QuestionCard } from '../components/TaskRow';
@@ -70,6 +71,7 @@ const MAX_IMAGES = 6;
 // The route accepts a 26 MiB JSON body, including text and the attachment metadata.
 const MAX_IMAGE_DATA = 26 * 1024 * 1024 - 256 * 1024;
 const CLIENT_ID_KEY = 'herald.web.clientId';
+const ASIDE_OPEN_KEY = 'herald.web.chatAsideOpen';
 
 function getClientId(): string {
   try {
@@ -110,7 +112,26 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
   const [error, setError] = useState('');
   const [railCollapsed, setRailCollapsed] = useState(false);
   const [mobileRailOpen, setMobileRailOpen] = useState(false);
+  const [asideOpen, setAsideOpen] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(ASIDE_OPEN_KEY);
+      if (saved === '0') return false;
+      if (saved === '1') return true;
+    } catch {}
+    return typeof window !== 'undefined' ? window.innerWidth >= 1080 : true;
+  });
   const [dragOver, setDragOver] = useState(false);
+  const asideSlots = extensionSlots(state, 'chatAside');
+  const hasAside = asideSlots.length > 0;
+  const showAside = hasAside && asideOpen;
+
+  const toggleAside = () => {
+    setAsideOpen(prev => {
+      const next = !prev;
+      try { localStorage.setItem(ASIDE_OPEN_KEY, next ? '1' : '0'); } catch {}
+      return next;
+    });
+  };
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -359,7 +380,7 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
       {writable.map(space => <option key={space.id} value={space.id}>{space.name}</option>)}
     </select>
   );
-  const shellClass = `chat-shell${railCollapsed ? ' is-rail-collapsed' : ''}`;
+  const shellClass = `chat-shell${railCollapsed ? ' is-rail-collapsed' : ''}${showAside ? ' has-aside' : ''}`;
   const railClass = `chat-rail${mobileRailOpen ? ' is-mobile-open' : ''}`;
 
   const toggleRail = () => {
@@ -486,12 +507,12 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
             <strong className="chat-header-title">{activeThread?.title || '对话'}</strong>
             {activeThread && <span className="badge">{spaceName(activeThread.spaceId)}</span>}
           </div>
-          {canWrite && <div className="chat-header-right">
-            <select value={mode} disabled={sending} onChange={e => drafts.update(activeId, { mode: e.target.value as 'work' | 'qa' })} aria-label="对话模式">
+          {(canWrite || hasAside) && <div className="chat-header-right">
+            {canWrite && <select value={mode} disabled={sending} onChange={e => drafts.update(activeId, { mode: e.target.value as 'work' | 'qa' })} aria-label="对话模式">
               <option value="work">执行模式</option>
               <option value="qa">问答模式</option>
-            </select>
-            {(!activeThread?.shared || activeThread.canManage) && <button
+            </select>}
+            {canWrite && (!activeThread?.shared || activeThread.canManage) && <button
               type="button"
               className="btn btn-secondary btn-small"
               aria-pressed={newSession}
@@ -503,6 +524,16 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
               title="从下一条消息开始新上下文"
             >
               <RotateCcw size={13} />{newSession ? '撤销重置' : '新上下文'}
+            </button>}
+            {hasAside && <button
+              type="button"
+              className="icon-btn"
+              aria-label={asideOpen ? '收起侧边面板' : '展开侧边面板'}
+              aria-expanded={asideOpen}
+              title={asideOpen ? '收起侧边面板' : '展开侧边面板'}
+              onClick={toggleAside}
+            >
+              <PanelRight size={16} />
             </button>}
           </div>}
         </header>
@@ -706,6 +737,14 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
           </div>
         </footer> : activeThread && <footer className="chat-composer-wrap">当前对话只读</footer>}
       </section>
+
+      {showAside && (
+        <aside className="chat-aside" aria-label="对话侧边栏">
+          {asideSlots.map((Slot, i) => (
+            <Slot key={i} threadId={activeId} spaceId={activeThread?.spaceId} onClose={toggleAside} />
+          ))}
+        </aside>
+      )}
     </div>
   );
 }
