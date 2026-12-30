@@ -6,7 +6,7 @@
 
 ## 开发环境
 
-需要 Node.js `>= 26.13.0`（见 `package.json` 的 `engines`；`.nvmrc` 固定了主版本）、pnpm 和 git。只有真正运行任务时才需要 Docker。
+需要 Node.js `>= 26.15.1`（见 `package.json` 的 `engines`；`.nvmrc` 固定运行时版本）、pnpm 和 git。只有真正运行任务时才需要 Docker。
 
 ```sh
 git clone https://github.com/jgwy/herald.git && cd herald

@@ -332,7 +332,7 @@ Notes:
 
 ### Acme's side: `send-acme.mjs`
 
-Node 18 or later, no dependencies. Other languages follow the signature convention.
+Node 26.15.1 or later, no dependencies. Other languages follow the signature convention.
 
 ```js
 // ACME_SECRET=<shared secret> node send-acme.mjs [receiver URL]
