@@ -84,6 +84,33 @@ function getClientId(): string {
   }
 }
 
+const MAX_CACHED_THREADS = 24;
+
+function sameChatMessages(a: ChatMessage[], b: ChatMessage[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i], y = b[i];
+    const xq = x.questions || [], yq = y.questions || [];
+    const xu = x.userMessages || [], yu = y.userMessages || [];
+    if (
+      x.id !== y.id
+      || x.status !== y.status
+      || x.updated !== y.updated
+      || x.userText !== y.userText
+      || x.assistantText !== y.assistantText
+      || x.progress !== y.progress
+      || x.error !== y.error
+      || x.debouncing !== y.debouncing
+      || xu.length !== yu.length
+      || xq.length !== yq.length
+    ) return false;
+    for (let j = 0; j < xq.length; j++) {
+      if (xq[j].id !== yq[j].id || xq[j].answer !== yq[j].answer) return false;
+    }
+  }
+  return true;
+}
+
 export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSpaceId: string }) {
   const [threads, setThreads] = useState<ChatThread[]>([]);
   const { state, spaces, spaceName, openTask } = useApp();
@@ -99,7 +126,11 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
   const canWrite = !!activeThread?.canWrite && writable.some(s => s.id === activeThread.spaceId);
   const listRequest = useRef(0);
   const messageRequest = useRef(0);
+  const inFlightThread = useRef('');
+  const pendingRefresh = useRef(false);
+  const messageCache = useRef(new Map<string, ChatMessage[]>());
   const currentThread = useRef('');
+  const justSwitched = useRef(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   useSyncExternalStore(drafts.subscribe, drafts.snapshot);
   const draft = drafts.read(activeId);
@@ -138,20 +169,39 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
     }
   }, []);
 
-  const loadMessages = useCallback(async (threadId: string) => {
+  const loadMessages = useCallback(async (threadId: string, opts?: { silent?: boolean }) => {
     if (!threadId || threadId !== currentThread.current) return;
+    if (inFlightThread.current === threadId) {
+      pendingRefresh.current = true;
+      return;
+    }
+    inFlightThread.current = threadId;
+    pendingRefresh.current = false;
     const id = ++messageRequest.current;
     try {
       const res = await request<{ messages: ChatMessage[] }>(`/chat/threads/${encodeURIComponent(threadId)}/messages`);
-      if (messageRequest.current !== id) return;
-      setMessages(res.messages || []);
+      if (messageRequest.current !== id || currentThread.current !== threadId) return;
+      const next = res.messages || [];
+      const cache = messageCache.current;
+      cache.delete(threadId);
+      cache.set(threadId, next);
+      if (cache.size > MAX_CACHED_THREADS) {
+        const oldest = cache.keys().next().value;
+        if (oldest !== undefined) cache.delete(oldest);
+      }
+      setMessages(prev => (sameChatMessages(prev, next) ? prev : next));
       setError('');
     } catch (e: any) {
-      if (messageRequest.current !== id) return;
-      setMessages([]);
+      if (messageRequest.current !== id || currentThread.current !== threadId) return;
+      if (!opts?.silent && !messageCache.current.has(threadId)) setMessages([]);
       setError(e.message || '加载消息失败');
     } finally {
+      if (inFlightThread.current === threadId) inFlightThread.current = '';
       if (messageRequest.current === id) setLoading(false);
+      if (pendingRefresh.current && currentThread.current === threadId) {
+        pendingRefresh.current = false;
+        void loadMessages(threadId, { silent: true });
+      }
     }
   }, []);
 
@@ -164,18 +214,31 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
 
   useLayoutEffect(() => {
     currentThread.current = activeId;
-    setMessages([]);
+    inFlightThread.current = '';
+    pendingRefresh.current = false;
+    justSwitched.current = true;
     setError('');
     setDragOver(false);
     if (!activeId) {
+      setMessages([]);
       setLoading(false);
       return;
     }
     drafts.activeId = activeId;
-    setLoading(true);
-    void loadMessages(activeId);
+    const cached = messageCache.current.get(activeId);
+    if (cached) {
+      setMessages(cached);
+      setLoading(false);
+      void loadMessages(activeId, { silent: true });
+    } else {
+      setMessages([]);
+      setLoading(true);
+      void loadMessages(activeId);
+    }
     return () => {
       currentThread.current = '';
+      inFlightThread.current = '';
+      pendingRefresh.current = false;
       ++messageRequest.current;
     };
   }, [activeId, loadMessages, drafts]);
@@ -190,7 +253,7 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
       const initial = first;
       first = false;
       if (initial && !(JSON.parse((event as MessageEvent).data).kinds || []).length) return;
-      void loadMessages(activeId);
+      void loadMessages(activeId, { silent: true });
       void loadThreads();
     };
     es.addEventListener('update', onUpdate);
@@ -224,7 +287,9 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
   }, [activeId, clientId, state.actor?.role]);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    const behavior = justSwitched.current ? 'auto' : 'smooth';
+    justSwitched.current = false;
+    bottomRef.current?.scrollIntoView({ behavior });
   }, [messages.length, activeId]);
 
   // Auto-grow composer textarea.

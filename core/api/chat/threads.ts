@@ -59,21 +59,58 @@ function ownerDmChatId(): string | null {
  }
 }
 
-// One set of prepared lookups per page, never materializing other tasks' transcripts.
-function ownerLookups() {
- return {
-  questions: db.prepare('SELECT id, body, answer, created FROM questions WHERE task_id=? ORDER BY created ASC'),
-  outbox: db.prepare("SELECT id, kind, body, created, status FROM outbox WHERE task_id=? AND status!='silent' AND kind!='web_receipt' ORDER BY created ASC LIMIT 20"),
-  progress: db.prepare("SELECT substr(text,1,600) AS text FROM checkpoints WHERE task_id=? AND kind IN ('progress','note','thought','tool') ORDER BY id DESC LIMIT 1"),
- };
+type OwnerBatch = {
+ questions: Map<string, any[]>;
+ outbox: Map<string, any[]>;
+ progress: Map<string, string>;
+};
+
+const ACTIVE_STATUSES = new Set(['queued', 'running', 'scheduled']);
+
+// Batch-load questions, outbox entries (capped at 20 per task), and latest progress checkpoints
+// in at most 3 queries instead of 3*N per-task queries when opening or switching a thread.
+function loadOwnerBatch(taskIds: string[], activeTaskIds: string[]): OwnerBatch {
+ const questions = new Map<string, any[]>();
+ const outbox = new Map<string, any[]>();
+ const progress = new Map<string, string>();
+ const ids = [...new Set(taskIds.filter(Boolean))];
+ if (!ids.length) return {questions, outbox, progress};
+ const placeholders = ids.map(() => '?').join(',');
+ for (const q of db.prepare(
+  `SELECT id, task_id, body, answer, created FROM questions WHERE task_id IN (${placeholders}) ORDER BY created ASC`
+ ).all(...ids) as any[]) {
+  const list = questions.get(q.task_id) || [];
+  list.push(q);
+  questions.set(q.task_id, list);
+ }
+ for (const o of db.prepare(
+  `SELECT id, task_id, kind, body, created, status FROM outbox WHERE task_id IN (${placeholders}) AND status!='silent' AND kind!='web_receipt' ORDER BY created ASC`
+ ).all(...ids) as any[]) {
+  const list = outbox.get(o.task_id) || [];
+  if (list.length < 20) {
+   list.push(o);
+   outbox.set(o.task_id, list);
+  }
+ }
+ const activeIds = [...new Set(activeTaskIds.filter(Boolean))];
+ if (activeIds.length) {
+  const aPlaceholders = activeIds.map(() => '?').join(',');
+  for (const cp of db.prepare(
+   `SELECT task_id, substr(text,1,600) AS text FROM checkpoints WHERE id IN (
+     SELECT MAX(id) FROM checkpoints WHERE task_id IN (${aPlaceholders}) AND kind IN ('progress','note','thought','tool') GROUP BY task_id
+   )`
+  ).all(...activeIds) as any[]) {
+   progress.set(cp.task_id, String(cp.text || ''));
+  }
+ }
+ return {questions, outbox, progress};
 }
 
-function formatMessageRow(row: any, lookups?: ReturnType<typeof ownerLookups>) {
+function formatMessageRow(row: any, batch?: OwnerBatch) {
  const origin = parseOrigin(row.origin);
- const questions = lookups?.questions.all(row.id) || [];
- const outbox = lookups?.outbox.all(row.id) || [];
- const progress = ['queued', 'running', 'scheduled'].includes(row.status)
-  ? String(lookups?.progress.get(row.id)?.text || '') : '';
+ const questions = batch?.questions.get(row.id) || [];
+ const outbox = batch?.outbox.get(row.id) || [];
+ const progress = ACTIVE_STATUSES.has(row.status) ? (batch?.progress.get(row.id) || '') : '';
  const source: 'web' | 'chat' = origin.webThread ? 'web' : (origin.platform && origin.platform !== 'dashboard' ? 'chat' : 'web');
  const cleanedResult = stripSilentMarkers(String(row.result || ''));
  const outboxTexts = outbox.map(o => stripSilentMarkers(String(o.body || ''))).filter(Boolean);
@@ -121,9 +158,9 @@ function formatMessageRow(row: any, lookups?: ReturnType<typeof ownerLookups>) {
  };
 }
 
-function fetchProactiveOwnerMessages(limit: number, lookups?: ReturnType<typeof ownerLookups>) {
+function queryProactiveOwnerRows(limit: number) {
  const dmChatId = ownerDmChatId();
- const rows = db.prepare(`
+ return db.prepare(`
   SELECT o.id, o.task_id, o.kind, o.body, o.created,
          t.space_id AS task_space, t.title AS task_title, t.status AS task_status, t.mode AS task_mode, t.error AS task_error
   FROM outbox o
@@ -143,7 +180,9 @@ function fetchProactiveOwnerMessages(limit: number, lookups?: ReturnType<typeof 
   ORDER BY o.created DESC
   LIMIT ?
  `).all(dmChatId, dmChatId, limit) as any[];
+}
 
+function formatProactiveOwnerMessages(rows: any[], batch?: OwnerBatch) {
  const attachedTaskInteractive = new Set<string>();
  const out: any[] = [];
  for (const r of rows) {
@@ -158,7 +197,7 @@ function fetchProactiveOwnerMessages(limit: number, lookups?: ReturnType<typeof 
     status = r.task_status;
     error = String(r.task_error || '').trim();
    }
-   const qs = lookups?.questions.all(r.task_id) || [];
+   const qs = batch?.questions.get(r.task_id) || [];
    questions = qs.map(q => ({id: q.id, question: q.body, options: [] as string[], answer: q.answer, created: q.created}));
   }
   out.push({
@@ -188,6 +227,10 @@ function fetchProactiveOwnerMessages(limit: number, lookups?: ReturnType<typeof 
   });
  }
  return out;
+}
+
+function fetchProactiveOwnerMessages(limit: number, batch?: OwnerBatch) {
+ return formatProactiveOwnerMessages(queryProactiveOwnerRows(limit), batch);
 }
 
 function previewTextForTask(row: any, owner: boolean): string {
@@ -442,9 +485,13 @@ export function messages(actor: Actor, id: string, count = 60): {threadId: strin
    `SELECT id, space_id, title, prompt, status, mode, executor, result, error, created, updated, origin
     FROM tasks WHERE ${MAIN_WHERE} ORDER BY created DESC LIMIT ?`
   ).all(limit) as any[];
-  const lookups = ownerLookups();
-  const taskMsgs = taskRows.map(row => formatMessageRow(row, lookups));
-  const proactiveMsgs = fetchProactiveOwnerMessages(limit, lookups);
+  const proactiveRows = queryProactiveOwnerRows(limit);
+  const batch = loadOwnerBatch(
+   [...taskRows.map(r => String(r.id)), ...proactiveRows.map(r => String(r.task_id || ''))],
+   taskRows.filter(r => ACTIVE_STATUSES.has(r.status)).map(r => String(r.id)),
+  );
+  const taskMsgs = taskRows.map(row => formatMessageRow(row, batch));
+  const proactiveMsgs = formatProactiveOwnerMessages(proactiveRows, batch);
   const merged = [...taskMsgs, ...proactiveMsgs]
    .sort((a, b) => String(a.created).localeCompare(String(b.created)))
    .slice(-limit);
@@ -462,8 +509,13 @@ export function messages(actor: Actor, id: string, count = 60): {threadId: strin
    FROM tasks WHERE ${where} ORDER BY created DESC, rowid DESC LIMIT ?`
  ).all(...params, limit) as any[];
  rows.reverse();
- const lookups = actor.isOwner && !thread.shared ? ownerLookups() : undefined;
- return {threadId: id, messages: rows.map(row => formatMessageRow(row, lookups))};
+ const batch = actor.isOwner && !thread.shared
+  ? loadOwnerBatch(
+    rows.map(r => String(r.id)),
+    rows.filter(r => ACTIVE_STATUSES.has(r.status)).map(r => String(r.id)),
+   )
+  : undefined;
+ return {threadId: id, messages: rows.map(row => formatMessageRow(row, batch))};
 }
 
 export function registerThreadRoutes(app: FastifyInstance) {
