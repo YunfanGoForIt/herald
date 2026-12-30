@@ -56,7 +56,7 @@ scripts/check        # 输出 "check: OK"，或最多 40 行问题
 
 | 需要 | 版本 |
 |---|---|
-| Node.js | `>=26.13.0`（`package.json` 的 `engines`）；服务端直接运行 `.ts`（类型剥离），不需要编译 |
+| Node.js | `>=26.15.1`（`package.json` 的 `engines`）；服务端直接运行 `.ts`（类型剥离），不需要编译 |
 | pnpm | 仓库带 `pnpm-lock.yaml`、`pnpm-workspace.yaml` |
 | Docker | 开发不需要；真正跑任务需要（[operations.md](operations.md)） |
 

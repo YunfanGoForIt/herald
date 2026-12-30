@@ -22,7 +22,7 @@ function scaffold(root, dir, pkg) {
  const range = '~' + version;
  pack(root, join(dir,'vendor'),pkg);
  write(join(dir,'extension.json'), json({name, version:'1.0.0', description:'Team portal', herald:range, requiresSdk:['team.tasks','chat.shared']}));
- write(join(dir,'package.json'), json({name, private:true, type:'module', devDependencies:{
+ write(join(dir,'package.json'), json({name, private:true, type:'module', engines:pkg.engines, packageManager:pkg.packageManager, devDependencies:{
   '@herald/sdk':'file:./vendor/herald-sdk-'+version+'.tgz',
   '@types/node':dev['@types/node'], '@types/react':dev['@types/react'], typescript:dev.typescript,
  }}));
@@ -162,7 +162,7 @@ function pack(root, dest, pkg) {
   collect('web/sdk.d.ts');
   const {dependencies:d,devDependencies:dev}=pkg;
   write(join(kit,'package.json'), json({
-   name:'@herald/sdk',version:pkg.version,private:true,type:'module',license:pkg.license,
+   name:'@herald/sdk',version:pkg.version,private:true,type:'module',license:pkg.license,engines:pkg.engines,
    exports:{'.':{types:'./core/sdk.d.ts'},'./driver':{types:'./core/sdk-base.d.ts'},'./web':{types:'./web/sdk.d.ts'}},
    dependencies:{fastify:d.fastify,zod:d.zod,'@types/node':dev['@types/node'],'@types/react':dev['@types/react']},
   }));

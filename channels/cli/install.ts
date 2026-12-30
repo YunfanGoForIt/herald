@@ -42,10 +42,10 @@ export function installRoutes(app: any) {
   const base = url.href.replace(/\/+$/, '');
   const quote = (value: string) => "'" + value.replace(/'/g, "'\\''") + "'";
   return reply.type('text/x-shellscript; charset=utf-8').send(`#!/bin/sh
-# Herald CLI installer (needs Node.js 18+)
+# Herald CLI installer (needs Node.js 26.15.1+)
 set -eu
 umask 077
-command -v node >/dev/null 2>&1 || { echo "Node.js 18 or newer is required: https://nodejs.org" >&2; exit 1; }
+command -v node >/dev/null 2>&1 && node -e 'const [m,n,p]=process.versions.node.split(".").map(Number);process.exit(m>26 || (m===26 && (n>15 || (n===15 && p>=1))) ? 0 : 1)' || { echo "Node.js 26.15.1 or newer is required: https://nodejs.org" >&2; exit 1; }
 mkdir -p "$HOME/.local/bin"
 tmp=$(mktemp "$HOME/.local/bin/.herald.XXXXXX")
 trap 'rm -f "$tmp"' EXIT

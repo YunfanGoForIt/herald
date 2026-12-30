@@ -1,4 +1,4 @@
-// Optional browser integration. Run with Playwright installed: node --test tests/web-shell.browser.mjs
+// Browser integration. Run with Chrome installed: node --test tests/web-shell.browser.mjs
 // A production dashboard bundle, a local identity fixture and an empty team instance. No upstream accounts.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -11,7 +11,7 @@ import {join, resolve} from 'node:path';
 import {build} from 'vite';
 
 test('owner enrollment → full-bleed portal → invitation → member navigation on desktop and mobile', async t => {
- const {chromium} = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
+ const {chromium} = await import(process.env.PLAYWRIGHT_MODULE || 'playwright-core');
  const dir = mkdtempSync(join(tmpdir(), 'herald-web-'));
  let service, browser;
  t.after(async () => {
@@ -77,7 +77,7 @@ test('owner enrollment → full-bleed portal → invitation → member navigatio
   once(service, 'message', {signal: AbortSignal.timeout(15000)}),
   once(service, 'exit').then(([code]) => { throw Error('Dashboard exited at startup: ' + code); }),
  ]);
- browser = await chromium.launch({channel: process.env.PLAYWRIGHT_CHANNEL});
+ browser = await chromium.launch({channel: process.env.PLAYWRIGHT_CHANNEL || 'chrome'});
  const page = await browser.newPage({viewport: {width: 1280, height: 800}});
  page.setDefaultTimeout(6000);
  await page.route('**/*', route => route.request().url().startsWith(dashboardURL + '/') ? route.continue() : route.abort());
