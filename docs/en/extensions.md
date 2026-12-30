@@ -504,6 +504,28 @@ export default { connectors: { acme: AcmeCard } } satisfies ExtensionWeb;
 - Server data: `useApp().state.extensions?.<name>` (`state()` or `stateForActor(actor)`). Your own routes: `request(path, method?, body?)`, where `path` is relative to `/api`.
 - Import only from `web/sdk.ts`: `api`, `request`, `useApp`, `useAsync`, `Button`, `useBusy`, `Field`, `Checkbox`, `SecretField`, `secretSaved`, `Badge`, `Card`, `Empty`, `Loading`, `ErrorNote`, `Note`, `Stat`, `Dialog`, `Tabs`, `Facts`, `Section`, `ConnectorCard`, `lines`, `RevokeButton`, `brand`, `formatTime`, the type `ExtensionWeb` and the dashboard's data types. `scripts/check` rejects imports of other `web/` modules and of server code from web parts, and server code importing `web/`.
 
+### Chat panel
+
+Declare `web.chat-aside` in `extension.json` under `requiresSdk` to require the `slots.chatAside` slot. The dashboard mounts components after successfully loading messages for the active web chat. Switching threads or closing the panel unmounts the components. Multiple extensions share the panel. The browser remembers the desktop preference per account. On small screens the drawer starts closed.
+
+`threadId` and `spaceId` identify the chat and its workspace. Use `canWrite` to hide editing controls for read-only chats. Extension routes must check thread access for the authenticated caller. Calling `onClose()` more than once is safe. Closing the panel returns focus to the toggle.
+
+```tsx
+import {defineWebExtension} from '@herald/sdk/web';
+
+export default defineWebExtension({
+  slots: {
+    chatAside: ({threadId, spaceId, canWrite, onClose}) => (
+      <section>
+        <p>{spaceId} / {threadId}</p>
+        {!canWrite && <p>Read only</p>}
+        <button type="button" onClick={onClose}>Done</button>
+      </section>
+    ),
+  },
+});
+```
+
 ## 10. CLI parts: `cli.mjs` and `cli.owner.mjs`
 
 The public `herald` CLI contains only generic commands. A signed-in CLI fetches `GET /api/cli/client` on every run and registers the extension scripts it is given, in memory for that one run:

@@ -111,7 +111,7 @@ function Console({ auth, onLogout }: { auth: AuthState; onLogout: () => void }) 
     go(path === 'tasks' ? path + lastTaskSearch.current : path);
   }, [go, route.page]);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [chatDrafts] = useState(createChatDrafts);
+  const chatDrafts = useMemo(createChatDrafts, [state?.actor?.userId]);
   const [overlayTask, setOverlayTask] = useState<string | null>(null);
   const taskId = route.page === 'tasks' ? route.id : overlayTask;
   const openedFromList = useRef(false);
@@ -326,10 +326,10 @@ function Page({
   canManageUsers: boolean;
   onLogout: () => void;
 }) {
-  const { spaces, navigate } = useApp();
+  const { spaces, navigate, state } = useApp();
   switch (page) {
     case 'chat':
-      return <Chat drafts={chatDrafts} defaultSpaceId={spaces[0]?.id || 'private'} />;
+      return <Chat key={state.actor?.userId} drafts={chatDrafts} defaultSpaceId={spaces[0]?.id || 'private'} />;
     case 'settings':
       return (
         <SettingsShell
