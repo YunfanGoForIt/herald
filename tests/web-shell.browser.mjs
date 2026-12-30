@@ -47,6 +47,8 @@ test('owner enrollment → full-bleed portal → invitation → member navigatio
  writeFileSync(join(ext, 'web', 'index.tsx'), `
   import {defineWebExtension, useExtensionState} from '@herald/sdk/web';
   export default defineWebExtension({
+   slots: {chatAside: ({threadId,spaceId,canWrite,onClose}) =>
+    <button id="panel" onClick={() => {onClose();onClose();}}>{threadId} / {spaceId} / {String(canWrite)}</button>},
    navOverrides: {rail: true, defaultPage: 'portal', rename: {portal: 'Portal'}},
    pages: [
     {id: 'portal', label: 'Home', fullBleed: true, component: () =>
@@ -99,6 +101,24 @@ test('owner enrollment → full-bleed portal → invitation → member navigatio
  await click('Regular');
  await page.waitForSelector('#regular');
  assert.ok((await page.locator('#regular').boundingBox()).y > 0);
+ await page.goto(dashboardURL+'/#/chat');
+ const panel = page.locator('#panel');
+ const toggle = page.locator('.chat-header button[aria-expanded]');
+ await panel.filter({hasText:'main / private / true'}).waitFor();
+ await panel.click();
+ await page.getByRole('button',{name:'展开对话面板'}).waitFor();
+ assert.equal(await panel.count(),0);
+ assert.ok(await toggle.evaluate(el=>el===document.activeElement));
+ await page.setViewportSize({width:390,height:844});
+ await click('展开对话面板');
+ const drawer = page.getByRole('dialog',{name:'对话面板'});
+ await drawer.waitFor();
+ await page.keyboard.press('Escape');
+ await drawer.waitFor({state:'detached'});
+ assert.ok(await toggle.evaluate(el=>el===document.activeElement));
+ await page.setViewportSize({width:1280,height:800});
+ await page.goto(dashboardURL+'/#/regular');
+ await page.waitForSelector('#regular');
  await click('成员管理');
  await click('邀请外部账号');
  await page.locator('input[name=displayName]').fill('Second');
