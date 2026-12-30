@@ -62,6 +62,7 @@ export interface ExtensionSlots {
   sceneBody?: ComponentType<{ spaceId: string }>;
   topbarRight?: ComponentType;
   sidebarFooter?: ComponentType;
+  chatAside?: ComponentType<{ threadId: string; spaceId?: string; onClose?: () => void }>;
 }
 
 /** What an extension's web/index.tsx exports. Connector components get the scene id; ids match the server's `connectors`. */
