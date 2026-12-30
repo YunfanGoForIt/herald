@@ -22,4 +22,4 @@ Chat commands the owner can use: `/状态` (`/status`), `/新会话` (`/reset`),
 
 ## Command-line users
 - Their requests: `company_context section=tasks spaceId=guest`; their files: `/companies/guest/<user id>`.
-- Install the CLI: `curl -fsSL <dashboard URL>/cli/install.sh | sh` (Node.js 18+). Log in with `herald login --server <dashboard URL>` (Feishu scan, approved by the owner) or `--key <key>`. Then `herald ask "<request>" [-f path]`, `herald status`, `herald files|put|get`, `herald help`.
+- Install the CLI: `curl -fsSL <dashboard URL>/cli/install.sh | sh` (Node.js 26.15.1+). Log in with `herald login --server <dashboard URL>` (Feishu scan, approved by the owner) or `--key <key>`. Then `herald ask "<request>" [-f path]`, `herald status`, `herald files|put|get`, `herald help`.

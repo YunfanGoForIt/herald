@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Herald CLI: send short requests to Herald, fetch results and load this account's extension commands;
-// and admin commands. Needs Node.js 18+, no dependencies. Config lives in ~/.config/herald/config.json (mode 600).
+// and admin commands. Needs Node.js 26.15.1+, no dependencies. Config lives in ~/.config/herald/config.json (mode 600).
 // Versioning: bump the last number by one for every release (0.0.1, 0.0.2, ...) and set RELEASED to the release
 // date in the deployment's time zone (VERSION_LABEL names its offset); every place that shows the version shows the date with it.
 import {readFileSync, writeFileSync, mkdirSync, existsSync, statSync, createWriteStream, createReadStream, realpathSync, renameSync, chmodSync, unlinkSync, openSync, readSync, closeSync, readdirSync} from 'node:fs';

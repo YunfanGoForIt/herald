@@ -10,7 +10,7 @@
 
 - 一台 Linux 服务器（下文以 Debian / Ubuntu 为例）。建议 4 核、8 GB 内存起步；每个运行中的任务是一个容器，并行越多，内存越多。
 - Docker CE，服务要能访问 `/run/docker.sock`。
-- Node.js 26.13 及以上，装在 `/usr/local/bin/node`（systemd 单元和代码都从这个路径启动辅助进程）；另外需要 `pnpm`、`git`、`curl`。
+- Node.js 26.15.1 及以上，装在 `/usr/local/bin/node`（systemd 单元和代码都从这个路径启动辅助进程）；另外需要 `pnpm`、`git`、`curl`。
 - `sqlite3`（`deploy/restart-safe.sh` 要用）、`tar` 和 `pigz`（每晚快照）。
 - 至少一个执行器账号：Claude Code 订阅、Codex 的 API 凭据，或 Antigravity 用的 Gemini API Key。见 [harnesses.md](harnesses.md)。
 - 可选：一个指向服务器的域名（HTTPS、飞书登录和给别人用 CLI 都需要），以及飞书、QQ 或微信上的机器人。见 [channels.md](channels.md)。

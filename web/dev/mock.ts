@@ -68,7 +68,7 @@ const state = {
   supervisor: { spaceId: 'co-example', kind: 'feishu', appId: 'cli_x' },
   preferences: { briefTime: '20:00' },
   snapshots: ['herald-2026-10-31.sqlite'],
-  runtime: { node: 'v26.13.0', started: ago(600), workerReady: true, timezone: 'Asia/Shanghai' },
+  runtime: { node: 'v26.15.1', started: ago(600), workerReady: true, timezone: 'Asia/Shanghai' },
 };
 
 const collab = {

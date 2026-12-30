@@ -332,7 +332,7 @@ export default defineExtension({
 
 ### Acme 一侧：`send-acme.mjs`
 
-Node 18 以上，无依赖。其他语言照「签名约定」实现即可。
+Node 26.15.1 以上，无依赖。其他语言照「签名约定」实现即可。
 
 ```js
 // ACME_SECRET=<共享密钥> node send-acme.mjs [接收地址]
