@@ -3,6 +3,7 @@
 //
 // Entry points: contentText (message content → text), pollChats (the catch-up / fallback poll, run on a timer by
 // channel.ts), appScopes / feishuReceive (scope check and the config view's receive panel), isP2P, botMeta.
+import {t as tr} from '../../core/sdk.ts';
 import {db, credential, event, getSetting, now, AGENT, localIso, tzOffset, registerChat, profile, type Inbound} from '../../core/sdk.ts';
 import {runLark} from './lark.ts';
 const H = 36e5, M = 60e3, DAY = 864e5;
@@ -76,20 +77,20 @@ export const RECEIVE_SCOPES = ['im:message.group_msg.include_bot:read', 'im:mess
 export const BOT_SCOPE = 'im:message.group_msg.include_bot:read';
 // Scopes Herald uses; the Feishu card lists the missing ones with one link to request them.
 export const WANTED_SCOPES: {scope: string, why: string, alt?: string[]}[] = [
- {scope: BOT_SCOPE, why: '接收群里所有消息（含其他机器人），不再主动读取'},
- {scope: 'im:message.group_msg', why: '接收群里真人的所有消息'},
- {scope: 'im:message.group_at_msg.include_bot:readonly', why: `接收其他机器人 @ ${AGENT} 的消息`},
- {scope: 'im:message.p2p_msg:readonly', why: '接收私聊消息'},
- {scope: 'im:message:readonly', why: '读消息、接收撤回事件'},
- {scope: 'im:message:send_as_bot', why: '以机器人身份发消息'},
- {scope: 'im:message:update', why: '编辑已发的消息'},
- {scope: 'im:message.reactions:read', why: '读表情回复'},
- {scope: 'im:message.reactions:write_only', why: '点表情回执'},
- {scope: 'im:resource', why: '收发图片和文件'},
- {scope: 'im:chat:readonly', why: '读群信息、接收改名和解散事件', alt: ['im:chat:read', 'im:chat']},
- {scope: 'im:chat.members:bot_access', why: '接收机器人进群、退群事件'},
- {scope: 'im:chat.members:read', why: '读群成员'},
- {scope: 'cardkit:card:write', why: '发送和更新卡片'},
+ {scope: BOT_SCOPE, get why(){return tr('Receive all group messages, including messages from bots, without polling','接收群里所有消息（含其他机器人），不再主动读取');}},
+ {scope: 'im:message.group_msg', get why(){return tr('Receive all messages from people in groups','接收群里真人的所有消息');}},
+ {scope: 'im:message.group_at_msg.include_bot:readonly', get why(){return tr('Receive mentions of {agent} from other bots','接收其他机器人 @ {agent} 的消息',{agent:AGENT});}},
+ {scope: 'im:message.p2p_msg:readonly', get why(){return tr('Receive direct messages','接收私聊消息');}},
+ {scope: 'im:message:readonly', get why(){return tr('Read messages and receive recall events','读消息、接收撤回事件');}},
+ {scope: 'im:message:send_as_bot', get why(){return tr('Send messages as the bot','以机器人身份发消息');}},
+ {scope: 'im:message:update', get why(){return tr('Edit sent messages','编辑已发的消息');}},
+ {scope: 'im:message.reactions:read', get why(){return tr('Read reactions','读表情回复');}},
+ {scope: 'im:message.reactions:write_only', get why(){return tr('Acknowledge messages with a reaction','点表情回执');}},
+ {scope: 'im:resource', get why(){return tr('Send and receive images and files','收发图片和文件');}},
+ {scope: 'im:chat:readonly', get why(){return tr('Read group details and receive rename and disband events','读群信息、接收改名和解散事件');}, alt: ['im:chat:read', 'im:chat']},
+ {scope: 'im:chat.members:bot_access', get why(){return tr('Receive bot membership events','接收机器人进群、退群事件');}},
+ {scope: 'im:chat.members:read', get why(){return tr('Read group members','读群成员');}},
+ {scope: 'cardkit:card:write', get why(){return tr('Send and update cards','发送和更新卡片');}},
 ];
 type ScopeCheck = {at: number, granted: string[] | null, error?: string, user?: {app: string[], token: string[], notInLogin: string[]}};
 const scopeCache = new Map<string, ScopeCheck>();
@@ -125,7 +126,7 @@ export async function appScopes(space: string, force = false) {
  const v: ScopeCheck = {
   at: Date.now(),
   granted: r?.ok ? [...names] : null,
-  error: r?.ok ? undefined : String(r?.error?.message || r?.diagnostic || '读取失败').slice(0, 200),
+  error: r?.ok ? undefined : String(r?.error?.message || r?.diagnostic || tr('Read failed','读取失败')).slice(0, 200),
  };
  console.log('[feishu scopes]', space, v.granted ? `missing: ${missingScopes([...names]).map(x => x.scope).join(',') || 'none'}` : v.error);
  // User identity (the owner's login, used for chats the bot isn't in, docs and search): what the app enables for users vs
@@ -250,7 +251,7 @@ export async function pollChats(onMessage: OnPolled) {
    const pushed = eventsOnly(space);
    if (feedMode.get(space) !== pushed) {
     feedMode.set(space, pushed);
-    event('connection', pushed ? '群消息全部由飞书推送接收（应用有接收机器人消息的权限），不主动读取' : '飞书应用缺少「接收群内机器人消息」权限：定时读取群和话题（占 API 额度）', space);
+    event('connection', pushed ? tr('Feishu pushes all group messages, including messages from bots. Polling is off.','群消息全部由飞书推送接收（应用有接收机器人消息的权限），不主动读取') : tr('This app cannot receive bot messages in groups. Polling groups and threads uses API quota.','飞书应用缺少「接收群内机器人消息」权限：定时读取群和话题（占 API 额度）'), space);
    }
    // The chat list: membership events keep it current when pushed; a slow re-list catches anything missed.
    if (!meta.listed || Date.now() - meta.listed > relistAfter(pushed)) {
@@ -289,7 +290,7 @@ async function readChat(space: string, c: any, meta: any, ch: any, onMessage: On
  const args = ['im', '+chat-messages-list', '--chat-id', ch.chat_id, '--start', localIso(start), '--order', 'asc', '--page-size', '50', '--page-all', '--page-limit', '4', '--no-reactions', '--as', 'user'];
  const r = await runLark(space, args).catch((e: any) => ({ok: false, diagnostic: e.message}));
  if (!r?.ok) {
-  registerChat(c.appId, space, ch.chat_id, {polled: now(), poll_error: String(r?.error?.message || r?.diagnostic || '读取失败').slice(0, 300)});
+  registerChat(c.appId, space, ch.chat_id, {polled: now(), poll_error: String(r?.error?.message || r?.diagnostic || tr('Read failed','读取失败')).slice(0, 300)});
   return false;
  }
  let cursor = ch.cursor;
@@ -311,7 +312,7 @@ async function readThreads(space: string, c: any, meta: any, ch: any, onMessage:
  const warnKey = space + new Date().getHours();
  if (tight && budgetWarned !== warnKey) {
   budgetWarned = warnKey;
-  event('connection', `飞书读取已达每小时 ${POLL_BUDGET} 次上限，本小时只读群消息和 ${AGENT} 参与的新话题`, space);
+  event('connection', tr('Feishu reached {limit} reads per hour. For now, only group messages and new threads involving {agent} will be read.','飞书读取已达每小时 {limit} 次上限，本小时只读群消息和 {agent} 参与的新话题',{limit:POLL_BUDGET,agent:AGENT}), space);
  }
  const rows = db.prepare("SELECT thread_id,max(sender_id=?) ours,max(sender_type!='app') human,max(created) last FROM chat_messages WHERE app_id=? AND chat_id=? AND thread_id IS NOT NULL AND created>? GROUP BY thread_id")
   .all(meta.openId, c.appId, ch.chat_id, new Date(t0 - THREAD_DAYS * DAY).toISOString()) as any[];
@@ -329,7 +330,7 @@ async function readThreads(space: string, c: any, meta: any, ch: any, onMessage:
   const args = ['im', '+threads-messages-list', '--thread', th.thread_id, '--order', 'desc', '--page-size', '50', '--no-reactions', '--as', 'user'];
   const t = await runLark(space, args).catch((e: any) => ({ok: false, diagnostic: e.message}));
   if (!t?.ok) {
-   registerChat(c.appId, space, ch.chat_id, {poll_error: ('话题读取失败 ' + th.thread_id + '：' + String(t?.error?.message || t?.diagnostic || '?')).slice(0, 300)});
+   registerChat(c.appId, space, ch.chat_id, {poll_error: (tr('Unable to read thread','话题读取失败 ') + th.thread_id + '：' + String(t?.error?.message || t?.diagnostic || '?')).slice(0, 300)});
    continue;
   }
   for (const x of [...(t.data?.messages || t.messages || [])].reverse()) {
@@ -353,7 +354,7 @@ export const botMeta = new Map<string, {openId: string, name: string, listed?: n
 /** The config view's extra: how this app receives group messages and which scopes it still lacks (with apply links). */
 export async function feishuReceive(space: string, appId: string, refresh: boolean) {
  const s = await appScopes(space, refresh).catch(() => null);
- if (!s?.granted) return {checked: false, error: s?.error || '读取失败'};
+ if (!s?.granted) return {checked: false, error: s?.error || tr('Read failed','读取失败')};
  const missing = missingScopes(s.granted).map(({scope, why}) => ({scope, why}));
  const userElsewhere = userScopesElsewhere(space), notInLogin = s.user?.notInLogin || [];
  const authUrl = (scopes: string[], tokenType: string) =>

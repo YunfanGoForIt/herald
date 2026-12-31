@@ -11,10 +11,11 @@ const HOST_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 
 const defaults = {
  agent: {name: 'Herald'},
- owner: {name: '主人', nickname: '', aliases: []},
+ owner: {name: /* default-owner */ 'Owner', nickname: '', aliases: []},
  // The host's zone, labelled by its id, until the profile names one (config/profile.example.json shows a full setup).
  timezone: {id: HOST_ZONE, label: HOST_ZONE},
- language: 'English',
+ defaultLocale: /* default-locale */ 'en',
+ language: /* default-language */ 'English',
  publicUrl: 'http://127.0.0.1:18760',
  github: {account: '', orgs: []},
  gitlab: {host: '', label: 'GitLab', scene: '', note: ''},
@@ -43,6 +44,7 @@ function load() {
 
 const configured = load();
 export const profile = merge(defaults, configured);
+export const ownerNameConfigured = !!configured.owner?.name;
 export const AGENT = profile.agent.name, OWNER = profile.owner.name, TZ = profile.timezone.id, TZ_LABEL = profile.timezone.label;
 /** The owner as prompts introduce him: "name（nickname）" when a different nickname is set. */
 export const OWNER_FULL = OWNER + (profile.owner.nickname && profile.owner.nickname !== OWNER ? `（${profile.owner.nickname}）` : '');
@@ -56,21 +58,34 @@ export const sceneLabel = (id) => { const s = sceneOf(id); return s?.short || s?
  * the driver read. Server-only parts (scenes, privacy terms, company markers, network, model hosts, token files) stay in
  * the control service; a task container's environment is readable by whoever talks to that task. */
 const pick = (o, keys) => Object.fromEntries(keys.filter(k => o?.[k] !== undefined).map(k => [k, o[k]]));
-export const childProfile = () => ({...pick(profile, ['agent', 'timezone', 'language']), owner: pick(profile.owner, ['name', 'nickname', 'aliases']),
+export const childProfile = () => ({...pick(profile, ['agent', 'timezone', 'language', 'defaultLocale', 'replyLocale']), owner: pick(profile.owner, ['name', 'nickname', 'aliases']),
  github: pick(profile.github, ['account', 'orgs']), gitlab: pick(profile.gitlab, ['host', 'label', 'note'])});
-export const profileEnv = () => ({HERALD_PROFILE: JSON.stringify(childProfile())});
+export const profileEnv = (locale = profile.defaultLocale, replyLocale = undefined) => ({
+ HERALD_PROFILE: JSON.stringify({...childProfile(), defaultLocale:locale, replyLocale}),
+});
 
 /** Offset of the configured zone from UTC at a given moment, in minutes. */
+const zoneFormatter = new Intl.DateTimeFormat('en-US', {timeZone: TZ, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit'});
+const currencyFormats = new Map();
 export function tzOffset(at = new Date()) {
- const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', {timeZone: TZ, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit'})
+ const parts = Object.fromEntries(zoneFormatter
   .formatToParts(at).map(p => [p.type, p.value]));
  return Math.round((Date.UTC(+parts.year, +parts.month - 1, +parts.day, +parts.hour, +parts.minute, +parts.second) - at.getTime()) / 60e3);
 }
 /** An amount in a currency (ISO code), e.g. formatMoney(3.5, 'CNY') → "¥3.50". */
-export function formatMoney(amount, currency) {
+export function formatMoney(amount, currency, locale = profile.defaultLocale) {
  const n = Number(amount) || 0, code = String(currency || 'USD').trim().toUpperCase();
  // A malformed code (free text in a connection form) must not break the caller: "<amount> <code>" instead.
- try { return new Intl.NumberFormat('zh-CN', {style: 'currency', currency: code}).format(n); } catch { return `${n.toFixed(2)} ${code}`; }
+ try {
+  const key = locale + ':' + code;
+  let formatter = currencyFormats.get(key);
+  if (!formatter) {
+   formatter = new Intl.NumberFormat(locale,{style:'currency',currency:code});
+   if (currencyFormats.size >= 48) currencyFormats.delete(currencyFormats.keys().next().value);
+   currencyFormats.set(key,formatter);
+  }
+  return formatter.format(n);
+ } catch { return `${n.toFixed(2)} ${code}`; }
 }
 /** "2026-11-09 08:30" (length 16) in the configured zone; pass 10 for the date, 19 for seconds. */
 export const localTime = (at = new Date(), len = 16) => new Date(at).toLocaleString('sv-SE', {timeZone: TZ}).slice(0, len);
@@ -90,7 +105,9 @@ export const MODE = (process.env.HERALD_MODE || profile.mode || 'personal') === 
 export const IS_TEAM = MODE === 'team';
 /** Labels for the public sign-in page and extension UIs. */
 export const ORG = String(profile.orgName || AGENT);
-export const TAGLINE = String(profile.tagline || (IS_TEAM ? `${ORG} 团队工作台` : `${OWNER ? OWNER + '的' : ''}个人智能体`));
+export const TAGLINE = String(profile.tagline || (profile.defaultLocale === 'en'
+ ? (IS_TEAM ? `${ORG} team workspace` : OWNER ? `Personal agent for ${OWNER}` : 'Personal agent')
+ : (IS_TEAM ? `${ORG} 团队工作台` : `${OWNER ? OWNER + '的' : ''}个人智能体`)));
 export const resolvedAgentName = () => AGENT;
 /** Explicit admin identifiers from profile.admins (emails, usernames, or external IDs). */
 export const ADMINS = Array.isArray(profile.admins) ? profile.admins.map(String) : [];

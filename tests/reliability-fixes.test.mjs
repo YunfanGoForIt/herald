@@ -10,6 +10,7 @@ const tmp = mkdtempSync(join(tmpdir(), 'herald-rel-fixes-'));
 process.env.HERALD_DATA = join(tmp, 'data');
 process.env.HERALD_KEY = join(tmp, 'key');
 process.env.HERALD_PROFILE = JSON.stringify({
+ defaultLocale: 'zh-CN',
  publicUrl: 'https://example.invalid',
  timezone: {id: 'Asia/Shanghai', label: 'UTC+8'},
  sharedContext: [['space-a', 'space-b']],
@@ -24,6 +25,7 @@ const {nextOccurrence, validateRecurrence, inferLegacyNextWake} = await import('
 const {artifactRoutes, createTempDownload, pruneTempDownloads} = await import('../core/api/artifacts.ts');
 const {resolveAttachments} = await import('../core/container/files.ts');
 const {placeWoken} = await import('../core/conversation/conversation.ts');
+const {withLocale}=await import('../core/i18n/server.ts');
 const {attachmentNote} = await import('../core/conversation/attachments.ts');
 const {undelivered} = await import('../core/conversation/connectors.ts');
 const {stripLeadingSilentLines, outboundProblems} = await import('../core/conversation/outbound.ts');
@@ -96,9 +98,13 @@ test('placeWoken posts fresh group message by default and keeps topic when [话�
 });
 
 test('attachmentNote warns against guessing when referenced attachment is missing', () => {
- const note = attachmentNote({id: 'no-att-task', space_id: 'private', origin: JSON.stringify({implicit: false}), prompt: '帮我看看 [文件 report.docx]'});
- assert.match(note, /【附件缺失】/);
- assert.match(note, /严禁/);
+ for (const prompt of ['帮我看看 [文件 report.docx]', 'Read [File report.docx]', 'See [Image abc]','请看 [图片 abc]']) {
+  const task={id:'no-att-task',space_id:'private',origin:JSON.stringify({implicit:false}),prompt};
+  const zh=withLocale('zh-CN',()=>attachmentNote(task));
+  assert.match(zh,/【附件缺失】/);
+  assert.match(zh,/严禁/);
+  assert.match(withLocale('en',()=>attachmentNote(task)),/Missing attachment.*Do not guess/);
+ }
 });
 
 test('undelivered retries non-idempotent channel when error is retryable (prepare failed)', () => {
@@ -161,6 +167,12 @@ test('depCacheArgs exports extended shared cache env vars and uses shared read-o
 });
 
 test('outboundProblems allows peerSpaces, bare container words, and backticked silent markers', () => {
+ withLocale('en',()=>{
+  const to = {configSpace:'space-a',chatId:'c1'};
+  assert.deepEqual(outboundProblems(to,'I run on Claude.'),['model, framework or runtime details']);
+  assert.deepEqual(outboundProblems(to,'The project supports Claude.'),[]);
+  assert.deepEqual(outboundProblems(to,'【Hand-over】Notes'),['internal marker or rule']);
+ });
  assert.deepEqual(outboundProblems({configSpace: 'space-a', chatId: 'c1'}, 'BetaCorp 合作正常', '', ['space-b']), []);
  assert.deepEqual(outboundProblems({configSpace: 'space-a', chatId: 'c1'}, 'GammaCorp 合作正常', '', ['space-c']), ['其他公司的名称（GammaCorp）']);
  assert.deepEqual(outboundProblems({configSpace: 'space-a', chatId: 'c1'}, '排查了隔离容器里的进程', '', []), []);

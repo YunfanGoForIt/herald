@@ -4,6 +4,11 @@
 //
 //   import {defineExtension, db, can, enqueue, parseBody, z} from '../../core/sdk.ts';
 
+// ---- localization
+export {t, getLocale, withLocale, translate, createTranslator, extensionText, localeForOrigin, localeForUser, localeForTask, localeForSpace, defaultLocale} from './i18n/server.ts';
+export {validateLocalePack} from './i18n/shared.ts';
+export type {Locale, LocalePack, Catalog, Params} from './i18n/shared.ts';
+
 // ---- definitions
 export {defineExtension} from './sdk/extension.ts';
 export {defineHarness} from './sdk/harness.ts';
@@ -49,3 +54,6 @@ export {defineService, getService, requireService, listServices, type ExtensionS
 // ---- team context, scoped collaboration, execution profiles and SDK compatibility
 export {teamContext, teamPolicy, saveTeamPolicy, currentChannelRecipient, channelMember, bindChannelMember, unbindChannelMember, actorForUserId, refreshActor, activeSkillActor, skillDestinations, managedSkillSpaces, validateSkillMarkdown, listPersonalSkills, readPersonalSkill, savePersonalSkill, removePersonalSkill, publishSpaceSkill, spaceSkillExists, effectiveCacheTtlMs, parseExecutionConfig, executionProviders, executionProfiles, executionCredentialKind, executionRelay, executionProfileStatus, webChat, teamTasks, hookLimits, SDK_FEATURES, supportsSdk} from './sdk/team.ts';
 export type {ExecutionUsage, ExecutionCandidate, ExecutionSelection, TeamContext, TeamPolicy, ChannelIdentity, SkillTask, CacheTtlContext, TaskRouteContext, TaskRoute, ExecutionConfig, ExecutionProfile, ExecutionProvider, WebChatThread, WebChatMessage, WebChatInput, WebChatDelivery, TeamTaskSummary, TaskQuery, WebTaskRequest, SdkFeature} from './sdk/team.ts';
+
+// ---- owner decisions
+export {decisions, type DecisionRef, type DecisionInput, type DecisionItem, type DecisionReceipt, type DecisionQuery} from './sdk/decisions.ts';

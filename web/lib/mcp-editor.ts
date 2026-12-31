@@ -1,10 +1,16 @@
+import { tr } from './model-text.ts';
+
 // Editing a service can change the destination of a saved credential.
 interface Target {
   url?: string;
   command?: string;
   args?: string[];
 }
-export const AUDIENCE_LABEL = { owner: '本人', member: '成员', guest: 'CLI 成员' };
+export const AUDIENCE_LABEL = {
+  get owner() { return tr('ownerAudience'); },
+  get member() { return tr('memberAudience'); },
+  get guest() { return tr('cliAudience'); },
+};
 
 export function willResetCredentials(
   initial: (Target & { headerKeys: string[]; envKeys: string[] }) | null,
@@ -25,11 +31,11 @@ export interface ImportOutcome {
 export function describeImport(outcome: ImportOutcome) {
   const disabled = new Set(outcome.servers.filter(s => !s.enabled).map(s => s.name));
   const describe = (name: string, action: string) => ({
-    name, status: disabled.has(name) ? action + ' · 已停用' : action, skipped: false,
+    name, status: disabled.has(name) ? action + ' · ' + tr('disabled') : action, skipped: false,
   });
   return [
-    ...outcome.imported.map(name => describe(name, '已新增')),
-    ...outcome.updated.map(name => describe(name, '已更新')),
-    ...outcome.skipped.map(({ name, reason }) => ({ name, status: '已跳过 · ' + reason, skipped: true })),
+    ...outcome.imported.map(name => describe(name, tr('imported'))),
+    ...outcome.updated.map(name => describe(name, tr('updated'))),
+    ...outcome.skipped.map(({ name, reason }) => ({ name, status: tr('skipped') + ' · ' + reason, skipped: true })),
   ];
 }

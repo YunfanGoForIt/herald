@@ -26,7 +26,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Check types, component boundaries, syntax, egress and integration tests
         run: scripts/check
-      - run: pnpm exec vite build
-      - run: node --test tests/web-shell.browser.mjs
+      - name: Dashboard languages, extension slots, MCP permissions and team isolation
+        run: node --test tests/web-shell.browser.mjs
       - name: Audit locked dependencies
         run: pnpm audit --audit-level=high

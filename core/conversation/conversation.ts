@@ -17,7 +17,8 @@ import {randomUUID} from 'node:crypto';
 import {attachmentNote} from './attachments.ts';
 import {ownerWriteNote} from '../container/egress.ts';
 import {AGENT,OWNER,TZ_LABEL,localTime,sceneLabel,sceneOf} from '../profile.mjs';
-import {GROUND,messageNotes} from '../../prompts/turn.mjs';
+import {localeForTask, translate, type Locale} from '../i18n/server.ts';
+import {notesFor} from '../../prompts/turn.mjs';
 import {channelOf} from '../channel.ts';
 import {fromHook,linkedCliAccount,linkedChatIdentities} from '../access/who.ts';
 import {spokenResult} from '../knowledge/memory.ts';
@@ -95,7 +96,8 @@ function noticeInput(row: any) {
 
 // Broadcasts contain a public excerpt or an owner rule. Never re-run the originating task
 // in the recipient's session, even if the recipient exits before reading the notice.
-const broadcastNotice = (row:any) => row.from_task && /^(?:【新规则】|【来自其他会话的同步】)/.test(row.text);
+const ruleNotice = (row:any) => noticeInput(row)?.kind === 'rule' || (!row.payload && /^(?:【新规则】|\[New rule\])/.test(row.text));
+const broadcastNotice = (row:any) => row.from_task && (ruleNotice(row) || String(row.text).startsWith('【来自其他会话的同步】'));
 const noticeTask = (id:string) => db.prepare('SELECT space_id,session_key,origin,mode,approved FROM tasks WHERE id=?').get(id);
 const payloadTask = (input:any) => ({space_id:input.space, origin:input.origin, mode:input.mode, approved:input.approved});
 
@@ -106,7 +108,7 @@ export function takeNotices(taskId:string){
  const target=noticeTask(taskId);
  const rows=pending.filter(row=>{
   if (broadcastNotice(row)) {
-   if (String(row.text).startsWith('【新规则】')) return true;
+   if (ruleNotice(row)) return true;
    const dest = taskOrigin(target);
    const outboxId = noticeInput(row)?.outboxId;
    if (!outboxId || !dest.platform || !dest.appId || !dest.chatId || dest.isPrivate) return false;
@@ -115,7 +117,9 @@ export function takeNotices(taskId:string){
     AND json_extract(origin,'$.chatId')=? AND NOT coalesce(json_extract(origin,'$.isPrivate'),0)`)
     .get(outboxId,row.from_task,dest.platform,dest.appId,dest.chatId);
    if (!sent) return false;
-   row.text=`【来自其他会话的同步】已向本群发出一条消息：\n${String(sent.body).slice(0,1500)}\n若本群任务正在等待这份内容，按已发出处理，不再重复索要。`;
+   row.text=localeForTask(target)==='en'
+    ? `【来自其他会话的同步】Already sent to this group.\n${String(sent.body).slice(0,1500)}\nTreat this as delivered and do not ask for it again.`
+    : `【来自其他会话的同步】已向本群发出一条消息：\n${String(sent.body).slice(0,1500)}\n若本群任务正在等待这份内容，按已发出处理，不再重复索要。`;
    return true;
   }
   if (row.from_task) return canContinueChat(target,noticeTask(String(row.from_task)));
@@ -160,7 +164,7 @@ function redeliverNotice(task: any, row: any) {
   const session = p.origin?.webThread || canContinueChat(payloadTask(p),task)
    ? task.session_key : sessionKeyFor(p.space,p.origin,id);
   db.prepare(INSERT_REDELIVERY).run(
-   id, p.space, String(p.title || '接续消息').slice(0, 120), String(p.prompt),
+   id, p.space, String(p.title || translate(localeForTask(payloadTask(p)), 'Follow-up', '接续消息')).slice(0, 120), String(p.prompt),
    approved ? 'queued' : 'awaiting_approval', p.mode || 'work', JSON.stringify(p.origin || {}),
    n, n, approved, session, '',
   );
@@ -171,7 +175,7 @@ function redeliverNotice(task: any, row: any) {
  const src: any = db.prepare('SELECT * FROM tasks WHERE id=?').get(row.from_task);
  if (!src || isRedelivery(src) || !canContinueChat(src,task)) return;
  db.prepare(INSERT_REDELIVERY).run(
-  randomUUID(), src.space_id, ('接续：' + src.title).slice(0, 120), redeliveryPrompt(src),
+  randomUUID(), src.space_id, (translate(localeForTask(src),'Follow-up · ','接续：') + src.title).slice(0, 120), redeliveryPrompt(src),
   'queued', src.mode, src.origin, n, n, src.approved, task.session_key, '',
  );
 }
@@ -193,6 +197,10 @@ export function orphanNotices(task: any) {
 }
 // The 补交 prompt: the source task's message, with what that other branch answered.
 function redeliveryPrompt(src:any){
+ if(localeForTask(src)==='en'){
+  const response=src.result?`It replied “${String(src.result).replace(/\s+/g,' ').slice(0,160)}”.`:'It may only have acknowledged the transfer.';
+  return `【补交】Branch ${src.id.slice(0,8)} forwarded this message, but your last turn ended before it arrived. ${response} Check the conversation. Use NO_REPLY only if ${AGENT} already answered or completed the request. Acknowledging a transfer or another agent completing its part does not suffice. Otherwise continue with the request below.\n`+src.prompt;
+ }
  return `【补交】同一聊天里的这条消息转给了你（另一分支 ${src.id.slice(0,8)} ${src.result?`当时的回复：「${String(src.result).replace(/\s+/g,' ').slice(0,160)}」`:'也收到了，可能只回一句转交确认'}），但你上一轮结束前没收到它。先看对话记录：${AGENT} 已经实际回答或办完了才只回复「[静默]」——「已交给正在做的那一路」这类转交确认不算处理，别的 agent 回答了它们自己的部分也不算；否则由你按它继续：\n`+src.prompt;
 }
 
@@ -217,18 +225,24 @@ const FULL_MESSAGES_WINDOW_MS=3*864e5; // 3 days
 // extra: this message's own notes (who is asking and what that allows, relevant memories), placed just before the message.
 export function buildPrompt(t:any,extra=''){
  if(t.mode==='distill')return t.prompt;
+ const locale=localeForTask(t),en=locale==='en';
+ const {GROUND,messageNotes}=notesFor(locale);
  extra=[extra,ownerWriteNote(t)].filter(Boolean).join('\n\n');
  const origin=JSON.parse(t.origin);
- if(origin.sharedThread)extra=[extra,sharedThreadContext(t,origin)].filter(Boolean).join('\n\n');
+ if(origin.sharedThread)extra=[extra,sharedThreadContext(t,origin,locale)].filter(Boolean).join('\n\n');
  const reply=ownerAnswer(t);
  if(reply) {
-  extra += `\n\n【本人私信答复，仅用于继续这次任务】\n问题：${reply.body}\n答复：${reply.answer}\n对外只说处理结果，私信内容不得转述、引用或写入共享资料。权限沿用原任务。`;
+  extra += en
+   ? `\n\n【Private owner answer for this task only】\nQuestion: ${reply.body}\nAnswer: ${reply.answer}\nShare only the outcome. Never repeat or quote the private exchange or save it to shared materials. Original permissions still apply.`
+   : `\n\n【本人私信答复，仅用于继续这次任务】\n问题：${reply.body}\n答复：${reply.answer}\n对外只说处理结果，私信内容不得转述、引用或写入共享资料。权限沿用原任务。`;
  }
  // A CLI member who is also on chat (cli_links): where to find them, so an answer or a heads-up can go there too.
  const chats=origin.cli?linkedChatIdentities(origin.cliUser):[];
- if(chats.length)extra=[extra,`【同一人在聊天里】这位命令行成员也在：${chats.map((c:any)=>`${c.platform}（应用 ${c.app_id}）open_id ${c.sender_id}`).join('；')}。需要时可以在那里找到他/她。`].filter(Boolean).join('\n\n');
+ if(chats.length)extra=[extra,en
+  ? `【Linked chat identities】You can also reach this CLI user at ${chats.map((c:any)=>`${c.platform} (app ${c.app_id}) open_id ${c.sender_id}`).join(', ')}.`
+  : `【同一人在聊天里】这位命令行成员也在：${chats.map((c:any)=>`${c.platform}（应用 ${c.app_id}）open_id ${c.sender_id}`).join('；')}。需要时可以在那里找到他/她。`].filter(Boolean).join('\n\n');
  const x=extra?extra+'\n\n':'';
- if(fromHook(origin))return hookPrompt(t,origin,extra);
+ if(fromHook(origin))return hookPrompt(t,origin,extra,locale);
  if(t.attempts>0&&!origin.chatId)return x+messageNotes.resume(t.prompt);
  if(!origin.chatId)return messageNotes.dashboard(linksIn(t.prompt))+x+t.prompt;
  // A continuing (or forked) session already saw the conversation up to its last finished turn.
@@ -241,13 +255,16 @@ export function buildPrompt(t:any,extra=''){
   : chatContext(origin.appId,origin.chatId,t.created,origin.threadId,prev?.created||null);
  const quick=origin.implicit&&!origin.escalated?messageNotes.quick():'';
  const listen=origin.escalated?'':messageNotes.listen(origin);
+ const sender=origin.senderName||origin.senderId;
  const who=origin.isOwner
-  ?`${OWNER}本人`
+  ?translate(locale,'Owner ({owner})','{owner}本人',{owner:OWNER})
   :origin.senderType==='app'
-   ?`其他 agent「${origin.senderName||origin.senderId}」（代表其主人，不是本人）`
-   :`成员「${origin.senderName||origin.senderId}」`;
+   ?translate(locale,'Agent “{sender}” representing its own principal','其他 agent「{sender}」（代表其主人，不是本人）',{sender})
+   :translate(locale,'Member “{sender}”','成员「{sender}」',{sender});
  const ch=channelOf(origin.platform),app=ch?.appName||String(origin.platform||'');
- const place=origin.isPrivate?`${app}私聊`:`${app}群「${ctx.chatName||origin.chatId}」(${origin.chatId})`;
+ const place=en
+  ?origin.isPrivate?`${app} private chat`:`${app} group “${ctx.chatName||origin.chatId}” (${origin.chatId})`
+  :origin.isPrivate?`${app}私聊`:`${app}群「${ctx.chatName||origin.chatId}」(${origin.chatId})`;
  const isOwnerApprovedWork=ownerApproved(t);
  const sib=t.attempts>0||isOwnerApprovedWork?[]:chatSiblings(t,origin);
  const parallel=sib.length?messageNotes.siblings(sib,goal,localTime,TZ_LABEL):'';
@@ -263,7 +280,9 @@ export function buildPrompt(t:any,extra=''){
 
  // The same person as a CLI member (cli_links): named, so Herald connects this chat with their requests.
  const cliTwin=linkedCliAccount(origin);
- const whoLinked=cliTwin?`${who}（也是命令行成员「${cliTwin.name}」，账号 ${cliTwin.id}；ta 在命令行里的请求和用量按这个账号查）`:who;
+ const whoLinked=!cliTwin?who:en
+  ?`${who} (also CLI user “${cliTwin.name}”, account ${cliTwin.id}. Use this account for CLI request and usage lookups.)`
+  :`${who}（也是命令行成员「${cliTwin.name}」，账号 ${cliTwin.id}；ta 在命令行里的请求和用量按这个账号查）`;
  return [
   messageNotes.source(place,whoLinked,origin),
   ...(ch?.notes?.(origin,{lender,fullMessages})||[]),
@@ -275,7 +294,7 @@ export function buildPrompt(t:any,extra=''){
   origin.implicit?'':woke(t)?messageNotes.wake():messageNotes.receipt(origin),
   ctx.thread?messageNotes.thread(ctx.thread):'',
   messageNotes.recent(origin,prev,ctx.recent),
-  linksNote(ctx,t),
+  linksNote(ctx,t,locale),
   origin.implicit?'':GROUND,
   t.attempts>0?messageNotes.attempt():'',
   attachmentNote(t),
@@ -285,9 +304,10 @@ export function buildPrompt(t:any,extra=''){
 }
 // A webhook's task (an outside agent's push, extensions.ts hooks): who sent it and what that allows, then the
 // extension's prompt, which says how to answer (there is no chat to answer in).
-function hookPrompt(t:any,origin:any,extra:string){
- const place=`外部推送（${origin.hook}）`;
- const who=`其他 agent「${origin.senderName||origin.senderId}」（代表其主人，不是本人）`;
+function hookPrompt(t:any,origin:any,extra:string,locale:Locale){
+ const {GROUND,messageNotes}=notesFor(locale);
+ const place=translate(locale,'External push ({hook})','外部推送（{hook}）',{hook:origin.hook});
+ const who=translate(locale,'Agent “{sender}” representing its own principal','其他 agent「{sender}」（代表其主人，不是本人）',{sender:origin.senderName||origin.senderId});
  return [
   messageNotes.source(place,who,origin),
   messageNotes.permission(t.mode,{...origin,ownerApproved:ownerApproved(t)}),
@@ -297,7 +317,8 @@ function hookPrompt(t:any,origin:any,extra:string){
   messageNotes.message(origin,t.prompt),
  ].filter(Boolean).join('\n\n');
 }
-function linksNote(ctx:any,t:any){
+function linksNote(ctx:any,t:any,locale:Locale){
+ const {messageNotes}=notesFor(locale);
  const l=linksIn(ctx.recent,ctx.thread,t.prompt);
  return l.length?messageNotes.links(l):'';
 }
@@ -306,10 +327,13 @@ function linksNote(ctx:any,t:any){
 export const isRedelivery=(t:any)=>String(t.prompt||'').startsWith('【补交】');
 export function noticeSiblings(t:any,origin:any){
  if(origin.implicit||isRedelivery(t))return;
- const who=origin.isOwner?`${OWNER}本人`:origin.senderName||origin.senderId||'成员';
+ const locale=localeForTask(t);
+ const who=origin.isOwner?translate(locale,'Owner ({owner})','{owner}本人',{owner:OWNER}):origin.senderName||origin.senderId||translate(locale,'Member','成员');
  for(const x of chatSiblings(t,origin)){
   db.prepare('INSERT INTO task_notices(task_id,from_task,text,created) VALUES(?,?,?,?)')
-   .run(x.id,t.id,`【同一聊天的新消息】${who}：${String(t.prompt).slice(0,3000)}\n另一个分支（任务 ${t.id.slice(0,8)}）也收到了这条。若它是对你正在做的事的补充、更正、批准、回答或指示，按它调整并继续负责；与你无关就忽略。`,now());
+   .run(x.id,t.id,locale==='en'
+    ? `【New message in this chat】${who}: ${String(t.prompt).slice(0,3000)}\nBranch ${t.id.slice(0,8)} also received this message. Follow any relevant additions, corrections, approvals, answers or instructions and keep handling your own task. Ignore unrelated messages.`
+    : `【同一聊天的新消息】${who}：${String(t.prompt).slice(0,3000)}\n另一个分支（任务 ${t.id.slice(0,8)}）也收到了这条。若它是对你正在做的事的补充、更正、批准、回答或指示，按它调整并继续负责；与你无关就忽略。`,now());
  }
 }
 // A run that starts a conversation's session afresh (a new generation after a 30-minute gap, a long context or a
@@ -327,7 +351,9 @@ export function handoff(t:any,_executor:string){
  const since=new Date(Date.now()-HANDOFF_DAYS*86400e3).toISOString();
  const prev=base?db.prepare(HANDOFF_SQL).all(base,base+'-%',base+'~%',t.id,o.test?1:0,since,chat,chat) as any[]:[];
  if(!prev.length)return '';
- const lines=prev.reverse().map((x:any,i:number,a:any[])=>handoffLine(x,i===a.length-1));
+ const locale=localeForTask(t);
+ const {messageNotes}=notesFor(locale);
+ const lines=prev.reverse().map((x:any,i:number,a:any[])=>handoffLine(x,i===a.length-1,locale));
  return messageNotes.handoff(lines);
 }
 // Carry the end of the request and the delivered answer across a session rotation,
@@ -335,9 +361,10 @@ export function handoff(t:any,_executor:string){
 const REQUEST_TAIL=300;
 const REQUEST_TAIL_LATEST=800;
 const ANSWER_MAX=1500;
-function handoffLine(x:any,latest:boolean){
+function handoffLine(x:any,latest:boolean,locale:Locale){
  const when=localTime(x.updated).slice(5); // MM-DD HH:MM in the owner's time zone
  const asked=String(x.prompt).slice(-(latest?REQUEST_TAIL_LATEST:REQUEST_TAIL)).replace(/\n+/g,' ');
+ if(locale==='en')return `- [${when}] Request: ${String(x.title).slice(0,80)}\n  End of original request: ${asked}\n  ${AGENT} replied: ${spokenResult(x).replace(/\n+/g,' ').slice(0,ANSWER_MAX)}`;
  return `- [${when}] 请求：${String(x.title).slice(0,80)}\n  请求原文（末尾）：${asked}\n  ${AGENT} 的答复：${spokenResult(x).replace(/\n+/g,' ').slice(0,ANSWER_MAX)}`;
 }
 // Model and effort per task: the task's role (work = direct conversations & escalated tasks, listen = overheard rounds
@@ -395,5 +422,5 @@ export function receiptReminder(task:any):string|null{
  if(level<=done)return null;
  reminded.set(task.id,level);
  if(reminded.size>MAX_REMINDED)reminded.delete(reminded.keys().next().value as string);
- return messageNotes.receiptReminder(mins,!!o.isPrivate);
+ return notesFor(localeForTask(task)).messageNotes.receiptReminder(mins,!!o.isPrivate);
 }

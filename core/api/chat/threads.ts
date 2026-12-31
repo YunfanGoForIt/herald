@@ -1,10 +1,12 @@
 // Web Chat threads, message formatting, main-chat filtering, and access helpers.
+import {systemMessage} from '../../i18n/errors.ts';
 import {randomBytes} from 'node:crypto';
 import type {FastifyInstance} from 'fastify';
 import {z} from 'zod';
 import {db, MAIN_WHERE, now, rotateSession, sessionGeneration} from '../../store.ts';
 import {sessionBase, sessionKeyFor} from '../../conversation/chats.ts';
 import {ownerInbox} from '../../broker/desk.ts';
+import {t} from '../../i18n/server.ts';
 import {IS_TEAM} from '../../profile.mjs';
 import {sharedTurn, sharedResult, TEAM_SPACE} from '../../team/threads.ts';
 import {type Actor, getActor, readableSpaces, requireRole, requireSpaceAccess, writableSpaces} from '../../auth/guard.ts';
@@ -59,18 +61,32 @@ function ownerDmChatId(): string | null {
  }
 }
 
-// One set of prepared lookups per page, never materializing other tasks' transcripts.
-function ownerLookups() {
+// Questions are small and unbounded per task. Keep indexed early exits for message bodies
+// and checkpoints so a long-running task cannot force us to load its entire history.
+let pageQuestions: ReturnType<typeof db.prepare> | undefined;
+function ownerLookups(taskRows: {id:string}[], proactiveRows: {task_id:string|null}[] = []) {
+ const questions = new Map<string, any[]>();
+ const ids = [...new Set([...taskRows.map(r => r.id), ...proactiveRows.map(r => r.task_id)].filter(Boolean))];
+ if (ids.length) {
+  pageQuestions ??= db.prepare(`SELECT id, task_id, body, answer, created FROM questions
+    WHERE task_id IN (SELECT value FROM json_each(?)) ORDER BY created, rowid`);
+  for (const q of pageQuestions.all(JSON.stringify(ids))) {
+   const key = String(q.task_id);
+   const list = questions.get(key) || [];
+   list.push(q);
+   questions.set(key, list);
+  }
+ }
  return {
-  questions: db.prepare('SELECT id, body, answer, created FROM questions WHERE task_id=? ORDER BY created ASC'),
-  outbox: db.prepare("SELECT id, kind, body, created, status FROM outbox WHERE task_id=? AND status!='silent' AND kind!='web_receipt' ORDER BY created ASC LIMIT 20"),
+  questions,
+  outbox: db.prepare("SELECT id, kind, body, created FROM outbox WHERE task_id=? AND status!='silent' AND kind!='web_receipt' ORDER BY created, rowid LIMIT 20"),
   progress: db.prepare("SELECT substr(text,1,600) AS text FROM checkpoints WHERE task_id=? AND kind IN ('progress','note','thought','tool') ORDER BY id DESC LIMIT 1"),
  };
 }
 
 function formatMessageRow(row: any, lookups?: ReturnType<typeof ownerLookups>) {
  const origin = parseOrigin(row.origin);
- const questions = lookups?.questions.all(row.id) || [];
+ const questions = lookups?.questions.get(row.id) || [];
  const outbox = lookups?.outbox.all(row.id) || [];
  const progress = ['queued', 'running', 'scheduled'].includes(row.status)
   ? String(lookups?.progress.get(row.id)?.text || '') : '';
@@ -107,7 +123,7 @@ function formatMessageRow(row: any, lookups?: ReturnType<typeof ownerLookups>) {
   images,
   assistantText,
   progress,
-  error: String(row.error || '').trim(),
+  error: systemMessage(String(row.error || '').trim()),
   created: row.created,
   updated: row.updated,
   questions: questions.map(q => ({
@@ -121,9 +137,9 @@ function formatMessageRow(row: any, lookups?: ReturnType<typeof ownerLookups>) {
  };
 }
 
-function fetchProactiveOwnerMessages(limit: number, lookups?: ReturnType<typeof ownerLookups>) {
+function queryProactiveOwnerRows(limit: number) {
  const dmChatId = ownerDmChatId();
- const rows = db.prepare(`
+ return db.prepare(`
   SELECT o.id, o.task_id, o.kind, o.body, o.created,
          t.space_id AS task_space, t.title AS task_title, t.status AS task_status, t.mode AS task_mode, t.error AS task_error
   FROM outbox o
@@ -143,7 +159,9 @@ function fetchProactiveOwnerMessages(limit: number, lookups?: ReturnType<typeof 
   ORDER BY o.created DESC
   LIMIT ?
  `).all(dmChatId, dmChatId, limit) as any[];
+}
 
+function formatProactiveOwnerMessages(rows: any[], lookups?: ReturnType<typeof ownerLookups>) {
  const attachedTaskInteractive = new Set<string>();
  const out: any[] = [];
  for (const r of rows) {
@@ -156,9 +174,9 @@ function fetchProactiveOwnerMessages(limit: number, lookups?: ReturnType<typeof 
    attachedTaskInteractive.add(r.task_id);
    if (r.task_status === 'awaiting_approval' || r.task_status === 'blocked') {
     status = r.task_status;
-    error = String(r.task_error || '').trim();
+    error = systemMessage(String(r.task_error || '').trim());
    }
-   const qs = lookups?.questions.all(r.task_id) || [];
+   const qs = lookups?.questions.get(r.task_id) || [];
    questions = qs.map(q => ({id: q.id, question: q.body, options: [] as string[], answer: q.answer, created: q.created}));
   }
   out.push({
@@ -199,7 +217,10 @@ function previewTextForTask(row: any, owner: boolean): string {
  ).get(row.id) : null;
  const cleanOut = stripSilentMarkers(String(out?.body || ''));
  if (cleanOut) return cleanOut.replace(/\s+/g, ' ').slice(0, 80);
- return extractUserText(row, parseOrigin(row.origin)).replace(/\s+/g, ' ').slice(0, 80);
+ const origin = parseOrigin(row.origin);
+ const text = extractUserText(row, origin).replace(/\s+/g, ' ').slice(0, 80);
+ if (!text && origin.webImages?.length) return t('[Images × {count}]','[图片 × {count}]',{count:origin.webImages.length});
+ return text;
 }
 
 export function ensureThreadAccess(req: any, thread: any, level: 'read' | 'write' = 'read') {
@@ -256,7 +277,22 @@ function requireThreadManager(req: any, row: any) {
  if (!actor.isOwner && actor.userId !== row.user_id) throw fail('只有创建者或所有者可以管理共享对话',403);
 }
 
+// Use the original placeholders for comparison with legacy dashboard rows.
+// An explicit title or first message may itself be identical to a placeholder.
+export function defaultTitle(row: {title: string; title_kind?: string | null}) {
+ return row.title_kind == null ? row.title === '新支线对话' || row.title === '新对话' : row.title_kind === 'default';
+}
+
+function displayTitle(row: {title: string; title_kind?: string | null}) {
+ if (defaultTitle(row)) return row.title === '新支线对话' ? t('New private chat','新支线对话') : t('New chat','新对话');
+ const images = row.title_kind === 'images' && /^图片对话（(\d+)张）$/.exec(row.title);
+ return images ? t('Image chat ({count})','图片对话（{count}张）',{count:images[1]}) : row.title;
+}
+
+type ReplyLocale = 'en' | 'zh-CN' | null;
+
 export interface WebChatThread {
+ replyLocale: ReplyLocale;
  id: string;
  isMain: boolean;
  canWrite: boolean;
@@ -309,7 +345,7 @@ export function listThreads(actor: Actor): {threads: WebChatThread[]; sharedSpac
   const counts = db.prepare(`SELECT count(*) FILTER (WHERE status IN ('queued','running')) running,
    count(*) FILTER (WHERE status IN ('awaiting_approval','blocked')) pending
    FROM tasks WHERE status IN ('queued','running','awaiting_approval','blocked') AND ${MAIN_WHERE}`).get();
-  const latestProactive = fetchProactiveOwnerMessages(1)[0];
+  const latestProactive = formatProactiveOwnerMessages(queryProactiveOwnerRows(1))[0];
 
   let mainPreview = previewTextForTask(mainLast, true);
   let mainUpdated = mainLast?.updated || now();
@@ -327,10 +363,11 @@ export function listThreads(actor: Actor): {threads: WebChatThread[]; sharedSpac
    userId: actor.userId,
    canWrite: writable.has('private'),
    spaceId: 'private',
-   title: '主对话',
+   title: t('Main chat','主对话'),
+   replyLocale: null,
    running: Number(counts?.running || 0),
    pendingApprovals: Number(counts?.pending || 0),
-   preview: mainPreview || '直接在这里开聊，共享记忆与上下文',
+   preview: mainPreview || t('Start chatting with shared memory and context','直接在这里开聊，共享记忆与上下文'),
    updated: mainUpdated,
   });
  }
@@ -371,10 +408,11 @@ export function listThreads(actor: Actor): {threads: WebChatThread[]; sharedSpac
    pinned: Boolean(r.pinned),
    spaceId: r.space_id,
    userId: r.user_id,
-   title: r.title,
+   title: displayTitle(r),
+   replyLocale: r.reply_locale,
    running: Number(counts?.running || 0),
    pendingApprovals: Number(counts?.pending || 0),
-   preview: previewTextForTask(last, actor.isOwner && !r.shared) || '空白支线会话',
+   preview: previewTextForTask(last, actor.isOwner && !r.shared) || t('No messages yet','空白支线会话'),
    updated: last?.updated || r.updated,
   });
  }
@@ -396,14 +434,18 @@ export function createThread(actor: Actor, input: {spaceId?: string; title?: str
  const id = 'side-' + randomBytes(12).toString('hex');
  const ts = now();
  const title = p.title || (p.shared ? '新对话' : '新支线对话');
+ const title_kind = p.title ? 'custom' : 'default';
  const sessionKey = `web-${id}`;
- db.prepare('INSERT INTO web_threads(id, space_id, user_id, title, session_key, created, updated, shared) VALUES(?,?,?,?,?,?,?,?)')
-  .run(id, spaceId, actor.userId, title, sessionKey, ts, ts, Number(p.shared));
- return {ok: true, id, spaceId, shared: p.shared, userId: actor.userId, title, sessionKey, created: ts};
+ db.prepare('INSERT INTO web_threads(id, space_id, user_id, title, session_key, created, updated, shared, title_kind) VALUES(?,?,?,?,?,?,?,?,?)')
+  .run(id, spaceId, actor.userId, title, sessionKey, ts, ts, Number(p.shared), title_kind);
+ return {ok: true, id, spaceId, shared: p.shared, userId: actor.userId, title: displayTitle({title,title_kind}), replyLocale: null, sessionKey, created: ts};
 }
 
-export function updateThread(actor: Actor, id: string, input: {title?: string; pinned?: boolean}) {
+export function updateThread(actor: Actor, id: string, input: {title?: string; pinned?: boolean; replyLocale?: ReplyLocale}) {
  const req = {actor};
+ if (id === 'main' && input?.replyLocale !== undefined) {
+  throw fail(t('Use your account settings to change the reply language for the main chat.','请在账号设置中修改主对话的回复语言。'),400);
+ }
  if (id === 'main') throw fail('主对话不可重命名', 400);
  const row: any = db.prepare('SELECT * FROM web_threads WHERE id=?').get(id);
  if (!row) throw fail('会话不存在', 404);
@@ -411,6 +453,7 @@ export function updateThread(actor: Actor, id: string, input: {title?: string; p
  const p = z.object({
   title: z.string().trim().min(1).max(80).optional(),
   pinned: z.boolean().optional(),
+  replyLocale: z.enum(['en','zh-CN']).nullable().optional(),
   shared: z.boolean().optional(),
   spaceId: z.string().optional(),
  }).parse(input || {});
@@ -419,8 +462,11 @@ export function updateThread(actor: Actor, id: string, input: {title?: string; p
  const title = p.title ?? String(row.title);
  const spaceId = String(row.space_id);
  if (p.spaceId && p.spaceId !== spaceId) throw fail('切换空间请新建对话', 409);
- db.prepare('UPDATE web_threads SET title=?, pinned=?, updated=? WHERE id=?').run(title, Number(pinned), now(), id);
- return {ok: true, id, title, pinned, spaceId};
+ const title_kind = p.title === undefined ? row.title_kind : 'custom';
+ const replyLocale: ReplyLocale = p.replyLocale === undefined ? row.reply_locale : p.replyLocale;
+ db.prepare('UPDATE web_threads SET title=?, title_kind=?, pinned=?, reply_locale=?, updated=? WHERE id=?')
+  .run(title, title_kind, Number(pinned), replyLocale, now(), id);
+ return {ok: true, id, title: displayTitle({title,title_kind}), pinned, replyLocale, spaceId};
 }
 
 export function deleteThread(actor: Actor, id: string) {
@@ -442,9 +488,10 @@ export function messages(actor: Actor, id: string, count = 60): {threadId: strin
    `SELECT id, space_id, title, prompt, status, mode, executor, result, error, created, updated, origin
     FROM tasks WHERE ${MAIN_WHERE} ORDER BY created DESC LIMIT ?`
   ).all(limit) as any[];
-  const lookups = ownerLookups();
+  const proactiveRows = queryProactiveOwnerRows(limit);
+  const lookups = ownerLookups(taskRows, proactiveRows);
   const taskMsgs = taskRows.map(row => formatMessageRow(row, lookups));
-  const proactiveMsgs = fetchProactiveOwnerMessages(limit, lookups);
+  const proactiveMsgs = formatProactiveOwnerMessages(proactiveRows, lookups);
   const merged = [...taskMsgs, ...proactiveMsgs]
    .sort((a, b) => String(a.created).localeCompare(String(b.created)))
    .slice(-limit);
@@ -462,7 +509,7 @@ export function messages(actor: Actor, id: string, count = 60): {threadId: strin
    FROM tasks WHERE ${where} ORDER BY created DESC, rowid DESC LIMIT ?`
  ).all(...params, limit) as any[];
  rows.reverse();
- const lookups = actor.isOwner && !thread.shared ? ownerLookups() : undefined;
+ const lookups = actor.isOwner && !thread.shared ? ownerLookups(rows) : undefined;
  return {threadId: id, messages: rows.map(row => formatMessageRow(row, lookups))};
 }
 

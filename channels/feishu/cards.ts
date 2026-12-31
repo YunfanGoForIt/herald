@@ -8,10 +8,13 @@
 // redrawn with the outcome. Only the owner may tap; a tap on a request already decided (typed, tapped or expired) only
 // redraws the card.
 // Entry points: cardFor (the card for one outbox row, or null), card-taps.ts (card.action.trigger), TAP_PREFIX.
-import {hash, isOwnerDestination, choiceKind, choicesOf, localTime, type CardForm, type Choice, type ChoiceState, type RichMessage, type TimelineItem} from '../../core/sdk.ts';
+import {t as tr, getLocale, localeForOrigin, withLocale, hash, isOwnerDestination, choiceKind, choicesOf, localTime, type CardForm, type Choice, type ChoiceState, type RichMessage, type TimelineItem} from '../../core/sdk.ts';
 const TONE_TEMPLATE: Record<string, string> = {info: 'blue', decide: 'orange', done: 'green', fail: 'red', warn: 'yellow'};
 const SETTLED_TEMPLATE: Record<ChoiceState, string> = {open: 'orange', approved: 'green', rejected: 'grey', void: 'grey'};
-export const SETTLED_LABEL: Record<ChoiceState, string> = {open: '待处理', approved: '已批准', rejected: '已拒绝', void: '已失效'};
+export const SETTLED_LABEL: Record<ChoiceState, string> = {
+ get open(){return tr('Pending','待处理');}, get approved(){return tr('Approved','已批准');},
+ get rejected(){return tr('Rejected','已拒绝');}, get void(){return tr('Expired','已失效');},
+};
 /** A field value up to this long sits in half a row; a longer one takes the whole row. */
 const HALF_FIELD_CHARS = 18;
 const MAX_LINES = 40;
@@ -129,7 +132,7 @@ function formBlock(id: string, form: CardForm) {
   }
  }
  const submit = {tag: 'button', name: formName(id, form), form_action_type: 'submit', type: 'primary_filled',
-  text: {tag: 'plain_text', content: form.submit || '提交'}};
+  text: {tag: 'plain_text', content: form.submit || tr('Submit','提交')}};
  return {tag: 'form', name: 'response', elements: [...inputs, submit]};
 }
 
@@ -162,10 +165,13 @@ function renderCard(r: RichMessage, buttons: any[], footer?: string, template?: 
 
 // Requests to the owner are written as text by the core (approvals.ts, desk.ts); the card shows the same text, with the
 // closing "回复…" line as the grey note under the buttons (typing still works).
-const REPLY_HINT = /^(回复|直接回复)/;
-const CHOICE_TITLE: Record<string, string> = {opapproval: '操作待你批准', approval: '请求待你批准'};
-const CHOICE_NOUN: Record<string, string> = {opapproval: '操作', approval: '请求'};
-const REMINDER = /^提醒/;
+const REPLY_HINT = /^(回复|直接回复|reply\b|respond\b)/i;
+const CHOICE_TITLE: Record<string, string> = {
+ get opapproval(){return tr('Approve this operation?','操作待你批准');},
+ get approval(){return tr('Approve this request?','请求待你批准');},
+};
+const CHOICE_NOUN: Record<string, string> = {get opapproval(){return tr('Operation','操作');}, get approval(){return tr('Request','请求');}};
+const REMINDER = /^(提醒|reminder\b)/i;
 const QUESTION_KINDS = ['ask', 'question'];
 
 function fromBody(body: string, title: string): RichMessage {
@@ -181,10 +187,10 @@ export function richOf(o: any): RichMessage | null {
   try { return JSON.parse(o.rich); } catch { return null; }
  }
  if (CHOICE_TITLE[o.kind]) {
-  const title = REMINDER.test(String(o.body)) ? '提醒：请求还在等你批准' : CHOICE_TITLE[o.kind];
+  const title = REMINDER.test(String(o.body)) ? tr('Reminder: approval needed','提醒：请求还在等你批准') : CHOICE_TITLE[o.kind];
   return fromBody(o.body, title);
  }
- if (QUESTION_KINDS.includes(o.kind)) return fromBody(o.body, '等你回答');
+ if (QUESTION_KINDS.includes(o.kind)) return fromBody(o.body, tr('Your answer is needed','等你回答'));
  return null;
 }
 
@@ -194,12 +200,19 @@ function forPeople(origin: any) {
  return !!origin?.isPrivate && origin.senderType === 'user';
 }
 
-/** The card for one outbox row to this destination, or null to send the plain text. */
+/** Resolve the recipient again when rendering or replaying a saved card. */
+export function cardLocale(origin: any) {
+ return localeForOrigin(origin?.isPrivate && isOwnerDestination(origin) ? {...origin,isOwner:true} : origin);
+}
 export function cardFor(o: any, origin: any) {
+ return withLocale(cardLocale(origin), () => renderFor(o,origin));
+}
+function renderFor(o:any,origin:any) {
  const r = richOf(o);
  if (!r) return null;
  if (!forPeople(origin) && !(r.groupCard === true && origin?.chatId && !origin.isPrivate &&
      o.kind === 'message' && !r.form && !r.buttons?.length && !choicesOf(o).length)) return null;
+ if (o.superseded_by) return closedCard(r);
  const choices = isOwnerDestination(origin) ? choicesOf(o) : [];
  const formId = !choices.length && r.form ? o.id : undefined;
  const replies = (formId || choices.length ? [] : r.buttons || []).slice(0, MAX_REPLY_BUTTONS).map((b, i) => replyButton(b, i, o.id));
@@ -219,10 +232,18 @@ export function settledCard(o: any, state: ChoiceState) {
  const label = own || SETTLED_LABEL[state];
  const footer = `**${label}** · ${localTime(new Date(), 16).slice(5)}`;
  // An extension's kind keeps its own title with the outcome after it; approvals become 操作已批准 etc.
- const title = own ? `${r.title}（${label}）` : (CHOICE_NOUN[o.kind] || '') + label;
+ const noun=CHOICE_NOUN[o.kind];
+ const title = getLocale()==='en'
+  ? (own ? r.title+' ('+label+')' : noun ? noun+' '+label.toLowerCase() : label)
+  : own ? `${r.title}（${label}）` : (noun || '') + label;
  return renderCard({...r, title, note: undefined}, [], footer, SETTLED_TEMPLATE[state]);
 }
 
 export function submittedCard(r: RichMessage, label: string) {
  return renderCard({...r, note: undefined}, [], `**${label}** · ${localTime(new Date(), 16).slice(5)}`, 'green');
+}
+
+/** A stale client receives a compact, localized card without the previous actions. */
+export function closedCard(r: RichMessage) {
+ return renderCard({title: r.title}, [], tr('Replaced by a newer card.','已由新卡片替代。'), 'grey');
 }

@@ -1,14 +1,19 @@
 import { useState } from 'react';
-import {api, useApp, useAsync, Badge, Button, Checkbox, ErrorNote, Field, Loading, Note, SecretField, secretSaved, useBusy, ConnectorCard, RevokeButton, brand} from '../../../web/sdk';
+import {createTranslator, useLocale, api, useApp, useAsync, Badge, Button, Checkbox, ErrorNote, Field, Loading, Note, SecretField, secretSaved, useBusy, ConnectorCard, RevokeButton, brand} from '../../../web/sdk';
+import messages from './messages';
+
+const tr = createTranslator(messages);
+
 /** QQ official bot. QQ exposes no stable user names, so the owner binds by sending a code. */
 export function QQConnector({ space }: { space: string }) {
+  useLocale();
   const { run } = useApp();
   const { data: config, error, reload } = useAsync(() => api.config(space, 'qq'), [space]);
   const [busy, wrap] = useBusy();
   const [bind, setBind] = useState<{ code: string; expiresInMinutes: number } | null>(null);
 
   return (
-    <ConnectorCard space={space} connector="qq" description={`${brand.agent} 以这个 QQ 官方机器人收发消息。`}>
+    <ConnectorCard space={space} connector="qq" description={tr('description', {agent: brand.agent})}>
       {error && <ErrorNote>{error}</ErrorNote>}
       {!config ? (!error && <Loading />) : (
         <form
@@ -29,24 +34,24 @@ export function QQConnector({ space }: { space: string }) {
             const secret = String(f.get('appSecret') || '');
             if (secret) body.appSecret = secret;
             void wrap(async () => {
-              if (await run(() => api.saveConfig(space, 'qq', body), 'QQ 机器人已保存')) reload();
+              if (await run(() => api.saveConfig(space, 'qq', body), tr('saved'))) reload();
             });
           }}
         >
           <div className="form-grid">
-            <Field label="App ID"><input name="appId" required defaultValue={config.appId || ''} /></Field>
-            <SecretField name="appSecret" label="App Secret" saved={secretSaved(config, 'appSecret')} />
+            <Field label={tr('appId')}><input name="appId" required defaultValue={config.appId || ''} /></Field>
+            <SecretField name="appSecret" label={tr('appSecret')} saved={secretSaved(config, 'appSecret')} />
             <Field
-              label="本人 QQ OpenID"
-              hint="通常不用手填：保存后生成绑定码，在 QQ 私聊机器人发送即可自动绑定。"
+              label={tr('ownerId')}
+              hint={tr('ownerHint')}
               wide
             >
               <input name="ownerId" defaultValue={config.ownerId || ''} />
             </Field>
           </div>
-          <Checkbox name="enabled" label="启用机器人并接收消息" defaultChecked={!!config.enabled} />
+          <Checkbox name="enabled" label={tr('enable')} defaultChecked={!!config.enabled} />
           <div className="button-row">
-            <Button type="submit" busy={busy}>保存</Button>
+            <Button type="submit" busy={busy}>{tr('save')}</Button>
             {config.configured && <RevokeButton space={space} kind="qq" onDone={reload} />}
           </div>
         </form>
@@ -54,16 +59,16 @@ export function QQConnector({ space }: { space: string }) {
       {config?.configured && (
         <div className="subsection">
           <h3>
-            绑定本人 QQ{' '}
-            {config.ownerId ? <Badge tone="ok">已绑定</Badge> : <Badge tone="warn">未绑定</Badge>}
+            {tr('linkOwner')}{' '}
+            {config.ownerId ? <Badge tone="ok">{tr('linked')}</Badge> : <Badge tone="warn">{tr('unlinked')}</Badge>}
           </h3>
           {bind ? (
-            <Note>在 QQ 里私聊机器人发送「绑定 {bind.code}」，{bind.expiresInMinutes} 分钟内有效。</Note>
+            <Note>{tr('instructions', {code: bind.code, minutes: bind.expiresInMinutes})}</Note>
           ) : (
-            <p className="muted small">{config.ownerId ? '需要换绑时重新生成绑定码。' : '生成绑定码后在 QQ 私聊里发给机器人。'}</p>
+            <p className="muted small">{config.ownerId ? tr('switchAccount') : tr('linkHint')}</p>
           )}
           <Button small variant="secondary" onClick={() => run(async () => setBind(await api.qqBind(space)))}>
-            生成绑定码
+            {tr('generate')}
           </Button>
         </div>
       )}

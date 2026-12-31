@@ -6,6 +6,7 @@
 //
 // Entry point: the default export (the channel definition): start (bot identity + long connection + event handlers),
 // deliver (sendFeishu), react, poll, the lark tool, the config view, preload and routes.
+import {t as tr, withLocale} from '../../core/sdk.ts';
 import * as lark from '@larksuiteoapi/node-sdk';
 import {createReadStream, fstatSync} from 'node:fs';
 import {db, hash, now, getSetting, setSetting, event, credential, record, registerChat, openFileIn, defineChannel, refused, AGENT, type Inbound} from '../../core/sdk.ts';
@@ -13,7 +14,7 @@ import {contentText, pollChats, botMeta, feishuReceive} from './feishu.ts';
 import {preloadFeishu} from './attachments.ts';
 import {feishuRoutes} from './routes.ts';
 import {checkTestDelivery, larkTool, larkRisk} from './tool.ts';
-import {cardFor} from './cards.ts';
+import {cardFor, cardLocale} from './cards.ts';
 import {cardActions} from './card-taps.ts';
 import {documentComments} from './doc-comments.ts';
 import {reactions} from './reactions.ts';
@@ -56,7 +57,7 @@ function larkClient(c: any) {
 
 async function patchCard(c: any, messageId: string, card: any) {
  const r: any = await larkClient(c).im.message.patch({path: {message_id: messageId}, data: {content: JSON.stringify(card)}});
- if (r?.code !== 0) throw new Error(`飞书更新卡片失败：${r?.msg || r?.code}`);
+ if (r?.code !== 0) throw new Error(tr('Could not update Feishu card: ','飞书更新卡片失败：')+(r?.msg || r?.code));
 }
 
 const IMAGE_EXT = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'tiff', 'tif', 'heic'];
@@ -74,12 +75,12 @@ async function uploadAttachment(client: any, f: {path: string, name: string}, ro
   if (IMAGE_EXT.includes(ext) && size <= MAX_IMAGE_BYTES) {
    const r: any = await client.im.image.create({data: {image_type: 'message', image: stream}});
    const key = r?.image_key || r?.data?.image_key;
-   if (!key) throw new Error('图片上传失败');
+   if (!key) throw new Error(tr('Image upload failed.','图片上传失败'));
    return {msg_type: 'image', content: JSON.stringify({image_key: key})};
   }
   const r: any = await client.im.file.create({data: {file_type: FILE_TYPE[ext] || 'stream', file_name: f.name, file: stream}});
   const key = r?.file_key || r?.data?.file_key;
-  if (!key) throw new Error('文件上传失败');
+  if (!key) throw new Error(tr('File upload failed.','文件上传失败'));
   return {msg_type: 'file', content: JSON.stringify({file_key: key})};
  } finally { stream.destroy(); }
 }
@@ -111,12 +112,12 @@ async function sendCard(c: any, o: any, origin: any, files: any[], send: (payloa
   // Refused: the plain text still goes out, the card's problem is shown in the events. No answer: the card may have
   // arrived, so the whole message is retried (same uuid) rather than sent a second time as text.
   if (!e?.refused) throw e;
-  event('delivery', '卡片没发出去，已改发文字：' + String(e?.response?.data?.msg || e?.message || e).slice(0, 200), null, o.task_id || null);
+  event('delivery', tr('Card rejected. Sending text instead: ','卡片没发出去，已改发文字：') + String(e?.response?.data?.msg || e?.message || e).slice(0, 200), null, o.task_id || null);
   return null;
  }
 }
 
-async function sendFeishu(c: any, origin: any, o: any, files: {path: string, name: string}[], roots: string[]) {
+async function sendFeishu(c: any, origin: any, o: any, files: {path: string, name: string}[], roots: string[], confirmCard?: () => void) {
  const client = larkClient(c);
  let platformId: string | null = null;
  let replyMessageId = origin.messageId ? String(origin.messageId) : null;
@@ -165,8 +166,8 @@ async function sendFeishu(c: any, origin: any, o: any, files: {path: string, nam
  const send = async (payload: any) => {
   const unwrap = (r: any) => {
    if (r.code !== 0) {
-    if (RATE_LIMITED.has(r.code)) throw new Error(`飞书限流（${r.code}）`);
-    throw refused(`飞书拒绝（${r.code}）：${String(r.msg || '').slice(0, 200)}`);
+    if (RATE_LIMITED.has(r.code)) throw new Error(tr('Feishu rate limit ({code})','飞书限流（{code}）',{code:r.code}));
+    throw refused(tr('Feishu rejected the request ({code}): ','飞书拒绝（{code}）：',{code:r.code})+String(r.msg||'').slice(0,200));
    }
    return r.data || {};
   };
@@ -177,24 +178,27 @@ async function sendFeishu(c: any, origin: any, o: any, files: {path: string, nam
    if (st && st < 500 && canFallback(d)) {
     return createDirect(payload).catch((e2: any) => {
      const st2 = e2?.response?.status, d2 = e2?.response?.data;
-     if (st2 && st2 < 500 && st2 !== 429 && !RATE_LIMITED.has(d2?.code)) throw refused(`飞书拒绝（HTTP ${st2}${d2?.code ? ' ' + d2.code : ''}）：${String(d2?.msg || e2?.message || '').slice(0, 200)}`);
+     if (st2 && st2 < 500 && st2 !== 429 && !RATE_LIMITED.has(d2?.code)) throw refused(tr('Feishu rejected the request (HTTP {status}): ','飞书拒绝（HTTP {status}）：',{status:st2+(d2?.code?' '+d2.code:'')})+String(d2?.msg||e2?.message||'').slice(0,200));
      throw e2;
     });
    }
-   if (st && st < 500 && st !== 429 && !RATE_LIMITED.has(d?.code)) throw refused(`飞书拒绝（HTTP ${st}${d?.code ? ' ' + d.code : ''}）：${String(d?.msg || e?.message || '').slice(0, 200)}`);
+   if (st && st < 500 && st !== 429 && !RATE_LIMITED.has(d?.code)) throw refused(tr('Feishu rejected the request (HTTP {status}): ','飞书拒绝（HTTP {status}）：',{status:st+(d?.code?' '+d.code:'')})+String(d?.msg||e?.message||'').slice(0,200));
    throw e;
   });
   if (r.code !== 0 && canFallback(r)) {
    return unwrap(await createDirect(payload).catch((e2: any) => {
     const st2 = e2?.response?.status, d2 = e2?.response?.data;
-    if (st2 && st2 < 500 && st2 !== 429 && !RATE_LIMITED.has(d2?.code)) throw refused(`飞书拒绝（HTTP ${st2}${d2?.code ? ' ' + d2.code : ''}）：${String(d2?.msg || e2?.message || '').slice(0, 200)}`);
+    if (st2 && st2 < 500 && st2 !== 429 && !RATE_LIMITED.has(d2?.code)) throw refused(tr('Feishu rejected the request (HTTP {status}): ','飞书拒绝（HTTP {status}）：',{status:st2+(d2?.code?' '+d2.code:'')})+String(d2?.msg||e2?.message||'').slice(0,200));
     throw e2;
    }));
   }
   return unwrap(r);
  };
  const carded = await sendCard(c, o, origin, files, send);
- if (carded) return carded.id;
+ if (carded) {
+  if (carded.id) confirmCard?.();
+  return carded.id;
+ }
  const chunks: string[] = o.body.trim() ? splitMessage(o.body, MESSAGE_CHARS) : [];
  // Attachments go up as Herald's own image/file resources, then follow the text.
  const uploads: any[] = [], failed: string[] = [];
@@ -202,7 +206,7 @@ async function sendFeishu(c: any, origin: any, o: any, files: {path: string, nam
   try { uploads.push(await uploadAttachment(client, f, roots)); }
   catch (e: any) { failed.push(`${f.name}（${String(e?.response?.data?.msg || e?.message || e).slice(0, 120)}）`); }
  }
- if (failed.length) chunks.push(`附件未能上传：${failed.join('、')}`);
+ if (failed.length) chunks.push(tr('Could not upload attachments: ','附件未能上传：')+failed.join(tr(', ','、')));
  const fillEmptyMentions = (appId: string, text: string) => text.replace(/<at\s+user_id="([^"]+)"\s*>\s*<\/at>/g, (m, uid) => {
   const row: any = db.prepare('SELECT name FROM agents WHERE app_id=? AND open_id=?').get(appId, uid);
   return row?.name ? `<at user_id="${uid}">${row.name}</at>` : m;
@@ -255,10 +259,10 @@ const LOGGED_BOT_EVENTS = 5;
 
 export default defineChannel({
  id: 'feishu',
- cards: ['subtitle','image','timeline','buttons','buttonLayout','text','select','multiSelect','checkbox'],
- label: '飞书机器人',
- appName: '飞书',
- description: '公司的飞书机器人：长连接收消息，表情作回执，监督机器人承载本人私聊和全局群。',
+ cards: ['supersede','subtitle','image','timeline','buttons','buttonLayout','text','select','multiSelect','checkbox'],
+ get label(){return tr('Feishu bot','飞书机器人');},
+ get appName(){return tr('Feishu','飞书');},
+ get description(){return tr('Workspace bot with live messages and reaction receipts. The supervisor handles owner DMs.','公司的飞书机器人：长连接收消息，表情作回执，监督机器人承载本人私聊和全局群。');},
  scenes: {primary: true},
  globalGroups: true,
  threads: true,
@@ -267,8 +271,8 @@ export default defineChannel({
  config: {secrets: ['appSecret'], linked: ['feishu_cli', 'feishu_auth'], save: 'bot'},
  card: (c, message) => ({
   configured: !!c,
-  problem: c && !c.ownerId ? '未填写本人 Open ID' : message && /失败|未能/.test(message) ? message : '',
-  idle: '已启用',
+  problem: c && !c.ownerId ? tr('Enter the owner’s Open ID.','未填写本人 Open ID') : message && /失败|未能|failed|could not|unable/i.test(message) ? message : '',
+  idle: tr('Enabled','已启用'),
  }),
  async start(space, c, ctx) {
   // A message for this bot, if its connection is still the one configured (a replaced app's late events are dropped).
@@ -299,7 +303,7 @@ export default defineChannel({
      setSetting('botIdentity', all);
     }
    } catch (e: any) {
-    ctx.status(`未能读取机器人身份（${String(e?.message || e).slice(0, 160)}）：${meta.openId ? '先用上次记下的身份认 @' : '群里的 @ 暂时认不出'}，10 分钟后自动重试`);
+    ctx.status(tr('Could not identify the bot ({error}). {fallback} Retrying in 10 minutes.','未能读取机器人身份（{error}）：{fallback}，10 分钟后自动重试',{error:String(e?.message || e).slice(0,160),fallback:meta.openId?tr('Using the previous bot ID for mentions.','先用上次记下的身份认 @'):tr('Group mentions are temporarily unavailable.','群里的 @ 暂时认不出')}));
     if (left > 0) setTimeout(() => { if (!stopped) void lookup(left - 1); }, LOOKUP_RETRY_MS).unref();
    }
   };
@@ -325,7 +329,7 @@ export default defineChannel({
     isPrivate: m.chat_type === 'p2p', source: 'event', system: m.message_type === 'system',
    };
    await handle(space, c, inbound, {self: meta.openId}).catch((e: any) => {
-    ctx.status('消息处理失败，请查看运行事件');
+    ctx.status(tr('Message processing failed. Check the event log.','消息处理失败，请查看运行事件'));
     event('error', String(e?.message).slice(0, 300), space);
    });
   };
@@ -336,7 +340,7 @@ export default defineChannel({
   const comments = documentComments(ctx, infoClient, c.appId, () => meta.openId);
   const taps = cardActions(space, c.appId, ctx, () => meta.openId, (id, card) => patchCard(c, id, card));
   const replay = () => {
-   if (current()) void taps.replay().catch(() => event('error', '恢复卡片操作失败', space));
+   if (current()) void taps.replay().catch(() => event('error', tr('Could not replay queued card actions.','恢复卡片操作失败'), space));
   };
   replay();
   const retry = setInterval(replay, 30000).unref();
@@ -365,31 +369,31 @@ export default defineChannel({
     if (!current()) return;
     try { return await taps.onCardAction(d); }
     catch {
-     event('error', '卡片按钮处理失败', space);
-     return {toast: {type: 'error', content: '没能处理，请直接回复文字'}};
+     event('error', tr('Card action failed.','卡片按钮处理失败'), space);
+     return {toast: {type: 'error', content: tr('Could not process this action. Reply with a text message.','没能处理，请直接回复文字')}};
     }
    },
   });
   const stop = {stop: () => { stopped = true; clearInterval(retry); ws.close({force: true}); }};
   void ws.start({eventDispatcher: dispatcher})
-   .then(() => ctx.status('长连接已启动，等待平台事件'))
-   .catch(() => ctx.status('连接失败，请检查应用配置与事件订阅'));
+   .then(() => ctx.status(tr('Connected. Waiting for events.','长连接已启动，等待平台事件')))
+   .catch(() => ctx.status(tr('Connection failed. Check the app settings and event subscriptions.','连接失败，请检查应用配置与事件订阅')));
   return stop;
 
  },
- deliver: (c, origin, o, files, roots) => sendFeishu(c, origin, o, files, roots),
+ deliver: (c, origin, o, files, roots, confirmCard) => withLocale(cardLocale(origin),()=>sendFeishu(c, origin, o, files, roots, confirmCard)),
  idempotentDelivery: true,
  ...reactions(larkClient),
  // A card the bot sent, redrawn in place (a running digest): Feishu patches cards sent with update_multi.
  redraw: async (c, messageId, o) => {
   const card = cardFor(o, JSON.parse(o.origin || '{}'));
-  if (!card) throw new Error('这条消息不是卡片，不能更新');
+  if (!card) throw new Error(tr('Only card messages can be updated.','这条消息不是卡片，不能更新'));
   await patchCard(c, messageId, card);
  },
  // The app's own messages: the bot may take them back itself (the owner's identity can't unless he admins the group).
  unsend: async (c, messageId) => {
   const r: any = await larkClient(c).im.message.delete({path: {message_id: messageId}});
-  if (r?.code !== 0) throw new Error(`飞书撤回失败：${r?.msg || r?.code}`);
+  if (r?.code !== 0) throw new Error(tr('Feishu recall failed: ','飞书撤回失败：')+(r?.msg || r?.code));
  },
  poll: ({receive}) => pollChats(async (space: string, config: any, m: Inbound, meta: any) => {
   const cur = credential(space, 'feishu');

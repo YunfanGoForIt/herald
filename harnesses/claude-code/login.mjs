@@ -1,3 +1,4 @@
+import {profile} from '../../core/sdk-base.ts';
 import {spawn,execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {mkdirSync,writeFileSync,readFileSync,existsSync,unlinkSync,rmSync} from 'node:fs';
@@ -13,5 +14,5 @@ const p=spawn(CLAUDE_BIN,['auth','login','--claudeai'],{cwd:dir,env,stdio:['pipe
 function output(b){log=(log+b.toString()).slice(-60000);writeFileSync(join(dir,'login.log'),log,{mode:0o600});const clean=log.replace(/\x1b\[[0-9;]*[A-Za-z]/g,'');const urls=clean.match(/https:\/\/[^\s<>"\x1b]+/g)||[];const url=urls.find(u=>{try{const x=new URL(u);return ['claude.ai','claude.com','platform.claude.com','console.anthropic.com'].includes(x.hostname)&&(/oauth|authorize/.test(x.pathname));}catch{return false;}});if(url){state.phase='waiting_for_login';state.url=url;save();}}
 p.stdout.on('data',output);p.stderr.on('data',output);
 const timer=setInterval(()=>{const f=join(dir,'code');if(existsSync(f)){const code=readFileSync(f,'utf8').trim();unlinkSync(f);if(code)p.stdin.write(code+'\n');}},1000);
-p.on('error',()=>{state.phase='failed';state.error='Claude Code 登录进程未启动';save();clearInterval(timer);});
-p.on('close',async code=>{clearInterval(timer);try{if(code!==0)throw Error('登录未完成，请重新发起官方登录流程');const status=JSON.parse((await exec(CLAUDE_BIN,['auth','status'],{cwd:dir,env,timeout:30000})).stdout);saveAccount(dir,status);state.phase='authenticated';state.completed=now();delete state.url;event('auth','Claude Code 账号订阅登录已完成');}catch(e){state.phase='failed';state.error=e.message;}save();rmSync(dir,{recursive:true,force:true});});
+p.on('error',()=>{state.phase='failed';state.error=(profile.defaultLocale === 'en' ? `Could not start Claude Code sign-in.` : 'Claude Code 登录进程未启动');save();clearInterval(timer);});
+p.on('close',async code=>{clearInterval(timer);try{if(code!==0)throw Error((profile.defaultLocale === 'en' ? `Sign-in did not finish. Start the official sign-in flow again.` : '登录未完成，请重新发起官方登录流程'));const status=JSON.parse((await exec(CLAUDE_BIN,['auth','status'],{cwd:dir,env,timeout:30000})).stdout);saveAccount(dir,status);state.phase='authenticated';state.completed=now();delete state.url;event('auth',(profile.defaultLocale === 'en' ? `Claude Code subscription sign-in complete.` : 'Claude Code 账号订阅登录已完成'));}catch(e){state.phase='failed';state.error=e.message;}save();rmSync(dir,{recursive:true,force:true});});

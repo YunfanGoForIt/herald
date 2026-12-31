@@ -1,3 +1,4 @@
+import {t as tr} from '../../core/sdk.ts';
 // Claude Code: runs on the host with the owner's Claude subscription (never an API key). The task container is only its
 // shell: the driver (driver.mjs) starts `claude -p` with Herald's MCP server, whose bash tool runs in the container.
 // Sessions are sealed per conversation (vault.ts) and resumed; the account login is a dashboard flow (login.mjs).
@@ -76,7 +77,7 @@ export function usageReset(err: string, nowMs = Date.now()) {
 const harness = defineHarness({
  id: 'claude-code',
  label: 'Claude Code',
- description: 'Anthropic 的 Claude Code，用账号订阅登录；在服务器上运行，任务容器作它的 shell。',
+ get description() { return tr("Run Claude Code on the host with a subscription. Shell commands run inside the task container.", "Anthropic 的 Claude Code，用账号订阅登录；在服务器上运行，任务容器作它的 shell。"); },
  models: {perRole: true, pattern: /^claude-[a-z0-9.-]{3,40}$/,
   // Every role uses the work model unless the deployment (profile.models.defaults) or the owner's setting says otherwise.
   defaults: {work: 'claude-opus-5-5'},
@@ -85,18 +86,18 @@ const harness = defineHarness({
  launch: {where: 'host', driver: DRIVER},
  driverMarker: 'claude-code/driver.mjs',
  ready() {
-  if (!existsSync(CLAUDE_BIN)) return {ok: false, reason: '服务器未安装 Claude Code'};
-  return account()?.auth.verified ? {ok: true} : {ok: false, reason: '未登录 Claude 账号'};
+  if (!existsSync(CLAUDE_BIN)) return {ok: false, reason: tr("Claude Code is not installed on this server.", "服务器未安装 Claude Code")};
+  return account()?.auth.verified ? {ok: true} : {ok: false, reason: tr("Sign in to Claude.", "未登录 Claude 账号")};
  },
  status: () => claudeStatus(),
  // The account card on the private scene's 连接 page (its web part: web/index.tsx).
  connectors: {claude: {label: 'Claude Code', scenes: ['private'], status: () => {
   const x = claudeStatus();
-  const problem = !x.claudeInstalled ? '服务器未安装 Claude Code'
-   : !x.claudeAuthenticated ? (x.login?.phase === 'waiting_for_login' ? '等待输入登录码' : '未登录，任务暂停执行') : '';
+  const problem = !x.claudeInstalled ? tr("Claude Code is not installed on this server.", "服务器未安装 Claude Code")
+   : !x.claudeAuthenticated ? (x.login?.phase === 'waiting_for_login' ? tr("Waiting for a sign-in code", "等待输入登录码") : tr("Sign in to resume tasks", "未登录，任务暂停执行")) : '';
   return {
    configured: x.claudeAuthenticated, enabled: true, required: true, updated: x.accountUpdated || undefined, status: problem ? 'needs_action' : 'ok',
-   detail: problem || ['已登录', x.subscriptionType, x.claudeVersion && `Claude Code ${x.claudeVersion}`].filter(Boolean).join(' · '),
+   detail: problem || [tr("Signed in", "已登录"), x.subscriptionType, x.claudeVersion && `Claude Code ${x.claudeVersion}`].filter(Boolean).join(' · '),
   };
  }}},
  statusLines() {
@@ -105,9 +106,9 @@ const harness = defineHarness({
   const k = (n: number) => n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'k' : String(n);
   const day = tokenStats(new Date(Date.now() - 86400e3).toISOString());
   const mon = tokenStats(monthStart());
-  return [`Claude Code：${s.claudeAuthenticated ? '账号已登录，订阅额度以 Claude 账户为准，服务端无法读取剩余量' : '未登录'}`,
-   `Claude 近 24 小时：${day.runs} 轮，${k(day.total)} token（新输入 ${k(day.input + day.cacheWrite)}、缓存读 ${k(day.cacheRead)}、输出 ${k(day.output)}），按 API 价折合约 $${day.apiEquivalentUsd}`,
-   `Claude 本月：${mon.runs} 轮，${k(mon.total)} token，折合约 $${mon.apiEquivalentUsd}；订阅剩余额度请看 claude.ai 设置 → 用量`];
+  return [`Claude Code：${s.claudeAuthenticated ? tr("Signed in. Check your Claude account for remaining subscription usage.", "账号已登录，订阅额度以 Claude 账户为准，服务端无法读取剩余量") : tr("Signed out", "未登录")}`,
+   tr("Claude in the last 24 hours: {runs} turns, {second} tokens ({third} fresh input, {fourth} cache reads, {fifth} output), about ${apiEquivalentUsd} at API rates.", "Claude 近 24 小时：{runs} 轮，{second} token（新输入 {third}、缓存读 {fourth}、输出 {fifth}），按 API 价折合约 ${apiEquivalentUsd}", {runs: day.runs, second: k(day.total), third: k(day.input + day.cacheWrite), fourth: k(day.cacheRead), fifth: k(day.output), apiEquivalentUsd: day.apiEquivalentUsd}),
+   tr("Claude this month: {runs} turns, {second} tokens, about ${apiEquivalentUsd} at API rates. Check Settings → Usage on claude.ai for remaining quota.", "Claude 本月：{runs} 轮，{second} token，折合约 ${apiEquivalentUsd}；订阅剩余额度请看 claude.ai 设置 → 用量", {runs: mon.runs, second: k(mon.total), apiEquivalentUsd: mon.apiEquivalentUsd})];
  },
  // Claude keeps its own session per conversation (sealed in control/claude-sessions); a new generation has none and
  // gets the hand-over of earlier answers like any executor.
@@ -116,8 +117,8 @@ const harness = defineHarness({
  limitReset: (err, lastSaid) => usageReset(err) || usageReset(lastSaid),
  refused: err => /safeguards flagged/i.test(err),
  // The subscription or login itself is unusable ("payment is past due", "OAuth session expired").
- authFailed: err => /payment is past due|can't use your Claude subscription/i.test(err) ? '订阅欠费或不可用'
-  : /OAuth session expired|Failed to authenticate|authentication_error|Please run \/login|Invalid API key|not logged in/i.test(err) ? '登录已失效' : null,
+ authFailed: err => /payment is past due|can't use your Claude subscription/i.test(err) ? tr("Subscription inactive or unavailable", "订阅欠费或不可用")
+  : /OAuth session expired|Failed to authenticate|authentication_error|Please run \/login|Invalid API key|not logged in/i.test(err) ? tr("Sign-in expired", "登录已失效") : null,
  // Summary of its own idle session with Claude Code's /compact, while the prompt cache is still warm.
  compact({sessionKey, space, mode, instructions, maxOutputTokens, onDone}) {
   const p: any = spawn('/usr/local/bin/node', [DRIVER], {detached: true, env: {...process.env, ...profileEnv()}, stdio: ['pipe', 'pipe', 'pipe']});
@@ -142,7 +143,7 @@ const harness = defineHarness({
    requireRole(req, ['owner', 'admin']);
    const s = claudeStatus();
    if (s.login?.phase === 'waiting_for_login' || s.login?.phase === 'starting') return s.login;
-   if (!s.claudeInstalled) return reply.code(409).send({error: 'Claude Code 尚未安装'});
+   if (!s.claudeInstalled) return reply.code(409).send({error: tr("Claude Code is not installed.", "Claude Code 尚未安装")});
    await exec('systemd-run', [...loginUnitArgs('claude'), '--collect', '--property=UMask=0077', '--setenv=PATH=/usr/local/bin:/usr/bin:/bin',
     `--setenv=HERALD_PROFILE=${profileEnv().HERALD_PROFILE}`, '/usr/local/bin/node', join(import.meta.dirname, 'login.mjs')]);
    return {phase: 'starting'};
@@ -150,7 +151,7 @@ const harness = defineHarness({
   app.post('/api/execution/claude/login-code', async (req, reply) => {
    requireRole(req, ['owner', 'admin']);
    const p = z.object({code: z.string().trim().min(1).max(4096)}).parse(req.body);
-   if (claudeStatus().login?.phase !== 'waiting_for_login') return reply.code(409).send({error: '没有等待登录的 Claude Code 流程'});
+   if (claudeStatus().login?.phase !== 'waiting_for_login') return reply.code(409).send({error: tr("No Claude Code sign-in is pending.", "没有等待登录的 Claude Code 流程")});
    writeFileSync(join(instanceShmDir('claude-login'), 'code'), p.code, {mode: 0o600});
    return {ok: true};
   });

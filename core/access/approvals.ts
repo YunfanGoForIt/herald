@@ -4,6 +4,7 @@
 // while; a task that stops waiting can repeat the same call later and finds the decision recorded.
 // An approval covers exactly one operation (same task, same tool, same fingerprint) and is used once. A gate that names
 // its kind of operation (opts.op) may instead be covered by one of the owner's standing grants (grants.ts).
+import {t, localeForUser, withLocale} from '../i18n/server.ts';
 import {db, now, event} from '../store.ts';
 import {useGrant} from './grants.ts';
 import {waitForWriteApproval} from '../tasks/operations.ts';
@@ -29,7 +30,7 @@ const fail = (m: string, c = 403) => Object.assign(new Error(m), {statusCode: c,
 let notify: (text: string, ref: string, taskId: string) => void = () => {};
 /** Wired by the runtime: how an approval request reaches the owner (his private chat). */
 /** Cuts a text shown for approval, saying how much was left out: what is approved is the whole operation, not the visible part. */
-export const clip = (s: string, n: number) => s.length <= n ? s : `${s.slice(0, n)}…（另有 ${s.length - n} 字未显示）`;
+export const clip = (s: string, n: number) => s.length <= n ? s : s.slice(0,n)+t('… ({count} more characters)','…（另有 {count} 字未显示）',{count:s.length-n});
 export function onApprovalRequest(f: (text: string, ref: string, taskId: string) => void) { notify = f; }
 
 export const fingerprint = (x: any) => createHash('sha256').update(JSON.stringify(x)).digest('hex').slice(0, 32);
@@ -44,7 +45,7 @@ export function requireApproval(task: any, tool: string, fp: string, summary: st
 
 function ensureRunning(task: any) {
  if (!db.prepare("SELECT 1 FROM tasks WHERE id=? AND status='running' AND attempts=?").get(task.id, task.attempts)) {
-  throw fail('这轮任务已停止，不能执行待批准的操作');
+  throw fail(t('This attempt has stopped. The pending operation cannot run.','这轮任务已停止，不能执行待批准的操作'));
  }
 }
 
@@ -60,11 +61,16 @@ async function waitForDecision(task: any, tool: string, fp: string, summary: str
  if (!row) {
   // One open request per task and tool: the same delete re-asked with other flags must not flood the owner with requests.
   const open: any = db.prepare("SELECT id,summary FROM op_approvals WHERE task_id=? AND tool=? AND status='pending' AND created>=? ORDER BY created DESC LIMIT 1").get(task.id, tool, new Date(Date.now() - 6 * 3600e3).toISOString());
-  if (open) throw fail(`这个任务已有一项同类操作在等${OWNER}批准（${open.id}）：${String(open.summary).slice(0, 200)}。不要换参数重新发起；等他回复后再发起同一个操作（批准后会直接执行），要改方案就在答复里说明，等他决定`, 409);
+  if (open) throw fail(t('A similar operation already awaits approval from {owner} ({id}): {summary}. Wait for a decision before retrying the same operation. Do not change parameters to bypass approval.',
+   '这个任务已有一项同类操作在等{owner}批准（{id}）：{summary}。不要换参数重新发起；等他回复后再发起同一个操作（批准后会直接执行），要改方案就在答复里说明，等他决定',
+   {owner:OWNER,id:open.id,summary:String(open.summary).slice(0,200)}),409);
   const id = randomBytes(3).toString('hex');
   db.prepare("INSERT INTO op_approvals(id,task_id,tool,fingerprint,summary,status,created) VALUES(?,?,?,?,?,'pending',?)").run(id, task.id, tool, fp, clip(summary, 1500), now());
-  event('approval', `等待本人批准（${id}）：${summary.slice(0, 200)}`, task.space_id, task.id);
-  notify(`${AGENT} 想执行一项需要你批准的操作（任务「${String(task.title || '').slice(0, 40)}」）：\n${clip(summary, 1500)}\n\n回复「批准 ${id}」或「拒绝 ${id}」。`, id, task.id);
+  event('approval', t('Awaiting owner approval ({id}): {summary}','等待本人批准（{id}）：{summary}',{id,summary:summary.slice(0,200)}), task.space_id, task.id);
+  withLocale(localeForUser('owner'),()=>notify(t(
+   '{agent} needs your approval for “{task}”.\n{summary}\n\nReply “approve {id}” or “reject {id}”.',
+   '{agent} 想执行一项需要你批准的操作（任务「{task}」）：\n{summary}\n\n回复「批准 {id}」或「拒绝 {id}」。',
+   {agent:AGENT,task:String(task.title||'').slice(0,40),summary:clip(summary,1500),id}), id, task.id));
   row = {id, status: 'pending'};
  }
  const until = Date.now() + waitMs;
@@ -77,11 +83,17 @@ async function waitForDecision(task: any, tool: string, fp: string, summary: str
   const claim = db.prepare("UPDATE op_approvals SET status='used' WHERE id=? AND status='approved' AND created>?")
    .run(row.id, approvalCutoff());
   if (claim.changes) return row.id as string;
-  throw fail('这项批准已处理，请查看操作记录', 409);
+  throw fail(t('This approval has already been used. Check the activity log.','这项批准已处理，请查看操作记录'), 409);
  }
- if (row?.status === 'rejected') { db.prepare("UPDATE op_approvals SET status='closed' WHERE id=?").run(row.id); throw fail(`${OWNER}没有批准这项操作（${row.id}）${row.note ? '：' + row.note : ''}。别再申请同一操作；在群里或对别人不要提批准、拒绝，只说这件事暂时不做或换个做法`); }
- if (row?.status !== 'pending') throw fail('这项审批已结束，请查看操作记录', 409);
- throw fail(`已请${OWNER}批准（${row.id}），他还没回复。不要换别的方式绕过；可以先做别的，或用 schedule_wake 稍后再发起同一个操作（批准后同一操作会直接执行）`, 409);
+ if (row?.status === 'rejected') {
+  db.prepare("UPDATE op_approvals SET status='closed' WHERE id=?").run(row.id);
+  throw fail(t('{owner} declined the operation ({id}){reason}. Do not request it again or disclose this decision to others.',
+   '{owner}没有批准这项操作（{id}）{reason}。别再申请同一操作；在群里或对别人不要提批准、拒绝，只说这件事暂时不做或换个做法',
+   {owner:OWNER,id:row.id,reason:row.note?t(': ','：')+row.note:''}));
+ }
+ if (row?.status !== 'pending') throw fail(t('This approval is closed. Check the activity log.','这项审批已结束，请查看操作记录'), 409);
+ throw fail(t('Waiting for {owner} to approve {id}. Do not bypass this check. Work on other steps or use schedule_wake to retry the identical operation later.',
+  '已请{owner}批准（{id}），他还没回复。不要换别的方式绕过；可以先做别的，或用 schedule_wake 稍后再发起同一个操作（批准后同一操作会直接执行）',{owner:OWNER,id:row.id}),409);
 }
 
 /** A standing grant covers this operation: recorded as an approval row of its own (status 'granted', the grant in
@@ -110,7 +122,7 @@ let followUp: (row: any, task: any) => void = () => {};
 export function onApprovedAfterEnd(f: (row: any, task: any) => void) { followUp = f; }
 
 const APPROVAL_TTL_MS = 2 * 86400e3;
-const approvalCutoff = (ttl = APPROVAL_TTL_MS) => new Date(Date.now() - ttl).toISOString();
+export const approvalCutoff = (ttl = APPROVAL_TTL_MS) => new Date(Date.now() - ttl).toISOString();
 
 /** A completed run can still be continued on approval. Only a missing or stopped
  * task invalidates its pending operations before the shared deadline. */
@@ -142,13 +154,15 @@ export function pendingApprovals() {
 export function decideApproval(id: string, approve: boolean, note?: string) {
  expireOperationApprovals();
  const row: any = db.prepare('SELECT * FROM op_approvals WHERE id=?').get(String(id).trim().toLowerCase());
- if (!row) throw fail('没有这个待批准操作', 404);
- if (row.status !== 'pending') throw fail(`这项操作已经${row.status === 'approved' || row.status === 'used' ? '批准' : '处理'}过了`, 409);
+ if (!row) throw fail(t('No such pending operation.','没有这个待批准操作'), 404);
+ if (row.status !== 'pending') throw fail(['approved','used'].includes(row.status)
+  ? t('This operation was already approved.','这项操作已经批准过了') : t('This operation was already handled.','这项操作已经处理过了'),409);
  const decision = db.prepare(`UPDATE op_approvals SET status=?,decided=?,note=? WHERE id=? AND status='pending'
   AND EXISTS (SELECT 1 FROM tasks WHERE id=op_approvals.task_id AND status NOT IN ('cancelled','paused'))`)
   .run(approve ? 'approved' : 'rejected', now(), note ? String(note).slice(0, 300) : null, row.id);
- if (!decision.changes) throw fail('这项审批已经失效', 409);
- event('approval', `本人${approve ? '批准' : '拒绝'}了操作 ${row.id}：${row.summary.slice(0, 150)}`, null, row.task_id);
+ if (!decision.changes) throw fail(t('This approval is no longer valid.','这项审批已经失效'), 409);
+ event('approval',t('Owner {action} operation {id}: {summary}','本人{action}了操作 {id}：{summary}',
+  {action:approve?t('approved','批准'):t('rejected','拒绝'),id:row.id,summary:row.summary.slice(0,150)}),null,row.task_id);
  const task: any = db.prepare('SELECT * FROM tasks WHERE id=?').get(row.task_id);
  const ended = approve && !!task && ENDED.includes(task.status);
  if (ended) followUp(row, task);

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { request } from '../api';
 import { Badge, Button, Card, Empty, ErrorNote, Field, Loading, Note } from '../components/ui';
+import { tr } from '../lib/model-text';
 import { brand } from '../brand';
 
 // 系统 → 凭据: forms Herald declared itself (owner_config action=secret op=define, core/broker/secrets.ts), filled in here.
@@ -18,21 +19,21 @@ function SecretForm({ f, onSaved }: { f: Form; onSaved: (v: View) => void }) {
     catch (e: any) { setError(String(e?.message || e)); } finally { setBusy(false); }
   };
   return (
-    <Card title={f.title} subtitle={f.note || f.name} actions={f.missing.length ? <Badge tone="warn" dot>待填写</Badge> : <Badge tone="ok" dot>已填写</Badge>}>
+    <Card title={f.title} subtitle={f.note || f.name} actions={f.missing.length ? <Badge tone="warn" dot>{tr('secretPending')}</Badge> : <Badge tone="ok" dot>{tr('secretReady')}</Badge>}>
       <form className="form" autoComplete="off" onSubmit={e => { e.preventDefault(); void act(() => request<View>(`/secrets/${f.name}`, 'PUT', form)); }}>
         <div className="form-grid">
           {f.fields.map(x => (
-            <Field key={x.key} label={x.label + (x.required ? '' : '（可选）')} hint={x.help}>
+            <Field key={x.key} label={x.required ? x.label : tr('optional', { label: x.label })} hint={x.help}>
               <input type={x.secret ? 'password' : 'text'} autoComplete={x.secret ? 'new-password' : 'off'} spellCheck={false} value={form[x.key] ?? ''}
-                placeholder={x.secret && x.saved ? '已保存，留空不改' : x.placeholder || ''} onChange={e => setForm({ ...form, [x.key]: e.target.value })} />
+                placeholder={x.secret && x.saved ? tr('keepSaved') : x.placeholder || ''} onChange={e => setForm({ ...form, [x.key]: e.target.value })} />
             </Field>
           ))}
         </div>
         {error && <ErrorNote>{error}</ErrorNote>}
-        {ok && <Note tone="ok">已保存</Note>}
+        {ok && <Note tone="ok">{tr('saved')}</Note>}
         <div className="button-row">
-          <Button type="submit" busy={busy}>保存</Button>
-          <Button type="button" variant="secondary" busy={busy} onClick={() => { if (window.confirm(`删除凭据「${f.title}」？用到它的扩展会停止工作。`)) void act(() => request<View>(`/secrets/${f.name}`, 'DELETE')); }}>删除</Button>
+          <Button type="submit" busy={busy}>{tr('save')}</Button>
+          <Button type="button" variant="secondary" busy={busy} onClick={() => { if (window.confirm(tr('deleteSecret', { title: f.title }))) void act(() => request<View>(`/secrets/${f.name}`, 'DELETE')); }}>{tr('remove')}</Button>
         </div>
       </form>
     </Card>
@@ -42,8 +43,8 @@ function SecretForm({ f, onSaved }: { f: Form; onSaved: (v: View) => void }) {
 export function Secrets() {
   const [v, setV] = useState<View | null>(null), [error, setError] = useState('');
   useEffect(() => { request<View>('/secrets').then(setV).catch(e => setError(String(e?.message || e))); }, []);
-  if (error) return <Card title="凭据"><ErrorNote>{error}</ErrorNote></Card>;
-  if (!v) return <Card title="凭据"><Loading /></Card>;
-  if (!v.secrets.length) return <Card title="凭据"><Empty title="还没有凭据">让 {brand.agent} 接入一个外部服务，它会在这里加好要填的字段。</Empty></Card>;
+  if (error) return <Card title={tr('secrets')}><ErrorNote>{error}</ErrorNote></Card>;
+  if (!v) return <Card title={tr('secrets')}><Loading /></Card>;
+  if (!v.secrets.length) return <Card title={tr('secrets')}><Empty title={tr('noSecrets')}>{tr('newSecretHint', { agent: brand.agent })}</Empty></Card>;
   return <>{v.secrets.map(f => <SecretForm key={f.name + f.fields.map(x => x.key).join()} f={f} onSaved={setV} />)}</>;
 }

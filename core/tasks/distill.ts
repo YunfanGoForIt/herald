@@ -1,3 +1,4 @@
+import {t as tr, localeForOrigin, translate, withLocale} from '../i18n/server.ts';
 import {requestSource} from '../access/authority.ts';
 // Knowledge distillation, daily library upkeep (librarian) and one-time backlog backfill.
 import {readFileIn} from '../container/files.ts';
@@ -7,7 +8,7 @@ import {collabSettings, db, getSetting, hash, now, root, sessionContainsTest, se
 import {canRunTasks, executionProfileStatus, harnessOf} from '../harness.ts';
 import {executionSnapshot, matchesExecution} from '../execution/profiles.ts';
 import {localTime} from '../profile.mjs';
-import {distillPrompt, librarianPrompt} from '../../prompts/tasks.mjs';
+import {backgroundFor} from '../../prompts/tasks.mjs';
 import {chatTag, spokenResult} from '../knowledge/memory.ts';
 import {cacheWindow, MAX_CACHE_TTL_MS} from '../conversation/cache-ttl.ts';
 
@@ -37,14 +38,14 @@ function buildDistillDigest(tasks: any[], space: string, sessionKey: string) {
   const title = String(t.title || '').replace(/^旁听：/, '').slice(0, 80);
   const asked = String(t.prompt || '').slice(-500).replace(/\s+/g, ' ');
   const answer = spokenResult(t).replace(/\s+/g, ' ').slice(0, 1800);
-  return `- [${when}] ${title}\n  请求：${asked}\n  回复：${answer}`;
+  return tr("- [{when}] {title}\n  Request: {asked}\n  Reply: {answer}", "- [{when}] {title}\n  请求：{asked}\n  回复：{answer}", {when, title, asked, answer});
  });
  let digest = items.join('\n');
  if (digest.length > DISTILL_DIGEST_MAX_CHARS) digest = '…\n' + digest.slice(-DISTILL_DIGEST_MAX_CHARS);
  const home = join(root, 'spaces', space, 'sessions', sessionKey);
  try {
   const notes = readFileIn([home], join(home, 'notes.md'), 2 * 1024 * 1024).toString('utf8').trim().slice(0, DISTILL_NOTES_MAX_CHARS);
-  if (notes) digest += `\n\n【会话交接笔记】\n${notes}`;
+  if (notes) digest += tr("\n\n[Session handoff]\n{notes}", "\n\n【会话交接笔记】\n{notes}", {notes});
  } catch { /* No readable notes for this session. */ }
  return digest;
 }
@@ -54,7 +55,7 @@ function profileHint(o: any) {
  if (!o.chatId || o.isPrivate) return '';
  const chat: any = db.prepare('SELECT name FROM chats WHERE app_id=? AND chat_id=?').get(o.appId, o.chatId);
  const name = String(chat?.name || '').replace(/[\/\\]/g, ' ').trim() || o.chatId;
- return `\n\n本群档案：path chats/${name}.md，tags 里必须有 ${chatTag(o.chatId)}（系统靠它把档案附在本群每条消息前）。没有就新建，有就更新：这个群对应的项目和产品、代码仓库和线上源码、部署位置、各人负责什么、定下来的规矩和被纠正过的事实（写明日期）。只写长期有效的，控制在 40 行内；被推翻的旧说法直接改掉。`;
+ return tr("\n\nKeep the group profile at chats/{name}.md. Include {second} in its tags to attach it to group requests. Create or update the profile with lasting project facts, code repositories, deployment locations, responsibilities, decisions and dated corrections. Keep it under 40 lines. Replace superseded facts.", "\n\n本群档案：path chats/{name}.md，tags 里必须有 {second}（系统靠它把档案附在本群每条消息前）。没有就新建，有就更新：这个群对应的项目和产品、代码仓库和线上源码、部署位置、各人负责什么、定下来的规矩和被纠正过的事实（写明日期）。只写长期有效的，控制在 40 行内；被推翻的旧说法直接改掉。", {name, second: chatTag(o.chatId)});
 }
 
 // Leave time for the scheduler to start the pass. The original one-hour cache reserved five minutes.
@@ -121,7 +122,9 @@ export async function distill(sessionKey: string, space: string, last: string, w
  for (const row of db.prepare("SELECT taint FROM tasks WHERE session_key=? AND space_id=? AND taint!='[]'").iterate(sessionKey, space)) {
   for (const label of taintLabels(row)) labels.add(label);
  }
- const title = '整理知识：' + String(lastTask.title).replace(/^旁听：/, '').slice(0, 40);
+ const locale = localeForOrigin(lastOrigin, space);
+ const {distillPrompt} = backgroundFor(locale);
+ const title = translate(locale, "Update knowledge: ", "整理知识：") + String(lastTask.title).replace(/^旁听：/, '').slice(0, 40);
  // A profile scoped to interactive work cannot carry its native history into a background job.
  let lite = maxContext > DISTILL_RESUME_MAX_TOKENS;
  if (!lite && lastTask.execution_profile) {
@@ -131,9 +134,9 @@ export async function distill(sessionKey: string, space: string, last: string, w
  }
  const executor = !lite && harnessOf(lastTask.executor) ? lastTask.executor : undefined;
  const resumeProfile = lite ? undefined : lastTask.execution_profile || undefined;
- const prompt = lite
-  ? `${distillPrompt}${profileHint(lastOrigin)}\n\n【本会话摘要（原会话上下文 ${Math.round(maxContext / 1000)}k，已改用摘要整理）】\n${buildDistillDigest(realTasks, space, sessionKey)}`
-  : distillPrompt + profileHint(lastOrigin);
+ const prompt = withLocale(locale, () => lite
+  ? tr("{distillPrompt}{second}\n\n[Session summary, original context {third}k tokens]\n{fourth}", "{distillPrompt}{second}\n\n【本会话摘要（原会话上下文 {third}k，已改用摘要整理）】\n{fourth}", {distillPrompt, second: profileHint(lastOrigin), third: Math.round(maxContext / 1000), fourth: buildDistillDigest(realTasks, space, sessionKey)})
+  : distillPrompt + profileHint(lastOrigin));
  // The suffix distinguishes chat rotations and forks. A second pass on the
  // same day must also start clean, even when it is for the same generation.
  const distillSession = lite
@@ -171,7 +174,9 @@ export async function librarian() {
   if (row.scope === 'shared') continue;
   const space = row.scope;
   const origin = space === 'private' ? {platform: 'dashboard'} : {platform: 'system', configSpace: space};
-  const id = await taskCreate(space, '整理知识库：' + row.scope, librarianPrompt(row.scope), 'distill', origin, true, `kb-${row.scope}-${day}`);
+  const locale = localeForOrigin(origin, space);
+  const title = translate(locale, "Organize library: ", "整理知识库：") + row.scope;
+  const id = await taskCreate(space, title, backgroundFor(locale).librarianPrompt(row.scope), 'distill', origin, true, `kb-${row.scope}-${day}`);
   db.prepare('UPDATE tasks SET taint=? WHERE id=?').run(JSON.stringify([space === 'private' ? 'private' : space]), id);
   return;
  }
@@ -192,5 +197,5 @@ export async function distillBacklog() {
   if (n >= BACKLOG_MAX) break;
   if (await distill(r.key, r.space, r.last, idleWindow(r.key, r.space, r.last, runs[r.key] || null)).catch(() => false)) n++;
  }
- if (n) event('progress', `知识库补整理：${n} 个会话已排队`, null);
+ if (n) event('progress', tr("Queued {n} sessions for library maintenance.", "知识库补整理：{n} 个会话已排队", {n}), null);
 }

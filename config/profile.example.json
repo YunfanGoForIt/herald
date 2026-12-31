@@ -2,6 +2,7 @@
   "agent": {"name": "Herald"},
   "owner": {"name": "Alex", "nickname": ""},
   "timezone": {"id": "UTC", "label": "UTC"},
+  "defaultLocale": "en",
   "language": "English",
   "publicUrl": "https://agent.example.com",
   "github": {"account": "your-github-login", "orgs": ["your-org"]},

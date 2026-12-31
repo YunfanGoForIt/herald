@@ -1,10 +1,20 @@
 import { useEffect, useState } from 'react';
 import { ExternalLink } from 'lucide-react';
-import {api, useApp, Badge, Button, ErrorNote, Facts, Field, useBusy, ConnectorCard, type ClaudeLogin} from '../../../web/sdk';
+import {createTranslator, useLocale, api, useApp, Badge, Button, ErrorNote, Facts, Field, useBusy, ConnectorCard, type ClaudeLogin} from '../../../web/sdk';
+import messages from './messages';
+
+const tr = createTranslator(messages);
+
+function loginError(message: string) {
+  const key = (['timeout', 'notStarted', 'incomplete'] as const).find(k => message === messages[k][1]);
+  return key ? tr(key) : message;
+}
+
 const WAITING = ['starting', 'waiting_for_login'];
 
 /** Antigravity (agy) account card on the private scene (connector id 'antigravity'). */
 function AntigravityConnector() {
+  useLocale();
   const { state, run, refresh } = useApp();
   const x: any = state.harnesses?.find(h => h.id === 'antigravity')?.status || {};
   const [started, setStarted] = useState<ClaudeLogin | null>(null);
@@ -20,28 +30,28 @@ function AntigravityConnector() {
   }, [waiting, refresh]);
 
   return (
-    <ConnectorCard space="private" connector="antigravity" description="Google Antigravity（agy）订阅登录。任务按执行配置和角色分配。">
+    <ConnectorCard space="private" connector="antigravity" description={tr('description')}>
       <Facts items={[
-        ['登录', x.agyAuthenticated ? <Badge tone="ok">已登录</Badge> : <Badge tone="warn">未登录</Badge>],
-        ['版本', x.agyInstalled === false ? '未安装' : x.agyVersion || '—'],
+        [tr('signIn'), x.agyAuthenticated ? <Badge tone="ok">{tr('signedIn')}</Badge> : <Badge tone="warn">{tr('signedOut')}</Badge>],
+        [tr('version'), x.agyInstalled === false ? tr('notInstalled') : x.agyVersion || '—'],
       ]} />
 
       <div className="subsection">
-        <h3>{x.agyAuthenticated ? '重新登录' : '登录 Google 账号'}</h3>
+        <h3>{x.agyAuthenticated ? tr('again') : tr('signInHeading')}</h3>
         <div className="button-row">
           <Button
             small
             variant={x.agyAuthenticated ? 'secondary' : 'primary'}
             busy={busy || login?.phase === 'starting'}
-            onClick={() => wrap(() => run(async () => setStarted({ ...(await api.agyLogin()), clickedAt: Date.now() }), '已发起登录'))}
+            onClick={() => wrap(() => run(async () => setStarted({ ...(await api.agyLogin()), clickedAt: Date.now() }), tr('started')))}
           >
-            发起 Google 登录
+            {tr('start')}
           </Button>
-          {waiting && <span className="muted small">等待登录完成…</span>}
+          {waiting && <span className="muted small">{tr('waiting')}</span>}
         </div>
         {login?.url && waiting && (
           <div className="auth-box">
-            <a className="link" href={login.url} target="_blank" rel="noreferrer">打开 Google 登录页<ExternalLink size={13} /></a>
+            <a className="link" href={login.url} target="_blank" rel="noreferrer">{tr('open')}<ExternalLink size={13} /></a>
             <form
               className="inline-form"
               onSubmit={e => {
@@ -51,17 +61,17 @@ function AntigravityConnector() {
                 void run(async () => {
                   await api.agyLoginCode(code);
                   form.reset();
-                }, '授权码已提交');
+                }, tr('submitted'));
               }}
             >
-              <Field label="登录页给出的授权码">
+              <Field label={tr('code')}>
                 <input name="code" type="password" required autoComplete="off" />
               </Field>
-              <Button type="submit">完成登录</Button>
+              <Button type="submit">{tr('finish')}</Button>
             </form>
           </div>
         )}
-        {login?.error && <ErrorNote>{login.error}</ErrorNote>}
+        {login?.error && <ErrorNote>{loginError(login.error)}</ErrorNote>}
       </div>
     </ConnectorCard>
   );

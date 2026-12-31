@@ -57,7 +57,7 @@ export async function startPiMcp(servers, path = socketPath, sdkRoot = '/opt/her
  const masks = new Map(servers.map(s => [s.name, credentialMasks(s)]));
  async function connect(server) {
   const {Client} = require('@modelcontextprotocol/sdk/client/index.js');
-  const client = new Client({name: 'herald-pi', version: '0.2.1'});
+  const client = new Client({name: 'herald-pi', version: '0.2.2'});
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), CONNECT_MS);
   clients.set(server.name, client);

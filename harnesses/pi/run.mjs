@@ -215,7 +215,7 @@ export async function runMain({worker = '/opt/worker', session = '/session', tmp
    body: body ? JSON.stringify(body) : undefined,
   });
   const d = await r.json();
-  if (!r.ok) throw new Error(d.error || '控制服务请求失败');
+  if (!r.ok) throw new Error(d.error || (task.locale === 'en' ? `Control service request failed` : '控制服务请求失败'));
   return d;
  };
  const checkpoint = (kind, text) => call('/checkpoint', {executor: 'pi', kind, text}).catch(() => {});
@@ -235,7 +235,7 @@ export async function runMain({worker = '/opt/worker', session = '/session', tmp
   mcpServers: (task.mcpServers || []).map(m => ({name: m.name, transport: m.transport || (m.url ? 'http' : 'stdio')})),
  }, null, 2));
  writeFileSync(`${session}/continuity.json`, JSON.stringify(task.continuity || {}, null, 2));
- if (!existsSync(`${session}/notes.md`)) writeFileSync(`${session}/notes.md`, '# 会话笔记\n\n');
+ if (!existsSync(`${session}/notes.md`)) writeFileSync(`${session}/notes.md`, (task.locale === 'en' ? `# Session notes\n\n` : '# 会话笔记\n\n'));
 
  const resuming = existsSync(sessionFile);
  const rules = `${systemFor(task)}\n\n${notes(task, {AGENT})}\n`;
@@ -334,9 +334,9 @@ export async function runMain({worker = '/opt/worker', session = '/session', tmp
   if (stopping) {
    process.exitCode = 1;
   } else if (collector.error || (mode === 'rpc' ? !collector.done : code !== 0) || !text) {
-   const rawTail = String(collector.error || stderr || '没有输出');
+   const rawTail = String(collector.error || stderr || (task.locale === 'en' ? `No output` : '没有输出'));
    const tail = (task.token ? rawTail.split(task.token).join('[redacted]') : rawTail).slice(-1200);
-   await call('/failure', {error: `Pi 未完成本轮（退出码 ${code}，事件 ${events}）：${tail}`});
+   await call('/failure', {error: (task.locale === 'en' ? `Pi did not finish (exit ${code}, ${events} events): ${tail}` : `Pi 未完成本轮（退出码 ${code}，事件 ${events}）：${tail}`)});
    process.exitCode = 1;
   } else {
    writeFileSync(sessionFile, JSON.stringify({mode, provider, model: task.model, updated: new Date().toISOString()}, null, 2));
@@ -347,7 +347,7 @@ export async function runMain({worker = '/opt/worker', session = '/session', tmp
    await call('/result', {executor: 'pi', text, schedule});
   }
  } catch (e) {
-  const rawErr = e?.code === 'ENOENT' ? '未找到 Pi 命令，请更新 worker 镜像' : String(e?.message || e);
+  const rawErr = e?.code === 'ENOENT' ? (task.locale === 'en' ? `Pi command missing. Update the worker image.` : '未找到 Pi 命令，请更新 worker 镜像') : String(e?.message || e);
   const redacted = task.token ? rawErr.split(task.token).join('[redacted]') : rawErr;
   await call('/failure', {error: redacted.slice(0, 1500)}).catch(() => {});
   process.exitCode = 1;

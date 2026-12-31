@@ -12,16 +12,18 @@ import {hookLimits} from './extension-start.ts';
 export type {Audience};
 export {taskAudience};
 /** A broker caller: the worker token row plus its task (`w.task` is the tasks row, `w.task_id`, `w.space_id`). */
-export type Worker = {team?: import('./team/context.ts').TeamContext, task_id: string, space_id: string, task: any, [k: string]: any};
+export type Worker = {locale?: import('./i18n/shared.ts').Locale, team?: import('./team/context.ts').TeamContext, task_id: string, space_id: string, task: any, [k: string]: any};
 /** Only directories visible to this run are populated. Group conversations have no personal directory. */
 export type SkillTask = Readonly<import('./team/context.ts').TeamContext & {
  id: string; space_id: string; mode: string; userSkillDir: string | null; spaceSkillDir: string | null;
 }>;
 /** What prompt hooks see; the same object the rules (worker/policy.mjs) are built from. */
 /** memberValues: for a primary workspace member (memberConfig), the owner_config parts they may change, as words. */
-export type PromptTask = {team?: import('./team/context.ts').TeamContext, requestSource?: import('./access/authority.ts').RequestSource, authority?: import('./access/authority.ts').TaskAuthority, space: string, mode: string, executor: string, audience: Audience, ownerControl: boolean, ownerApproved?: boolean, memberConfig?: boolean, memberValues?: string, chat: any};
+export type PromptTask = {locale?: import('./i18n/shared.ts').Locale, replyLocale?: import('./i18n/shared.ts').Locale, team?: import('./team/context.ts').TeamContext, requestSource?: import('./access/authority.ts').RequestSource, authority?: import('./access/authority.ts').TaskAuthority, space: string, mode: string, executor: string, audience: Audience, ownerControl: boolean, ownerApproved?: boolean, memberConfig?: boolean, memberValues?: string, chat: any};
 export type Setting = {desc: string, check: (v: any) => any, get: () => any, set: (v: any) => void};
 export type ExtensionTool = {
+ /** Limit this tool to running webhook tasks issued by this extension. Bind the action to the stored event in run(). */
+ hookOnly?: true;
  description: string;
  /** JSON Schema of the arguments. The key `tool` is reserved (it carries the tool name to the broker). */
  inputSchema: object;
@@ -131,6 +133,7 @@ export type TaskRouteContext = Readonly<{
 }>;
 export type TaskRoute = {role: string; tier?: string; reason?: string};
 export interface HeraldExtension {
+ locales?: import('./i18n/shared.ts').LocalePack;
  /** Channel-specific observers and addressed card forms, keyed by channel id. */
  channels?: Record<string, import('./channel.ts').ChannelHooks>;
  /** Optional APIs for other trusted plugins, addressed by this extension's name and versioned independently. */
@@ -268,7 +271,13 @@ export interface HeraldExtension {
  /** Undoes start (timers, processes, connections). An extension with start but no stop can't be replaced while running. */
  stop?: () => void | Promise<void>;
 }
-export type ExtensionMcpServer = {name: string, transport?: 'stdio' | 'http' | 'sse', spaces?: string[], url?: string, headers?: Record<string, string>, command?: string, args?: string[], env?: Record<string, string>, audience?: string[]};
+export type ExtensionMcpServer = {
+ name: string, transport?: 'stdio' | 'http' | 'sse', spaces?: string[],
+ url?: string, headers?: Record<string, string>, command?: string, args?: string[], env?: Record<string, string>,
+ audience?: string[],
+ /** Request origins allowed within the audience and workspace. Webhooks require an exact hook:<extension>[:<connection>] entry. */
+ sources?: (Exclude<import('./access/authority.ts').RequestSource, 'hook' | 'overheard'> | `hook:${string}`)[],
+};
 /** Every extension's MCP servers for one task (before the audience filter). */
 export function extensionMcpServers(task: any): (ExtensionMcpServer & {ext: string})[] {
  return extensions.flatMap(e => {

@@ -1,5 +1,6 @@
 // Mounting extensions' webhooks (with body and rate limits) and CLI routes, starting them, and the CLI client text
 // they extend (cliText, cliScripts). Part of the extensions facade (extensions.ts).
+import {t} from './i18n/context.ts';
 import {failPlugin, mountIsolated} from './isolate.ts';
 import {existsSync, readFileSync} from 'node:fs';
 import {join, resolve} from 'node:path';
@@ -67,6 +68,9 @@ export function mountHooks(app: FastifyInstance) {
    let minute = 0;
    let count = 0;
    scope.addHook('onRequest', async (_req, reply) => {
+    if (!extensionReady(e)) return reply.code(503).header('retry-after','1').send({
+     error:t('Receiver unavailable. Retry shortly.','接收端尚未就绪，请稍后重试。'),
+    });
     const current = Math.floor(Date.now() / MINUTE_MS);
     if (current !== minute) {
      minute = current;
@@ -75,7 +79,7 @@ export function mountHooks(app: FastifyInstance) {
     count += 1;
     if (count <= perMinute) return;
     const retryAfter = 60 - Math.floor(Date.now() / 1000) % 60;
-    return reply.code(429).header('retry-after', String(retryAfter)).send({error: '请求过于频繁'});
+    return reply.code(429).header('retry-after', String(retryAfter)).send({error:t('Too many requests.','请求过于频繁。')});
    });
    scope.addHook('preHandler', async req => {
     if (req.body === undefined || req.body === null) (req as any).body = Buffer.alloc(0);

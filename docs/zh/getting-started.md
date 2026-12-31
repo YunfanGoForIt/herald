@@ -4,7 +4,7 @@
 
 这一篇带你从一台空的 Linux 服务器开始，把 Herald 跑起来：能在聊天里回话，也能跑完第一个任务。背后的概念（场景、任务、执行器、broker）见 [concepts.md](concepts.md)，全部配置项见 [configuration.md](configuration.md)。
 
-> **关于语言。** 看板和服务端的很多消息（报错、通知、审批提示）目前是中文，文案还没有抽取出来做多语言。智能体自己的回复语言取 `config/profile.json` 的 `language`（默认 `English`），对方用别的语言提问时按对方的语言回答。
+> **语言。** 登录页和账号设置支持简体中文和英文。可以用中文看板，让智能体用英文回复。参见[界面与回复语言](configuration.md#界面与回复语言)。
 
 ## 准备
 
@@ -35,7 +35,7 @@ pnpm build                                            # 看板构建到 dist/
 cp config/profile.example.json config/profile.json   # 不存在时 deploy/install.sh 也会复制
 ```
 
-至少改 `owner.name`、`timezone`（`id` 是 IANA 时区名；不写就用主机的时区）、`language` 和 `publicUrl`。用到 GitHub、GitLab 或公司内网时再填 `github`、`gitlab`、`network`。全部字段见 [configuration.md](configuration.md)。
+至少改 `owner.name`、`timezone`（`id` 是 IANA 时区名；不写就用主机的时区）、`defaultLocale`、`language` 和 `publicUrl`。用到 GitHub、GitLab 或公司内网时再填 `github`、`gitlab`、`network`。全部字段见 [configuration.md](configuration.md)。
 
 `config/profile.json`、`config/persona.md`、`config/library/`、`config/skills/` 和 `config/mcp.json` 属于你的部署，不会进 git：仓库的 `.gitignore` 已经忽略它们（以及所有 `config/*.local.*` 文件）。想把它们整个放到检出之外，让 `HERALD_CONFIG` 指向别处的 `profile.json`，其余文件就从那个文件所在的文件夹读取。
 
@@ -159,14 +159,14 @@ cat /srv/herald/control/setup-token
 
 ## 8. 连接执行器和聊天渠道
 
-1. **执行器。** 在看板里至少连上一个执行器：用订阅账号登录 Claude Code（看板给出登录链接，并接收授权码），或填写 Codex / Antigravity 的凭据。在「系统 → 执行器」里排好顺序：第一个可用的执行新任务，它出问题时由后面的接手。详见 [harnesses.md](harnesses.md)。
+1. **执行器。** 在看板里至少连上一个执行器：用订阅账号登录 Claude Code（看板给出登录链接，并接收授权码），或填写 Codex / Antigravity 的凭据。在「智能体与系统 → 执行器与模型」里排好顺序：第一个可用的执行新任务，它出问题时由后面的接手。详见 [harnesses.md](harnesses.md)。
 2. **场景与渠道。** 新建一个公司场景，选平台（飞书或 QQ；微信作为飞书场景的第二个入口），填机器人凭据。凭据保存后不再回显。各平台的配置（权限、事件订阅、主人的 ID、「全局入口」机器人）见 [channels.md](channels.md)。
 3. **可选：** 公司场景的 GitLab（地址、个人访问令牌、代理）、给自己和成员用的命令行（[cli.md](cli.md)）、扩展（[extensions.md](extensions.md)）。
 
 ## 9. 第一个任务
 
 - **在看板里：** 新建任务 → 选场景，填标题、内容，选模式（`work` 可以写，`qa` 只读）。任务会显示状态、进展和结果。
-- **在聊天里：** 私聊机器人，或在群里 @ 它。主人自己的消息默认是授权工作；其他人的消息是只读问答。成员要让它真正办事，发 `/任务 <目标>`，请求会等主人批准（在聊天里回 `批准 <编号>`，或在看板上批准）。
+- **在聊天里：** 私聊机器人，或在群里 @ 它。成员可用 `/任务 <目标>` 发起工作请求。空间策略决定是否需要审批。收到审批请求后，所有者可以回复 `批准 <编号>` 或 `拒绝 <编号>`，也可以在看板上决定。
 - **在命令行：** `herald ask "…"`（[cli.md](cli.md)）。
 
 主人在聊天里可用的指令：`/状态`（也可以 `/status`）、`/新会话`（也可以 `/reset`）。

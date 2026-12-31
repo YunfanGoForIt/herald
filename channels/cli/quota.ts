@@ -1,3 +1,4 @@
+import {t as msg} from '../../core/i18n/server.ts';
 // Admission counts materialised bytes once via du and reserves only the part still to arrive.
 // After an idle timeout or restart the next chunk must pass admission again.
 import {GB, duBytes, fail} from './accounts.ts';
@@ -54,7 +55,7 @@ export async function writeWithinQuota(base: string, rel: string, offset: number
    const used = await committedBytes(base, rel);
    const needed = total - offset;
    if (used + needed > cap) {
-    throw fail(`Not enough space: workspace uses or reserves ${(used / GB).toFixed(1)} GB of ${cap / GB} GB; this file needs ${(needed / GB).toFixed(2)} GB. Delete something with herald rm first.`, 507);
+    throw fail(msg('Not enough space. The workspace uses or reserves {used} GB of {cap} GB. This file needs {needed} GB. Remove old files with herald rm.', '空间不足。工作区已使用或预留 {used} GB（上限 {cap} GB），该文件需要 {needed} GB。请先用 herald rm 清理。',{used:(used/GB).toFixed(1),cap:cap/GB,needed:(needed/GB).toFixed(2)}), 507);
    }
   }
   releaseUpload(base, rel);

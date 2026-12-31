@@ -10,7 +10,7 @@ Herald is a self-hosted agent platform: chat channels (Feishu/Lark, QQ, WeChat),
 |---|---|
 | [Getting started](getting-started.md) | Requirements, installation, the first admin sign-in, the first channel and task, local development. |
 | [Concepts](concepts.md) | Architecture, spaces, tasks, harnesses and failover, the broker, the egress proxy, knowledge and memory, approvals, glossary. |
-| [Configuration](configuration.md) | Every `config/profile.json` key, environment variables, `config/mcp.json`, persona, guides and skills. |
+| [Configuration](configuration.md) | [Dashboard and reply languages](configuration.md#dashboard-and-reply-languages), `config/profile.json`, environment variables, `config/mcp.json`, persona, guides and skills. |
 | [Operations](operations.md) | Upgrades and safe restart, backups and restore, health, the request log, events, long-term wakes, troubleshooting. |
 | [CLI](cli.md) | The `herald` command: install, sign-in, account tiers, commands, the public `/cli` page and changelog. |
 

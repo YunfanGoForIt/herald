@@ -1,5 +1,6 @@
 // Dashboard routes of the feishu channel — Feishu: the owner's user authorization for the bot's CLI (device flow).
 // Dashboard API: Scenes and their connections: Feishu/QQ/WeChat/GitLab configuration, the dashboard sign-in app, WeChat QR login, QQ binding, Feishu user authorization.
+import {t as tr, localeForOrigin, translate} from '../../core/sdk.ts';
 import {db, credential, saveCredential, event, sceneWith, enqueue, ownerInbox, ownerDestination, OWNER, requireFullOwner} from '../../core/sdk.ts';
 import {runLark} from './lark.ts';
 
@@ -48,10 +49,10 @@ function finalizeFeishuUserAuth(space: string, identity: any): {ok: true} | {ok:
  if (!user.openId || user.openId !== credential(space, 'feishu')?.ownerId) {
   // Someone else authorized (or no user identity): drop the CLI login so their token is never used.
   db.prepare('DELETE FROM credentials WHERE space_id=? AND kind=?').run(space, 'feishu_cli');
-  return {ok: false, error: '授权用户与绑定的本人 Open ID 不一致，请核对身份后重新授权'};
+  return {ok: false, error: tr('The signed-in account does not match the owner’s Open ID. Check the account and authorize again.','授权用户与绑定的本人 Open ID 不一致，请核对身份后重新授权')};
  }
  db.prepare('DELETE FROM credentials WHERE space_id=? AND kind=?').run(space, 'feishu_auth');
- event('auth', '飞书用户授权完成', space);
+ event('auth', tr('Feishu user authorization completed.','飞书用户授权完成'), space);
  return {ok: true};
 }
 
@@ -75,10 +76,10 @@ function startAutoPoll(space: string, code: string, expires: number) {
    const feishu = credential(space, 'feishu');
    const to = (feishu?.enabled && feishu?.ownerId ? ownerDestination(space, 'feishu', feishu) : null) || ownerInbox();
    if (done.ok && to) {
-    enqueue(to, `飞书用户授权已完成（${space}，${user.userName || OWNER}）。`, {kind: 'notice'});
+    enqueue(to, translate(localeForOrigin(to,space),'Feishu authorization completed for {user} ({space}).','飞书用户授权已完成（{space}，{user}）。',{space,user:user.userName||OWNER}), {kind: 'notice'});
    } else if (!done.ok) {
     db.prepare('DELETE FROM credentials WHERE space_id=? AND kind=?').run(space, 'feishu_auth');
-    event('auth', `飞书自动授权校验未通过：${done.error}`, space);
+    event('auth', tr('Feishu verification failed: ','飞书自动授权校验未通过：')+done.error, space);
    }
   } catch { /* Retry on next poll tick until stopAt. */ }
   finally { busy = false; }
@@ -96,10 +97,10 @@ app.post('/api/lark/:space/auth/start', async (req: any, reply) => {
  const appScopes = deepArray(await runLark(space, ['auth', 'scopes', '--json']), 'userScopes');
  const scopeArgs = appScopes && appScopes.length ? ['--scope', appScopes.join(' ')] : ['--domain', 'all'];
  const r = await runLark(space, ['auth', 'login', ...scopeArgs, '--no-wait', '--json']);
- if (!r.ok) return reply.code(409).send({error: r.error?.message || '飞书授权未启动，请检查应用权限'});
+ if (!r.ok) return reply.code(409).send({error: r.error?.message || tr('Could not start Feishu authorization. Check the app permissions.','飞书授权未启动，请检查应用权限')});
  const url = deepString(r, 'verification_url') || deepString(r, 'verification_uri_complete');
  const code = deepString(r, 'device_code');
- if (!url || !code) return reply.code(409).send({error: 'CLI 未返回完整授权信息'});
+ if (!url || !code) return reply.code(409).send({error: tr('The CLI returned incomplete authorization details.','CLI 未返回完整授权信息')});
  const expires = Date.now() + 15 * 60000;
  saveCredential(space, 'feishu_auth', {code, expires});
  startAutoPoll(space, code, expires);
@@ -111,13 +112,13 @@ app.post('/api/lark/:space/auth/finish', async (req: any, reply) => {
  requireFullOwner(req);
  const space = sceneWith(req, 'feishu');
  const auth = credential(space, 'feishu_auth');
- if (!auth || auth.expires < Date.now()) { stopPoller(space); return reply.code(409).send({error: '授权已过期，请重新开始'}); }
+ if (!auth || auth.expires < Date.now()) { stopPoller(space); return reply.code(409).send({error: tr('Authorization expired. Start again.','授权已过期，请重新开始')}); }
  // One short poll per click: a confirmed authorization completes in seconds; otherwise answer "not yet" instead of hanging.
  const r = await runLark(space, ['auth', 'login', '--device-code', auth.code], undefined, undefined, {timeoutMs: 20000});
  // The poll can time out right after Feishu issued the token: trust a verified saved user login instead.
  const identity = await runLark(space, ['auth', 'status', '--json', '--verify']);
  const savedUser = extractLarkUserIdentity(identity);
- if (!r.ok && !savedUser.verified) return reply.code(409).send({error: r.error?.message || '还没收到飞书那边的确认：请在飞书里点确认授权，几秒后再点这里'});
+ if (!r.ok && !savedUser.verified) return reply.code(409).send({error: r.error?.message || tr('Waiting for confirmation. Approve in Feishu, wait a few seconds, then try again.','还没收到飞书那边的确认：请在飞书里点确认授权，几秒后再点这里')});
  stopPoller(space);
  const done = finalizeFeishuUserAuth(space, identity);
  if (!done.ok) return reply.code(409).send({error: done.error});

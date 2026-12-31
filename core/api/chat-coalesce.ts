@@ -8,6 +8,7 @@
 import {cooldown, kick} from '../tasks/dispatch.ts';
 import {APPROVAL_CODE, DECIDE_PLAIN, DECIDE_TASK} from '../conversation/owner-commands.ts';
 import {tools as registeredTools} from '../extension-loader.ts';
+import {t} from '../i18n/context.ts';
 
 export const DEFAULT_WEB_DEBOUNCE_MS = 2000;
 export const DEFAULT_WEB_DEBOUNCE_MAX_MS = 8000;
@@ -16,8 +17,8 @@ export const WEB_COALESCE_MAX_CHARS = 12_000;
 export const WEB_MAX_SUPERSEDE_CHAIN = 3;
 
 const SLASH_CMD_RE = /^\/[a-zA-Z0-9_-]+/;
-const CANCEL_CMD_RE = /(不要处理|别处理|不用处理|别做了|算了|取消刚才|停一下|先别做|忽略刚才|撤回刚才)/;
-const NEW_TOPIC_CMD_RE = /^(换个话题|说个别的|另一件事|顺便问个别的|扯远了|新任务|帮我新)/;
+const CANCEL_CMD_RE = /(不要处理|别处理|不用处理|别做了|算了|取消刚才|停一下|先别做|忽略刚才|撤回刚才)|^(?:cancel|stop|never mind|nevermind|ignore (?:that|my last message))\b/i;
+const NEW_TOPIC_CMD_RE = /^(换个话题|说个别的|另一件事|顺便问个别的|扯远了|新任务|帮我新|(?:new (?:topic|task)|another (?:question|task)|change of topic)\b)/i;
 
 // Core built-in mutating / side-effect tool names (extension tools are checked dynamically via ExtensionTool.mutating).
 export const CORE_MUTATING_TOOLS = new Set<string>([
@@ -221,15 +222,18 @@ export function normalizeUserMessages(
 
 /** Build the unified prompt text from merged user message parts. */
 export function buildMergedPrompt(parts: WebUserMessagePart[], opts?: {amended?: boolean}): string {
+ const imagePrompt = t('Please look at my images and reply.', '请查看我发送的图片并回复。');
  const texts = parts
-  .map(p => p.text.trim() || (p.images.length ? '请查看我发送的图片并回复。' : ''))
+  .map(p => p.text.trim() || (p.images.length ? imagePrompt : ''))
   .filter(Boolean);
- if (!texts.length) return '请查看我发送的图片并回复。';
+ if (!texts.length) return imagePrompt;
  if (texts.length === 1) return texts[0];
  if (opts?.amended) {
   const head = texts.slice(0, -1).join('\n\n');
   const tail = texts[texts.length - 1];
-  return `${head}\n\n【用户中途补充/修改，请以最新补充为准统一答复】\n${tail}`;
+  const update = t('[The user added or revised their request. Give one reply based on the latest update.]',
+   '【用户中途补充/修改，请以最新补充为准统一答复】');
+  return `${head}\n\n${update}\n${tail}`;
  }
  return texts.join('\n\n');
 }

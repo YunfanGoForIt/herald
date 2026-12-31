@@ -1,3 +1,4 @@
+import {t as tr} from '../i18n/server.ts';
 // Attach independent relay instances to one harness route. The authenticated worker's task row
 // selects the channel. Neither the submitted model nor any request header can choose a credential.
 import {createModelRelay, type ModelRelayOptions} from '../protocols/model-relay.ts';
@@ -71,10 +72,10 @@ export function executionRelay(opts: ModelRelayOptions) {
    || task.execution_provider !== provider.id || w.space_id !== task.space_id
    || !matchesExecution(p, task.space_id, task.execution_role)
    || task.execution_binding !== executionAttempt(binding, w.token) || !executionRouteStatus(p, pool).ready) {
-   return reply.code(403).send({error: '本轮执行档案不可用'});
+   return reply.code(403).send({error: tr("This execution profile is unavailable for this run.", "本轮执行档案不可用")});
   }
   const upstream = profilePath(path, p, provider);
-  if (!upstream) return reply.code(403).send({error: '当前执行档案不支持此模型接口'});
+  if (!upstream) return reply.code(403).send({error: tr("The selected profile does not support this model endpoint.", "当前执行档案不支持此模型接口")});
   let slot = channels.get(p.id);
   if (!slot || slot.binding !== binding) {
    for (const id of channels.keys()) if (!pool.byId.has(id)) channels.delete(id);

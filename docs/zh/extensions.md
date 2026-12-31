@@ -103,7 +103,7 @@ pnpm start
 
 生成的项目提供一个团队门户页面、`GET /api/team-portal/summary` 和名为 `summary` 的服务。登录后访问 `/#/team-portal`，页面只统计当前账号能读的空间。例子会随模块启动，适合在独立开发实例试用。服务端使用 `@herald/sdk`，网页使用 `@herald/sdk/web`。运行时和 Vite 解析到当前宿主，同一个进程只有一套数据库、角色和扩展注册表。保留旧的 `#herald/sdk`、`@herald/web-sdk` 和仓库内相对路径。
 
-`check` 在宿主上校验清单、版本范围、入口语法和 TypeScript。它不执行扩展。若在独立仓库使用编辑器或单独做类型检查，到自动生成的扩展目录执行 `pnpm install`。生成的依赖指向本地压缩包。包内只有类型声明和包元数据，运行时由宿主提供。已有项目先运行 `node scripts/sdk.mjs pack ../team-portal/vendor` 生成本地声明包，再到扩展目录用 `pnpm add -D ./vendor/herald-sdk-0.2.1.tgz`。升级宿主后重新打包和检查。编译扩展时将 SDK 和 React 标记为外部依赖。
+`check` 在宿主上校验清单、版本范围、入口语法和 TypeScript。它不执行扩展。若在独立仓库使用编辑器或单独做类型检查，到自动生成的扩展目录执行 `pnpm install`。生成的依赖指向本地压缩包。包内只有类型声明和包元数据，运行时由宿主提供。已有项目先运行 `node scripts/sdk.mjs pack ../team-portal/vendor` 生成本地声明包，再到扩展目录用 `pnpm add -D ./vendor/herald-sdk-0.2.2.tgz`。升级宿主后重新打包和检查。编译扩展时将 SDK 和 React 标记为外部依赖。
 
 `HERALD_EXTENSIONS` 接受扩展目录或只包含可信扩展的父目录，同一个值用于构建和启动。服务端按 `index.ts`、`index.mjs`、`index.js` 的顺序寻找入口。前端支持 `web/index.tsx`、`.jsx`、`.mjs` 和 `.js`。修改前端需要重新构建。扩展与控制服务同进程运行，只加载受信代码。
 
@@ -124,6 +124,45 @@ export function visibleCount(actor: Actor) {
 ```
 
 完整的跨仓库加载、接口权限和 Vite 构建示例见 `tests/external-sdk.test.mjs`。生命周期、身份和热替换用例见 `tests/sdk-backend.test.mjs`。
+
+### 2.5 扩展的中英文文案
+
+在 `extension.json` 中声明 `"requiresSdk": ["i18n"]`。`@herald/sdk` 和 `@herald/sdk/web` 都提供 `Locale` 类型（`'en' | 'zh-CN'`）、`getLocale()`、`t`、`translate` 和 `createTranslator`。每组文案按英文、简体中文排列，两个版本使用相同的具名占位符。在请求处理或页面渲染时取文案，便可跟随当前用户的语言。
+
+```ts
+import {createTranslator, localeForTask, withLocale} from '@herald/sdk';
+
+const tr = createTranslator({
+  ready: ['Report ready for {name}', '{name} 的报告已就绪'],
+} as const);
+
+export function reportNotice(task: Parameters<typeof localeForTask>[0], name: string) {
+  return withLocale(localeForTask(task), () => tr('ready', {name}));
+}
+```
+
+单条消息可写作 `t('Hello, {name}', '你好，{name}', {name})`，显式指定语言时使用 `translate('en', 'Saved', '已保存')`。服务端的 `withLocale(locale, fn)` 在回调及其异步操作内使用指定语言。按接收对象选择 `localeForUser(userId)`、`localeForSpace(spaceId)`、`localeForOrigin(origin, spaceId)` 或 `localeForTask(task)`。核实调用者身份后，可用 `webChat.updateThread(actor, id, {replyLocale: 'en'})` 设置网页会话的回复语言，传入 `null` 恢复继承。
+
+`defineExtension` 与 `defineWebExtension` 都接受 `locales`，在需要文案的各个入口分别注册。可以用 `extensionText('team-portal', 'pending', {count: 3})` 按扩展名查找文案。在 React 组件里，`useLocale()` 返回当前语言，`useExtensionText(name)` 会跟随语言切换更新文案。
+
+```tsx
+import {defineWebExtension, useExtensionText} from '@herald/sdk/web';
+
+function Status() {
+  const text = useExtensionText('team-portal');
+  return <p>{text('pending', {count: 3})}</p>;
+}
+
+export default defineWebExtension({
+  locales: {
+    en: {pending: 'Pending reviews: {count}'},
+    'zh-CN': {pending: '待审核 {count} 项'},
+  },
+  sidebarWidgets: [Status],
+});
+```
+
+查找时使用扩展清单中的名称。缺少中文文案时显示英文，英文词典中也缺失时显示键名。保留用户内容、标识符和接口值的原文。
 
 ## 3. 目录结构
 
@@ -427,8 +466,17 @@ const code = await requireApproval(w.task, 'acme_publish', fingerprint({site: ar
 
 - 读了别的场景的私有资料（另一家公司的文档、本人的私人资料）？调用 `taint(w.task_id, [场景 id])`。否则内核不知道这个任务碰过它，可能把答复发到不该看到的地方。
 - 访客任务只能调用 `audience` 含 `'guest'` 的工具。在 `run` 里进一步收窄（只看自己的作业、只能用某些命令）：用 `w.task.space_id === 'guest'` 和 `cliUserOf(w.task)` 判断是谁。
-- webhook 任务调不了任何扩展工具（见 [permissions.md](permissions.md)）。
+- webhook 任务只可调用接收扩展显式声明的 `hookOnly` 工具。
 - 「谁可以」一律问 `can()` / `must()`，不要自己解析 `origin`。
+
+
+### 接收外部事件的专用工具
+
+在扩展清单声明 `hooks.tools`。在扩展工具中设置 `hookOnly: true`，仅允许同名扩展的 webhook 创建且正在运行的任务使用。多个接收端使用 `hookOrigin` 第四个参数传入稳定连接 ID。建任务前核验上游签名、收件人、发件人和事件。
+
+扩展启动期间及停止后，webhook 请求会收到 HTTP 503 和 Retry-After 响应头。任务工具清单只展示允许的内置工具和接收扩展的事件工具，实际调用时仍会复核授权。
+
+处理工具调用时，根据任务 ID 找到原始事件，复查当前绑定，由服务端确定回复目标。不要接受调用方指定的回复连接或接收人。原有的受众和写入检查继续生效。其他扩展工具和路由保持关闭。原生服务见 [MCP 请求来源](mcp.md)，本人审批见[待办决策](decisions.md)。
 
 ### 7.6 `McpTool`
 
@@ -511,20 +559,52 @@ export default { connectors: { acme: AcmeCard } } satisfies ExtensionWeb;
 `threadId` 和 `spaceId` 标识对话与空间。`canWrite` 可用于隐藏只读对话中的编辑控件。扩展接口仍需按请求身份核验对话权限。`onClose()` 可重复调用，关闭后焦点回到面板开关。
 
 ```tsx
-import {defineWebExtension} from '@herald/sdk/web';
+import {defineWebExtension, t} from '@herald/sdk/web';
 
 export default defineWebExtension({
   slots: {
     chatAside: ({threadId, spaceId, canWrite, onClose}) => (
       <section>
         <p>{spaceId} / {threadId}</p>
-        {!canWrite && <p>只读</p>}
-        <button type="button" onClick={onClose}>完成</button>
+        {!canWrite && <p>{t('Read only', '只读')}</p>}
+        <button type="button" onClick={onClose}>{t('Done', '完成')}</button>
       </section>
     ),
   },
 });
 ```
+
+### 条件显示和按需加载
+
+在 `extension.json` 的 `requiresSdk` 中声明 `web.conditional-slots` 后，所有命名插槽都可以使用组件简写或 `{component, visible}`。宿主以当前账号的 `AppState` 和当前插槽的上下文同步调用 `visible(state, context)`。省略时默认显示。条件返回 false 或抛错时，宿主跳过该插槽。条件函数需要保持纯净，使用已有状态判断，网络请求和 React hooks 放在组件内部。服务端仍需按实际请求身份核验权限。
+
+| 插槽 | 可用于判断的上下文 |
+|---|---|
+| `overview`、`topbarRight`、`sidebarFooter` | 空对象 |
+| `sceneHeader`、`sceneBody` | `spaceId` |
+| `channelSetup` | `spaceId`、`channel` |
+| `chatAside` | `threadId`、`spaceId`、`shared`、`canWrite` |
+
+将较重的部分放在独立模块中，通过 React 的 `lazy` 按需导入。每个插槽有独立的加载提示和渲染错误处理，失败时用户仍可操作其他组件。下面的例子只在本人可编辑的非共享对话里显示待办面板。
+
+```tsx
+import {lazy} from 'react';
+import {defineWebExtension} from '@herald/sdk/web';
+
+export default defineWebExtension({
+  slots: {
+    chatAside: {
+      visible: (state, chat) => state.actor?.role === 'owner' && !chat.shared && chat.canWrite,
+      badge: (state, chat) => state.tasks.filter(task =>
+        task.space_id === chat.spaceId && task.status === 'awaiting_approval'
+      ).length,
+      component: lazy(() => import('./Pending')),
+    },
+  },
+});
+```
+
+`Pending.tsx` 默认导出接收 `ChatAsideProps` 的组件。面板收起时，宿主对可见插槽调用 `badge(state, context)`，累加正整数并在超过 99 时显示 `99+`。无效值或抛错的计数器会被忽略。条件和计数器的上下文类型是 `ChatAsideContext`。若全部插槽都隐藏，面板和开关会一起消失。需要按条件隐藏时使用 `visible`，组件返回 null 仍会占用插槽。
 
 ## 10. 命令行部件：`cli.mjs` 与 `cli.owner.mjs`
 
@@ -733,7 +813,7 @@ herald-devkit 是一套独立的可选工具，不在本仓库里。如果你手
 | `taskAudience` | `(task) => Audience` | `guest`、`owner` 或 `member`。 |
 | `tierOf` | `(user) => CliTier` | `owner`、`friend` 或 `visitor`。 |
 | `taskOrigin` | `(t) => any` | 解析后的 origin（读不了时为 `{}`）。 |
-| `hookOrigin` / `fromHook` | `(extension, sender: {id, name?}, ref) => object` / `(origin) => boolean` | webhook 任务的 origin（[integrations.md](integrations.md)）。 |
+| `hookOrigin` / `fromHook` | `(extension, sender: {id, name?}, ref, connection?) => object` / `(origin) => boolean` | webhook 任务的 origin（[integrations.md](integrations.md)）。 |
 | `disclosable` | `(task, origin = 任务自己的) => boolean` | 目的地的受众能看到任务读过的全部资料。 |
 | `taint` | `(taskId, labels: (string \| null \| undefined)[]) => void` | 标记任务读过的资料。 |
 | `readableScopes` / `writableScopes` | `(space) => string[]` / `(t) => string[]` | 知识库可读、可写范围。 |

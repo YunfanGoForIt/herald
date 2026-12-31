@@ -5,6 +5,11 @@ import { brand, tagline } from '../brand';
 import { extensionAuth } from '../extensions';
 import { AgentAvatar } from '../components/Logo';
 import { Button, ErrorNote, Field } from '../components/ui';
+import { LanguagePicker } from '../components/LanguagePicker';
+import { createTranslator } from '../i18n';
+import messages from '../locales/settings';
+
+const tr = createTranslator(messages);
 
 type AuthStatus = Awaited<ReturnType<typeof api.authStatus>>;
 type LoginProps = Pick<AuthStatus, 'initialized' | 'feishu' | 'mode' | 'providers' | 'pendingClaim' | 'passwordlessOwner' | 'loginExtensions'> & {
@@ -30,18 +35,18 @@ function ClaimForm({ claim, onDone }: { claim: NonNullable<AuthStatus['pendingCl
   }
   return (
     <>
-      <h1>{owner ? '认领管理员账号' : '加入团队'}</h1>
-      <p className="muted">已通过「{claim.label}」验证。{owner ? '输入初始化令牌，将该身份绑定为管理员。' : '输入管理员提供的邀请码以绑定团队账号。'}</p>
+      <h1>{owner ? tr('claimOwner') : tr('joinTeam')}</h1>
+      <p className="muted">{tr(owner ? 'ownerVerified' : 'memberVerified', { provider: claim.label })}</p>
       {error && <div role="alert"><ErrorNote>{error}</ErrorNote></div>}
       <form className="form" onSubmit={e => {
         e.preventDefault();
         void finish(String(new FormData(e.currentTarget).get('token') || '').trim());
       }}>
-        <Field label={owner ? '初始化令牌' : '邀请码'} hint={owner ? '在服务器的 <数据目录>/control/setup-token 里' : undefined}>
+        <Field label={owner ? tr('setupToken') : tr('inviteCode')} hint={owner ? tr('setupLocation') : undefined}>
           <input name="token" type="password" autoComplete="off" required autoFocus />
         </Field>
-        <Button type="submit" busy={busy}>{owner ? '确认认领' : '接受邀请'}<ArrowRight size={15} /></Button>
-        <button type="button" className="link-button" disabled={busy} onClick={() => void finish()}>取消并返回</button>
+        <Button type="submit" busy={busy}>{owner ? tr('confirmClaim') : tr('acceptInvite')}<ArrowRight size={15} /></Button>
+        <button type="button" className="link-button" disabled={busy} onClick={() => void finish()}>{tr('cancelAndReturn')}</button>
       </form>
     </>
   );
@@ -52,6 +57,7 @@ export function Login({ pendingClaim, ...props }: LoginProps) {
   return (
     <div className="login">
       <div className="login-card">
+        <div className="button-row end"><LanguagePicker /></div>
         <div className="login-identity">
           <AgentAvatar size={54} name={brand.agent} />
           <div className="login-identity-text">
@@ -61,7 +67,7 @@ export function Login({ pendingClaim, ...props }: LoginProps) {
         </div>
 
         {pendingClaim ? <ClaimForm claim={pendingClaim} onDone={props.onDone} /> : <Credentials {...props} />}
-        {props.mode !== 'team' && <small className="login-foot"><ShieldCheck size={13} />仅本人管理 · 不开放注册</small>}
+        {props.mode !== 'team' && <small className="login-foot"><ShieldCheck size={13} />{tr('ownerOnly')}</small>}
       </div>
     </div>
   );
@@ -87,16 +93,16 @@ function Credentials({
   const [busy, setBusy] = useState(false);
 
   const loginExtras = extensionAuth(null, loginExtensions).loginExtras;
-  const title = recovery ? '保存恢复码' : setup ? '绑定动态验证码' : initialized ? `登录 ${brand.agent}` : `初始化 ${brand.agent}`;
+  const title = recovery ? tr('saveRecovery') : setup ? tr('setupTotp') : initialized ? tr('loginTitle', { agent: brand.agent }) : tr('setupTitle', { agent: brand.agent });
   const intro = recovery
-    ? '恢复码只显示这一次，每个只能用一次。请存进密码管理器。'
+    ? tr('recoveryHelp')
     : setup
-      ? '用身份验证器扫描二维码，在 10 分钟内输入六位验证码。'
+      ? tr('totpHelp')
       : initialized
         ? (password
-          ? (isTeam ? '使用团队账号密码（及动态验证码）登录。' : '使用管理员密码和动态验证码登录（备用方式）。')
-          : (hasExternal ? '选择登录方式进入工作台。' : '登录服务暂不可用。'))
-        : password ? '创建唯一的管理员账号，下一步绑定动态验证码。' : '先验证身份，再使用服务器上的初始化令牌认领管理员账号。';
+          ? (isTeam ? tr('teamPassword') : tr('ownerPassword'))
+          : (hasExternal ? tr('selectMethod') : tr('loginUnavailable')))
+        : password ? tr('setupPasswordHelp') : tr('setupClaimHelp');
 
   async function submit(form: HTMLFormElement) {
     const data = Object.fromEntries(new FormData(form)) as Record<string, string>;
@@ -122,24 +128,24 @@ function Credentials({
       <h1>{title}</h1>
       <p className="muted">{intro}</p>
       {error && <div role="alert"><ErrorNote>{error}</ErrorNote></div>}
-      {error.includes('还没绑定') && !password && allowPassword && (
+      {/还没绑定|not (?:yet )?(?:linked|bound)/i.test(error) && !password && allowPassword && (
         <p className="muted small">
-          绑定要在登录后进行：先
-          <button type="button" className="link-button" onClick={() => setPassword(true)}>用密码和动态验证码登录</button>
-          ，再到「设置 → 账号与安全」绑定飞书登录。
+          {tr('linkFirst')}
+          <button type="button" className="link-button" onClick={() => setPassword(true)}>{tr('passwordSignIn')}</button>
+          {tr('linkNext')}
         </p>
       )}
 
       {recovery ? (
         <>
           <div className="recovery">{recovery.map(c => <code key={c}>{c}</code>)}</div>
-          <Button onClick={onDone}>已保存，进入工作台<ArrowRight size={15} /></Button>
+          <Button onClick={onDone}>{tr('codesSaved')}<ArrowRight size={15} /></Button>
         </>
       ) : !password ? (
         <div className="form">
           {available.map(p => (
             <Button key={p.id} onClick={() => { location.href = p.startUrl; }}>
-              {p.label}{initialized && p.teamInvite && ' · 可接受邀请'}<ArrowRight size={15} />
+              {p.label}{initialized && p.teamInvite && tr('inviteAvailable')}<ArrowRight size={15} />
             </Button>
           ))}
           {initialized && feishu && (
@@ -147,39 +153,39 @@ function Credentials({
               variant={providers.length > 0 ? 'secondary' : 'primary'}
               onClick={() => { location.href = '/api/auth/feishu/start?purpose=dashboard'; }}
             >
-              用飞书登录<ArrowRight size={15} />
+              {tr('feishuSignIn')}<ArrowRight size={15} />
             </Button>
           )}
           {allowPassword ? (
             <button type="button" className="link-button" onClick={() => setPassword(true)}>
-              {!initialized ? '改用账号密码初始化' : isTeam ? '改用账号密码登录' : '改用密码和动态验证码'}
+              {!initialized ? tr('setupWithPassword') : isTeam ? tr('loginWithPassword') : tr('loginWithTotp')}
             </button>
-          ) : <p className="muted small">账号通过外部身份登录。若无法登录，请恢复原登录服务或联系部署管理员。</p>}
+          ) : <p className="muted small">{tr('externalOnly')}</p>}
         </div>
       ) : (
         <form key={setup ? 'totp' : 'credentials'} className="form" onSubmit={e => { e.preventDefault(); void submit(e.currentTarget); }}>
           {setup ? (
             <>
-              <img className="qr" src={setup.qr} alt="动态验证码二维码" />
+              <img className="qr" src={setup.qr} alt={tr('totpQr')} />
               <details>
-                <summary>无法扫码？手动输入密钥</summary>
+                <summary>{tr('manualKey')}</summary>
                 <code className="secret">{setup.secret}</code>
               </details>
-              <Field label="六位验证码">
+              <Field label={tr('sixDigitCode')}>
                 <input name="code" inputMode="numeric" pattern="[0-9]{6}" required autoComplete="one-time-code" autoFocus />
               </Field>
             </>
           ) : (
             <>
               {!initialized && (
-                <Field label="初始化令牌" hint="在服务器的 <数据目录>/control/setup-token 里">
+                <Field label={tr('setupToken')} hint={tr('setupLocation')}>
                   <input name="setupToken" type="password" required autoComplete="off" />
                 </Field>
               )}
-              <Field label="用户名">
+              <Field label={tr('username')}>
                 <input name="username" required maxLength={64} autoComplete="username" autoFocus />
               </Field>
-              <Field label="密码" hint={initialized ? undefined : '至少 14 位'}>
+              <Field label={tr('password')} hint={initialized ? undefined : tr('minPassword')}>
                 <input
                   name="password"
                   type="password"
@@ -190,25 +196,25 @@ function Credentials({
                 />
               </Field>
               {initialized && (
-                <Field label={isTeam ? '动态验证码或恢复码（如已绑定）' : '动态验证码或恢复码'}>
+                <Field label={isTeam ? tr('optionalCode') : tr('requiredCode')}>
                   <input name="code" required={!isTeam} autoComplete="one-time-code" />
                 </Field>
               )}
             </>
           )}
           <Button type="submit" busy={busy}>
-            {setup ? '完成初始化' : initialized ? '登录' : '继续'}
+            {setup ? tr('finishSetup') : initialized ? tr('signIn') : tr('continueSetup')}
             <ArrowRight size={15} />
           </Button>
           {setup && (
             <button type="button" className="link-button" disabled={busy}
               onClick={() => { setError(''); setSetup(null); }}>
-              重新开始初始化
+              {tr('restartSetup')}
             </button>
           )}
           {hasExternal && !setup && (
             <button type="button" className="link-button" onClick={() => setPassword(false)}>
-              返回其他登录方式
+              {tr('otherMethods')}
             </button>
           )}
         </form>

@@ -8,17 +8,21 @@ import {randomBytes} from 'node:crypto';
 test('a send with no answer is retried on idempotent channels, a refusal fails and tells the owner', async t => {
  const dir = mkdtempSync(join(tmpdir(), 'herald-outbox-'));
  t.after(() => rmSync(dir, {recursive: true, force: true}));
+ process.env.HERALD_PROFILE=JSON.stringify({defaultLocale:'zh-CN'});
  process.env.HERALD_DATA = dir;
  process.env.HERALD_KEY = join(dir, 'test.key');
  writeFileSync(process.env.HERALD_KEY, randomBytes(32));
- const {db, saveCredential, setSetting} = await import('../core/store.ts');
+ const {db, saveCredential, setSetting, setUserMeta, now} = await import('../core/store.ts');
  t.after(() => db.close());
  const {addChannel, refused} = await import('../core/channel.ts');
  const {enqueue} = await import('../core/conversation/collab.ts');
  const {deliverOutbox} = await import('../core/conversation/connectors.ts');
  let mode = 'ok';
  const sent = [];
+ const {withLocale,getLocale}=await import('../core/i18n/server.ts');
+ const locales=new Map();
  const deliver = async (_c, _origin, o) => {
+  locales.set(o.id,getLocale());
   if (mode === 'timeout') throw new Error('socket hang up');
   if (mode === 'refused') throw refused('飞书拒绝（230002）：bot not in chat');
   sent.push(o.id);
@@ -77,4 +81,34 @@ test('a send with no answer is retried on idempotent channels, a refusal fails a
  assert.equal(row(e).status, 'unknown');
  // A notice that fails does not produce another notice.
  assert.ok(!notices().some(x => x.includes('回复 E')));
+
+ // A single pass may handle multiple locales. The notification follows the
+ // supervisor recipient even when the failing destination uses Chinese.
+ db.prepare("INSERT OR IGNORE INTO users(id,display_name,role,created,updated) VALUES('owner','Owner','owner',?,?)").run(now(),now());
+ setUserMeta('owner','language',{locale:'en'});
+ setSetting('language:team','zh-CN');
+ mode='refused';
+ const failed=enqueue(to('plain'),'failed delivery');
+ await withLocale('en',deliverOutbox);
+ assert.equal(locales.get(failed),'zh-CN');
+ assert.match(row(failed).error,/平台拒绝/);
+ assert.ok(notices().some(n=>n.includes('platform rejected') && n.includes('failed delivery')));
+ const blocked=enqueue(to('plain'),'Bearer '+'x'.repeat(32));
+ assert.equal(row(blocked).status,'held');
+ assert.match(row(blocked).error,/密钥或凭据/);
+ assert.ok(notices().some(n=>n.includes('secret or credential')&&!n.includes('密钥或凭据')));
+ setSetting('language:team','en');
+ setUserMeta('owner','language',{locale:'zh-CN'});
+ mode='ok';
+ const english=enqueue(to('plain'),'File: /workspace/summary.md');
+ await withLocale('zh-CN',deliverOutbox);
+ assert.equal(locales.get(english),'en');
+ assert.equal(row(english).body,'File: (workspace)');
+ const {unbackedClaims}=await import('../core/conversation/sent-checks.ts');
+ const claim=unbackedClaims({id:'empty',origin:'{}'},'I sent the update to the group.');
+ assert.equal(claim.length,1);
+ const held=enqueue(to('plain'),'I sent the update to the group.',{hold:claim});
+ assert.match(row(held).error,/no record of posting to the group/);
+ assert.ok(notices().some(n=>n.includes('已发到群里')&&n.includes('I sent the update')));
+
 });

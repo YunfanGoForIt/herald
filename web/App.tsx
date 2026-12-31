@@ -1,5 +1,7 @@
 import { Component, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ErrorInfo, type ReactNode } from 'react';
 import { AlertCircle, CheckCircle2, Menu, X } from 'lucide-react';
+import {initializeLanguage,useLocale} from './i18n';
+import {tr} from './lib/shell-text';
 import { api, setUnauthorizedHandler } from './api';
 import { brand, initSavedTheme, setBrand } from './brand';
 import { AppContext, useApp, hasAdminView, type AppContextValue } from './context';
@@ -16,7 +18,8 @@ import { Overview } from './pages/Overview';
 import { Tasks } from './pages/Tasks';
 import { Scene } from './pages/Scene';
 import { Usage } from './pages/Usage';
-import { applyExtensionTheme, extensionAuth, extensionNavOverrides, extensionPages, extensionSlots } from './extensions';
+import { applyExtensionTheme, extensionAuth, extensionNavOverrides, extensionPages } from './extensions';
+import { renderSlots } from './components/ExtensionSlot';
 
 // Lazy-loaded heavy pages.
 const Chat = lazy(() => import('./pages/Chat'));
@@ -35,6 +38,8 @@ interface Toast {
 }
 
 export function App() {
+  const locale = useLocale();
+  useEffect(()=>{ document.documentElement.lang=locale; document.title=brand.agent+' · '+tr('dashboard'); },[locale]);
   const [auth, setAuth] = useState<AuthState | null>(null);
   const [authError, setAuthError] = useState('');
   const authAttempt = useRef(0);
@@ -47,13 +52,14 @@ export function App() {
       .then(a => {
         if (attempt !== authAttempt.current) return;
         if (!a || typeof a.authenticated !== 'boolean' || typeof a.initialized !== 'boolean') {
-          throw new Error('未收到有效的登录状态');
+          throw new Error(tr('badAuth'));
         }
+        initializeLanguage(a);
         setBrand(a);
         setAuth(a);
       })
       .catch(e => {
-        if (attempt === authAttempt.current) setAuthError(e.message || '暂时无法连接服务');
+        if (attempt === authAttempt.current) setAuthError(e.message || tr('unreachable'));
       });
   }, []);
 
@@ -67,14 +73,14 @@ export function App() {
     return (
       <div className="login">
         <div className="login-card">
-          <h1>无法获取登录状态</h1>
+          <h1>{tr('loginFailed')}</h1>
           <p className="muted" role="alert">{authError}</p>
-          <Button onClick={refreshAuth}>重新连接</Button>
+          <Button onClick={refreshAuth}>{tr('reconnect')}</Button>
         </div>
       </div>
     );
   }
-  if (!auth) return <div className="splash" role="status">{`正在连接 ${brand.agent}…`}</div>;
+  if (!auth) return <div className="splash" role="status">{tr('connecting',{agent:brand.agent})}</div>;
   if (!auth.authenticated) {
     const CustomLogin = auth.initialized && !auth.pendingClaim && extensionAuth(null, auth.loginExtensions).loginPage;
     if (CustomLogin) {
@@ -103,6 +109,7 @@ export function App() {
 }
 
 function Console({ auth, onLogout }: { auth: AuthState; onLogout: () => void }) {
+  const locale=useLocale();
   const { state, error, online, refresh } = useAppState(true);
   const [route, go] = useRoute();
   const lastTaskSearch = useRef('');
@@ -130,7 +137,7 @@ function Console({ auth, onLogout }: { auth: AuthState; onLogout: () => void }) 
   useEffect(() => {
     if (!state) return;
     return applyExtensionTheme(state);
-  }, [state]);
+  }, [state,locale]);
 
   const toast = useCallback((text: string, isError = false) => {
     const id = ++toastId.current;
@@ -145,7 +152,7 @@ function Console({ auth, onLogout }: { auth: AuthState; onLogout: () => void }) 
       void refresh();
       return true;
     } catch (e: any) {
-      toast(e.message || '操作失败', true);
+      toast(e.message || tr('failed'), true);
       return false;
     }
   }, [refresh, toast]);
@@ -169,10 +176,10 @@ function Console({ auth, onLogout }: { auth: AuthState; onLogout: () => void }) 
       },
       newTask: spaceId => setNewTaskFor(spaceId ?? null),
     };
-  }, [state, refresh, navigate, run, route.page, route.id]);
+  }, [state, refresh, navigate, run, route.page, route.id,locale]);
 
   if (!context) {
-    return <div className="splash">{error || '正在读取工作空间…'}</div>;
+    return <div className="splash">{error || tr('reading')}</div>;
   }
 
   const closeTask = () => {
@@ -195,21 +202,21 @@ function Console({ auth, onLogout }: { auth: AuthState; onLogout: () => void }) 
   const extPage = restricted ? undefined : extPages.find(p => p.id === requested)
     ?? (!known ? extPages.find(p => p.id === navOverrides.defaultPage) : undefined);
   const activePage = extPage?.id ?? (known && !restricted ? requested : 'overview');
-  const topbarRight = extensionSlots(context.state, 'topbarRight');
+  const topbarRight = renderSlots(context.state, 'topbarRight', {});
   const isBleed = extPage?.fullBleed ?? (activePage === 'chat' || activePage === 'settings');
   const pageTitle = activePage === 'scene'
     ? context.spaceName(route.id)
     : navOverrides.rename[activePage]
       || extPage?.label
       || GLOBAL_PAGES.find(p => p.id === activePage)?.label
-      || '总览';
+      || tr('overview');
 
   const handleLogout = async () => {
     try {
       await api.logout();
       onLogout();
     } catch (e: any) {
-      toast(e.message || '退出失败', true);
+      toast(e.message || tr('logoutFailed'), true);
     }
   };
 
@@ -229,15 +236,11 @@ function Console({ auth, onLogout }: { auth: AuthState; onLogout: () => void }) 
         {menuOpen && <div className="scrim" onClick={() => setMenuOpen(false)} />}
         <main className={isBleed ? 'main main-locked' : 'main'}>
           <header className="topbar">
-            <button type="button" className="icon-btn" aria-label="菜单" aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}>
+            <button type="button" className="icon-btn" aria-label={tr('menu')} aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}>
               {menuOpen ? <X size={20} /> : <Menu size={20} />}
             </button>
             <strong>{pageTitle}</strong>
-            {topbarRight.length > 0 && (
-              <div className="topbar-right">
-                {topbarRight.map((Slot, i) => <Slot key={i} />)}
-              </div>
-            )}
+            {topbarRight.length > 0 && <div className="topbar-right">{topbarRight}</div>}
             <span className={online ? 'live live-on' : 'live'} />
           </header>
           {error && <div className="note note-bad page-note"><AlertCircle size={16} />{error}</div>}
@@ -298,10 +301,10 @@ class PageErrorBoundary extends Component<{ page: string; children: ReactNode },
       return (
         <div className="card" role="alert" style={{ margin: 20 }}>
           <div className="card-body">
-            <h3>页面渲染出错</h3>
+            <h3>{tr('renderError')}</h3>
             <p className="muted small">{String(this.state.error.message || this.state.error)}</p>
             <div className="button-row">
-              <Button variant="secondary" onClick={() => this.setState({ error: null })}>重试</Button>
+              <Button variant="secondary" onClick={() => this.setState({ error: null })}>{tr('retry')}</Button>
             </div>
           </div>
         </div>
@@ -328,8 +331,11 @@ function Page({
 }) {
   const { spaces, navigate, state } = useApp();
   switch (page) {
-    case 'chat':
-      return <Chat key={state.actor?.userId} drafts={chatDrafts} defaultSpaceId={spaces[0]?.id || 'private'} />;
+    case 'chat': {
+      const { actor } = state;
+      const scope = JSON.stringify([actor?.userId, actor?.role, spaces.map(s => s.id).sort(), actor?.writableSpaces.slice().sort()]);
+      return <Chat key={scope} drafts={chatDrafts} defaultSpaceId={spaces[0]?.id || 'private'} />;
+    }
     case 'settings':
       return (
         <SettingsShell
@@ -366,7 +372,7 @@ function NewSceneDialog({ onClose }: { onClose: () => void }) {
   const platforms = state?.platforms ?? [];
   const [busy, wrap] = useBusy();
   return (
-    <Dialog title="新建公司空间" onClose={onClose}>
+    <Dialog title={tr('newSpace')} onClose={onClose}>
       <form
         className="form"
         onSubmit={e => {
@@ -375,7 +381,7 @@ function NewSceneDialog({ onClose }: { onClose: () => void }) {
           const platform = String(f.get('platform') || '');
           void wrap(async () => {
             let id = '';
-            const ok = await run(async () => { id = (await api.createSpace(String(f.get('name')), platform)).id; }, '空间已创建');
+            const ok = await run(async () => { id = (await api.createSpace(String(f.get('name')), platform)).id; }, tr('created'));
             if (ok) {
               onClose();
               if (id) navigate('scene/' + id);
@@ -383,20 +389,20 @@ function NewSceneDialog({ onClose }: { onClose: () => void }) {
           });
         }}
       >
-        <p className="muted">公司空间有独立的资料、上下文和执行环境。创建后在空间页配置机器人。</p>
-        <Field label="名称"><input name="name" required maxLength={60} autoFocus /></Field>
+        <p className="muted">{tr('newHint')}</p>
+        <Field label={tr('name')}><input name="name" required maxLength={60} autoFocus /></Field>
         {platforms.length ? (
-          <Field label="聊天平台" hint="决定这个空间用哪种机器人，创建后不可更改。">
+          <Field label={tr('platform')} hint={tr('platformHint')}>
             <select name="platform" defaultValue={platforms[0].id}>
               {platforms.map(p => <option key={p.id} value={p.id} title={p.description}>{p.label}</option>)}
             </select>
           </Field>
         ) : (
-          <p className="muted">服务端没有加载可以建空间的聊天通道。</p>
+          <p className="muted">{tr('none')}</p>
         )}
         <div className="button-row end">
-          <Button variant="ghost" onClick={onClose}>取消</Button>
-          <Button type="submit" busy={busy} disabled={!platforms.length}>创建</Button>
+          <Button variant="ghost" onClick={onClose}>{tr('cancel')}</Button>
+          <Button type="submit" busy={busy} disabled={!platforms.length}>{tr('create')}</Button>
         </div>
       </form>
     </Dialog>

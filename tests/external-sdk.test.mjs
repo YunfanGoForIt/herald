@@ -44,8 +44,34 @@ test('external checkout → typecheck → same SDK registry → restricted route
  execFileSync('tar',['-xzf',archive,'-C',dest,'--strip-components=1']);
  assert.deepEqual(JSON.parse(readFileSync(join(dest,'package.json'),'utf8')).engines,hostPackage.engines);
  for(const dep of ['@types','fastify','react','zod']) symlinkSync(join(process.cwd(),'node_modules',dep),join(modules,dep),'dir');
+ writeFileSync(join(portal,'card-test.ts'),`
+  import {enqueue,supportsCard,decisions,hookOrigin,type Actor,type DecisionInput,type ExtensionMcpServer,type ExtensionTool,type SdkFeature} from '@herald/sdk';
+  export const required: SdkFeature[] = ['web.chat-aside','channel.supersede','hooks.tools','team.decisions','mcp.sources','web.conditional-slots'];
+  export const hook = hookOrigin('desk',{id:'sender'},'event','west');
+  export const server:ExtensionMcpServer = {name:'docs',command:'node',audience:['member'],sources:['hook:desk:west']};
+  export const tool:ExtensionTool = {hookOnly:true,description:'Acknowledge',inputSchema:{type:'object'},run:async w=>w.task_id};
+  export const submit = (actor:Actor,value:DecisionInput)=>decisions.submit(actor,value).decidedAt;
+  export const pending = (actor:Actor)=>decisions.list(actor).items.map(row=>decisions.get(actor,row));
+  export const notify = (origin: {platform:string}) => supportsCard(origin.platform,'supersede') &&
+   enqueue(origin,'Choose',{cardIssuer:'calendar',rich:{
+    title:'Choose',supersedeKey:'meeting',buttons:[{label:'Tomorrow',reply:'Tomorrow'}],
+   }});
+ `);
  const driver=join(portal,'web','type-test.tsx');
- writeFileSync(driver, "import {instanceShmDir} from '@herald/sdk/driver'; export const temp=()=>instanceShmDir();");
+ writeFileSync(driver, `
+  import type {} from '../card-test';
+  import {instanceShmDir} from '@herald/sdk/driver';
+  import {defineWebExtension, t} from '@herald/sdk/web';
+  export const temp=()=>instanceShmDir();
+  export const conditional = defineWebExtension({
+   slots:{chatAside:{visible:(state,ctx)=>!ctx.shared && !!state.actor,badge:state=>state.questions?.length||0,
+    component:({threadId,onClose})=><button onClick={onClose}>{threadId}</button>}}
+  });
+  export default defineWebExtension({
+   slots:{chatAside:({threadId,spaceId,canWrite,onClose})=>
+    <button type="button" disabled={!canWrite} onClick={onClose}>{t('Done','完成')} {spaceId} / {threadId}</button>}
+  });
+ `);
  execFileSync('node_modules/.bin/tsc',['-p',portal,'--skipLibCheck','false'],{encoding:'utf8'});
  mkdirSync(consumer);
  writeFileSync(join(consumer,'extension.json'),JSON.stringify({name:'report',description:'Second plugin',version:'1.0.0',herald:'>=0.2'}));

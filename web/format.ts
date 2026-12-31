@@ -1,33 +1,80 @@
-// Formatting helpers and Chinese labels. All times are shown in the deployment's time zone (brand.timeZone).
+// Dashboard timestamps use the deployment time zone, including after sign-in or a locale switch.
 import { brand } from './brand';
+import { createTranslator, getLocale } from './i18n';
+import messages from './locales/overview';
+
+const tr = createTranslator(messages);
+
+function createFormats(locale: string, timeZone: string) {
+  const date = (options: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat(locale, { timeZone, ...options });
+  return {
+    locale, timeZone,
+    timestamp: date({ month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }),
+    // Daily totals already carry a deployment-local YYYY-MM-DD. Keep that calendar date in every browser.
+    day: new Intl.DateTimeFormat(locale, { timeZone: 'UTC', dateStyle: 'medium' }),
+    shortDay: new Intl.DateTimeFormat(locale, { timeZone: 'UTC', month: 'numeric', day: 'numeric' }),
+    today: date({ month: 'long', day: 'numeric', weekday: 'long' }),
+    month: new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit' }),
+    relative: new Intl.RelativeTimeFormat(locale),
+    count: new Intl.NumberFormat(locale),
+    rate: new Intl.NumberFormat(locale, { style: 'percent', minimumFractionDigits: 1, maximumFractionDigits: 1 }),
+    currencies: new Map<string, Intl.NumberFormat>(),
+  };
+}
+
+let cached: ReturnType<typeof createFormats> | undefined;
+function formats() {
+  const locale = getLocale();
+  if (!cached || cached.locale !== locale || cached.timeZone !== brand.timeZone) {
+    cached = createFormats(locale, brand.timeZone);
+  }
+  return cached;
+}
 
 export function formatTime(iso?: string | null): string {
   if (!iso) return '—';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString('zh-CN', {
-    timeZone: brand.timeZone, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
-  });
+  const t = Date.parse(iso);
+  return Number.isNaN(t) ? iso : formats().timestamp.format(t);
 }
 
-/** "刚刚", "5 分钟前", "3 小时前", else a date. */
+export function formatDay(day: string, short = false): string {
+  const t = Date.parse(day);
+  if (Number.isNaN(t)) return day;
+  return (short ? formats().shortDay : formats().day).format(t);
+}
+
 export function relativeTime(iso?: string | null): string {
   if (!iso) return '—';
-  const t = new Date(iso).getTime();
+  const t = Date.parse(iso);
   if (Number.isNaN(t)) return iso;
-  const minutes = Math.round((Date.now() - t) / 60000);
-  if (minutes < 1) return '刚刚';
-  if (minutes < 60) return `${minutes} 分钟前`;
-  if (minutes < 24 * 60) return `${Math.round(minutes / 60)} 小时前`;
+  const minutes = Math.round((t - Date.now()) / 60000);
+  if (!minutes) return tr('justNow');
+  if (Math.abs(minutes) < 60) return formats().relative.format(minutes, 'minute');
+  if (Math.abs(minutes) < 24 * 60) return formats().relative.format(Math.round(minutes / 60), 'hour');
   return formatTime(iso);
 }
 
-export function today(): string {
-  return new Date().toLocaleDateString('zh-CN', { timeZone: brand.timeZone, month: 'long', day: 'numeric', weekday: 'long' });
-}
+export const today = () => formats().today.format(Date.now());
+export const currentMonth = () => formats().month.format(Date.now());
+export const formatCount = (n: number) => formats().count.format(n);
+export const formatRate = (rate?: number | null) =>
+  rate == null || !Number.isFinite(rate) ? '—' : formats().rate.format(rate);
 
-export function currentMonth(): string {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: brand.timeZone, year: 'numeric', month: '2-digit' }).format(new Date());
+export function formatMoney(amount: number, currency = 'USD', digits = 2): string {
+  const { locale, currencies } = formats();
+  const key = currency + '/' + digits;
+  let formatter = currencies.get(key);
+  if (!formatter) {
+    try {
+      formatter = new Intl.NumberFormat(locale, {
+        style: 'currency', currency, minimumFractionDigits: digits, maximumFractionDigits: digits,
+      });
+    } catch {
+      return `${amount.toFixed(digits)} ${currency}`;
+    }
+    currencies.set(key, formatter);
+  }
+  return formatter.format(amount);
 }
 
 export function tokens(n: unknown): string {
@@ -55,14 +102,14 @@ export function parseJson<T>(text: string | null | undefined, fallback: T): T {
 export type Tone = 'ok' | 'warn' | 'bad' | 'muted' | 'info';
 
 export const TASK_STATUS: Record<string, { label: string; tone: Tone }> = {
-  queued: { label: '排队中', tone: 'info' },
-  scheduled: { label: '定时唤醒', tone: 'info' },
-  running: { label: '执行中', tone: 'info' },
-  complete: { label: '已完成', tone: 'ok' },
-  blocked: { label: '需要处理', tone: 'bad' },
-  awaiting_approval: { label: '等待批准', tone: 'warn' },
-  paused: { label: '已暂停', tone: 'muted' },
-  cancelled: { label: '已取消', tone: 'muted' },
+  queued: { get label() { return tr('queued'); }, tone: 'info' },
+  scheduled: { get label() { return tr('scheduled'); }, tone: 'info' },
+  running: { get label() { return tr('running'); }, tone: 'info' },
+  complete: { get label() { return tr('complete'); }, tone: 'ok' },
+  blocked: { get label() { return tr('blocked'); }, tone: 'bad' },
+  awaiting_approval: { get label() { return tr('approvalPending'); }, tone: 'warn' },
+  paused: { get label() { return tr('paused'); }, tone: 'muted' },
+  cancelled: { get label() { return tr('cancelled'); }, tone: 'muted' },
 };
 
 export function taskStatus(status: string) {
@@ -73,38 +120,46 @@ export { NEEDS_OWNER, needsOwnerAction } from './lib/task-view';
 export const ACTIVE = ['queued', 'scheduled', 'running'];
 
 export const CATEGORY: Record<string, { label: string; hint: string }> = {
-  task: { label: '任务', get hint() { return `有人找 ${brand.agent} 办的事和问答。`; } },
-  notable: { label: '重要信息', get hint() { return `旁听到的消息里，${brand.agent} 接了话或转告了本人的。`; } },
-  listen: { label: '旁听', get hint() { return `没 @ ${brand.agent} 的消息：提到 ${brand.agent} 或本人，或在它参与过的话题里。看过了，没必要说话。`; } },
-  distill: { label: '知识整理', hint: '把对话整理进知识库的后台任务。' },
-  silent: { label: '静默', get hint() { return `重复送达、已有人处理等，${brand.agent} 看过后没有回复的。`; } },
+  task: { get label() { return tr('task'); }, get hint() { return tr('taskHint', { agent: brand.agent }); } },
+  notable: { get label() { return tr('notable'); }, get hint() { return tr('notableHint', { agent: brand.agent }); } },
+  listen: { get label() { return tr('listen'); }, get hint() { return tr('listenHint', { agent: brand.agent }); } },
+  distill: { get label() { return tr('distill'); }, get hint() { return tr('distillHint'); } },
+  silent: { get label() { return tr('silent'); }, get hint() { return tr('silentHint', { agent: brand.agent }); } },
 };
 /** Real work (and overheard messages Herald acted on) — what lists show by default. */
 export const isMainTask = (t: { category?: string }) => !t.category || t.category === 'task' || t.category === 'notable';
 
 export const CHECKPOINT_KIND: Record<string, string> = {
-  start: '开始',
-  assistant: '思考与调用',
-  'assistant/message': '回复',
-  'tool/call': '命令',
-  'tool/result': '结果',
-  result: '结果',
-  interrupted: '中断',
-  switch: '切换',
+  get start() { return tr('start'); },
+  get assistant() { return tr('assistant'); },
+  get 'assistant/message'() { return tr('reply'); },
+  get 'tool/call'() { return tr('command'); },
+  get 'tool/result'() { return tr('result'); },
+  get result() { return tr('result'); },
+  get interrupted() { return tr('interrupted'); },
+  get switch() { return tr('switched'); },
 };
 
 export const OUTBOX_KIND: Record<string, string> = {
-  message: '过程消息', result: '结果', notice: '提示', approval: '审批请求', question: '向本人提问',
+  get message() { return tr('progress'); },
+  get result() { return tr('result'); },
+  get notice() { return tr('notice'); },
+  get approval() { return tr('approvalRequest'); },
+  get question() { return tr('ownerQuestion'); },
 };
 
 export const OUTBOX_STATUS: Record<string, string> = {
-  sent: '已发送', pending: '待发送', sending: '发送中', blocked: '已拦截', unknown: '未确认',
+  get sent() { return tr('sent'); },
+  get pending() { return tr('pending'); },
+  get sending() { return tr('sending'); },
+  get blocked() { return tr('intercepted'); },
+  get unknown() { return tr('unconfirmed'); },
 };
 
 export const SPACE_KIND: Record<string, string> = {
-  private: '仅本人',
-  shared: '共享知识',
-  company: '公司',
+  get private() { return tr('privateSpace'); },
+  get shared() { return tr('sharedSpace'); },
+  get company() { return tr('company'); },
 };
 
-export const PLATFORM: Record<string, string> = { feishu: '飞书', qq: 'QQ' };
+export const PLATFORM: Record<string, string> = { get feishu() { return tr('feishu'); }, qq: 'QQ' };

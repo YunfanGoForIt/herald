@@ -1,4 +1,6 @@
+import {t as tr, localeForUser, withLocale, translate} from '../i18n/server.ts';
 // Nightly upkeep: async scratch/cache sweeps, rule tidying, watch rules, disk alerts and daily brief.
+import {systemMessage} from '../i18n/errors.ts';
 import {existsSync} from 'node:fs';
 import {readdir, rm, stat} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -124,7 +126,7 @@ export async function sweepSessionScratch() {
    cleaned++;
   }
  }
- if (cleaned) event('system', `已清理 ${cleaned} 个闲置会话（旧代 ${SUPERSEDED_IDLE_DAYS} 天、其余 ${SESSION_IDLE_DAYS} 天）里的临时文件（会话记忆保留），腾出约 ${((freeBytes().free - before) / 1e9).toFixed(1)} GB`);
+ if (cleaned) event('system', tr("Reclaimed about {fourth} GB of temporary files from {cleaned} idle sessions. Older generations expire after {SUPERSEDED_IDLE_DAYS} days and others after {SESSION_IDLE_DAYS} days. Memory retained.", "已清理 {cleaned} 个闲置会话（旧代 {SUPERSEDED_IDLE_DAYS} 天、其余 {SESSION_IDLE_DAYS} 天）里的临时文件（会话记忆保留），腾出约 {fourth} GB", {cleaned, SUPERSEDED_IDLE_DAYS, SESSION_IDLE_DAYS, fourth: ((freeBytes().free - before) / 1e9).toFixed(1)}));
  return cleaned;
 }
 
@@ -146,7 +148,7 @@ export async function sweepGuestInbox(maxAgeDays = 14) {
    try { await rm(full, {recursive: true, force: true}); removed++; } catch {}
   }
  }
- if (removed) event('system', `已清理 ${removed} 个超过 ${maxAgeDays} 天的访客 inbox 临时文件，腾出约 ${Math.max(0, (freeBytes().free - before) / 1e9).toFixed(2)} GB`);
+ if (removed) event('system', tr("Removed {removed} guest inbox files older than {maxAgeDays} days, freeing about {third} GB.", "已清理 {removed} 个超过 {maxAgeDays} 天的访客 inbox 临时文件，腾出约 {third} GB", {removed, maxAgeDays, third: Math.max(0, (freeBytes().free - before) / 1e9).toFixed(2)}));
  return removed;
 }
 
@@ -165,7 +167,7 @@ export async function sweepAgyHomes(maxAgeDays = 14) {
   if ((await newestMtime(full)) >= cutoff) continue;
   try { await rm(full, {recursive: true, force: true}); removed++; } catch {}
  }
- if (removed) event('system', `已清理 ${removed} 个超过 ${maxAgeDays} 天的 Antigravity 会话缓存目录`);
+ if (removed) event('system', tr("Removed {removed} Antigravity session caches older than {maxAgeDays} days.", "已清理 {removed} 个超过 {maxAgeDays} 天的 Antigravity 会话缓存目录", {removed, maxAgeDays}));
  return removed;
 }
 
@@ -180,51 +182,65 @@ export async function trimDepCaches() {
   await exec('chmod', ['-R', 'u+w', dir], {maxBuffer: 1024 * 1024}).catch(() => {});
   const entries = (await readdir(dir).catch(() => [] as string[])).map(n => join(dir, n));
   if (entries.length) await exec('nice', [...LOW_IO, 'rm', '-rf', '--', ...entries], {maxBuffer: 1024 * 1024});
-  event('system', `共享依赖缓存（${pool}）超过 ${DEP_CACHE_MAX_BYTES / 1e9} GB（${(bytes / 1e9).toFixed(1)} GB），已清空，之后的任务按需重建`);
+  event('system', tr("Shared dependency cache {pool} exceeded {second} GB ({third} GB). It was cleared and will rebuild on demand.", "共享依赖缓存（{pool}）超过 {second} GB（{third} GB），已清空，之后的任务按需重建", {pool, second: DEP_CACHE_MAX_BYTES / 1e9, third: (bytes / 1e9).toFixed(1)}));
  }
 }
 
 const RULES_TIDY_MIN = 10;
-export async function tidyRules() {
+export function tidyRules() {
+ return withLocale(localeForUser('owner'), tidyOwnerRules);
+}
+async function tidyOwnerRules() {
  const rules = getSetting('ownerRules', []) || [];
  if (rules.length < RULES_TIDY_MIN || !available(mainHarness())) return;
- const prompt = [`整理${'本人'}的长期规则（现有 ${rules.length} 条，上限 120）。用 owner_config action=list 看全部规则，然后：`,
-  '1) 意思相同或相近、范围相同的合并成一条：rule_add 合并后的新规则，replaces 填被合并的规则编号（范围自动沿用，旧的同时删掉；保留最新的说法和日期）；',
-  '2) 已被后来的规则取代、或明确写了已过期日期的，rule_remove；',
-  '3) 拿不准的不动，不改变任何规则的意思，不新增原来没有的要求。',
-  '不要发任何消息。最后只回一句：合并了几条、删了几条；没有要改的回「[静默]」。'].join('\n');
- await taskCreate('private', '整理长期规则', prompt, 'work', {platform: 'dashboard', background: true, internal: 'rule-tidy'}, true);
+ const prompt = [tr('Review the owner’s persistent rules ({count} of 120). Read them with owner_config action=list.', '整理本人的长期规则（现有 {count} 条，上限 120）。用 owner_config action=list 看全部规则，然后：',{count:rules.length}),
+  tr("1) Merge equivalent rules with the same scope via rule_add. Set replaces to the old IDs. Retain the latest wording, date and scope.", "1) 意思相同或相近、范围相同的合并成一条：rule_add 合并后的新规则，replaces 填被合并的规则编号（范围自动沿用，旧的同时删掉；保留最新的说法和日期）；"),
+  tr("2) Use rule_remove for superseded or explicitly expired rules.", "2) 已被后来的规则取代、或明确写了已过期日期的，rule_remove；"),
+  tr("3) Leave uncertain cases alone. Preserve meaning and do not add requirements.", "3) 拿不准的不动，不改变任何规则的意思，不新增原来没有的要求。"),
+  tr("Do not send messages. Return only the number of merged and deleted rules, or [静默] if no changes were needed.", "不要发任何消息。最后只回一句：合并了几条、删了几条；没有要改的回「[静默]」。")].join('\n');
+ await taskCreate('private', tr("Consolidate persistent rules", "整理长期规则"), prompt, 'work', {platform: 'dashboard', background: true, internal: 'rule-tidy'}, true);
  kick();
 }
 
 // The brief as a card: counts first, then what needs him (stuck, failed, waiting for approval), the rest folded away.
-const STATUS_ZH: Record<string, string> = {complete: '完成', blocked: '卡住', failed: '失败', awaiting_approval: '等批准', running: '进行中', queued: '排队', scheduled: '定时', paused: '暂停', cancelled: '取消'};
+const statusLabels = () => ({
+ complete: tr('Completed', '完成'), blocked: tr('Blocked', '卡住'), failed: tr('Failed', '失败'),
+ awaiting_approval: tr('Awaiting approval', '等批准'), running: tr('Running', '进行中'),
+ queued: tr('Queued', '排队'), scheduled: tr('Scheduled', '定时'), paused: tr('Paused', '暂停'), cancelled: tr('Cancelled', '取消'),
+});
 const NEEDS_OWNER = ['blocked', 'failed', 'awaiting_approval'];
 const BRIEF_LINES = 12;
 const BRIEF_TITLE_CHARS = 60;
 const BRIEF_ERROR_CHARS = 60;
-const briefItem = (t: any) => `${t.title.slice(0, BRIEF_TITLE_CHARS)}（${STATUS_ZH[t.status] || t.status}）`;
+function briefItem(t:any, labels: Record<string,string>, limit?: number) {
+ const title = limit ? t.title.slice(0,limit) : t.title;
+ return tr('{title} ({status})','{title}（{status}）',{title, status:labels[t.status] || t.status});
+}
 
-function briefCard(day: string, work: any[], granted: string) {
+function briefCard(day: string, work: any[], granted: string, labels: ReturnType<typeof statusLabels>) {
  const count = (xs: string[]) => work.filter(t => xs.includes(t.status)).length;
  const attention = work.filter(t => NEEDS_OWNER.includes(t.status));
  const rest = work.filter(t => !NEEDS_OWNER.includes(t.status));
- const lines = attention.slice(0, BRIEF_LINES).map(t => `- ${briefItem(t)}${t.error ? `：${t.error.replace(/\s+/g, ' ').slice(0, BRIEF_ERROR_CHARS)}` : ''}`);
- if (attention.length > BRIEF_LINES) lines.push(`- 还有 ${attention.length - BRIEF_LINES} 项没列出`);
+ const lines = attention.slice(0, BRIEF_LINES).map(t => `- ${briefItem(t,labels,BRIEF_TITLE_CHARS)}${t.error ? tr(': {error}', '：{error}', {error:systemMessage(t.error).replace(/\s+/g, ' ').slice(0, BRIEF_ERROR_CHARS)}) : ''}`);
+ if (attention.length > BRIEF_LINES) lines.push(tr("- {first} more items", "- 还有 {first} 项没列出", {first: attention.length - BRIEF_LINES}));
  const fields = [
-  {label: '完成', value: String(count(['complete']))},
-  {label: '卡住或失败', value: String(count(['blocked', 'failed']))},
-  {label: '等你批准', value: String(count(['awaiting_approval']))},
-  {label: '其他', value: String(work.length - count(['complete', 'blocked', 'failed', 'awaiting_approval']))},
+  {label: labels.complete, value: String(count(['complete']))},
+  {label: tr("Blocked or failed", "卡住或失败"), value: String(count(['blocked', 'failed']))},
+  {label: tr("Awaiting approval", "等你批准"), value: String(count(['awaiting_approval']))},
+  {label: tr("Other", "其他"), value: String(work.length - count(['complete', 'blocked', 'failed', 'awaiting_approval']))},
  ];
  return {
-  title: `每日简报 · ${day.slice(5)}`, tone: 'info' as const, fields,
-  lines: [...(lines.length ? ['**需要你看的**', ...lines] : ['没有卡住或等你的事。']), ...(granted ? [`**预先授权放行**：${granted}`] : [])],
-  more: rest.length ? {title: `其余 ${rest.length} 项`, lines: rest.map(t => `- ${briefItem(t)}`)} : undefined,
+  title: tr("Daily briefing · {first}", "每日简报 · {first}", {first: day.slice(5)}), tone: 'info' as const, fields,
+  lines: [...(lines.length ? [tr("**Needs your attention**", "**需要你看的**"), ...lines] : [tr("No blocked tasks or pending decisions.", "没有卡住或等你的事。")]), ...(granted ? [tr("**Covered by standing grants**: {granted}", "**预先授权放行**：{granted}", {granted})] : [])],
+  more: rest.length ? {title: tr("Other items ({length})", "其余 {length} 项", {length: rest.length}), lines: rest.map(t => `- ${briefItem(t,labels,BRIEF_TITLE_CHARS)}`)} : undefined,
  };
 }
 
 export function dailyBrief(day: string, saveDocFn?: (p: any, id?: string) => any) {
+ return withLocale(localeForUser('owner'), () => buildBrief(day, saveDocFn));
+}
+function buildBrief(day: string, saveDocFn?: (p: any, id?: string) => any) {
+ const labels = statusLabels();
  const since = new Date(Date.parse(day + 'T00:00:00Z') - tzOffset() * 60e3).toISOString();
  const tasks: any[] = db.prepare('SELECT title,status,result,error,space_id,origin,mode,executor FROM tasks WHERE updated>=? ORDER BY updated').all(since) as any[];
  const work = tasks
@@ -237,13 +253,13 @@ export function dailyBrief(day: string, saveDocFn?: (p: any, id?: string) => any
   })
   .filter(t => t.executor !== 'direct' || ['blocked', 'awaiting_approval'].includes(t.status))
   .filter(t => JSON.parse(t.origin || '{}').platform === 'dashboard' || ['blocked', 'awaiting_approval'].includes(t.status) || t.mode === 'work');
- const lines = work.map(t => `- ${t.title}（${t.status}）${t.error ? `：${t.error.slice(0, 120)}` : ''}`);
+ const lines = work.map(t => `- ${briefItem(t,labels)}${t.error ? tr(': {error}', '：{error}', {error:systemMessage(t.error).slice(0,120)}) : ''}`);
  const granted = grantDigest();
  if (granted) lines.push('- ' + granted);
  const body = lines.join('\n');
  if (lines.length) {
-  saveDocFn?.({spaceId: 'private', title: `每日简报 · ${day}`, body, source: `${AGENT} 任务状态记录`});
-  queuePrivateBrief(`${AGENT} 每日简报 · ${day}\n${body}`, briefCard(day, work, granted));
+  saveDocFn?.({spaceId: 'private', title: tr("Daily briefing · {day}", "每日简报 · {day}", {day}), body, source: tr("{AGENT} task status log", "{AGENT} 任务状态记录", {AGENT})});
+  queuePrivateBrief(tr("{AGENT} daily briefing · {day}\n{body}", "{AGENT} 每日简报 · {day}\n{body}", {AGENT, day, body}), briefCard(day, work, granted, labels));
  }
  setSetting('lastBrief', day);
 }
@@ -253,6 +269,9 @@ const QUIET_RUN_MS = 3 * 3600e3, LATE_WAKE_MS = 10 * 60e3, LATE_WAKE_TELL_MS = 3
 const iso = (ms: number) => new Date(Date.now() - ms).toISOString();
 
 export function watchRules() {
+ return withLocale(localeForUser('owner'), watchOwnerTasks);
+}
+function watchOwnerTasks() {
  const told: Record<string, string> = getSetting('watchTold', {}) || {};
  const tell = (key: string, msg: string, taskId: string) => {
   if (told[key]) return;
@@ -263,15 +282,15 @@ export function watchRules() {
  for (const t of db.prepare(`SELECT t.id,t.title,t.space_id FROM tasks t WHERE t.status='running' AND t.updated<?
   AND NOT EXISTS(SELECT 1 FROM events e WHERE e.task_id=t.id AND e.created>=?) AND NOT EXISTS(SELECT 1 FROM operations o WHERE o.task_id=t.id AND o.created>=?)
   AND NOT EXISTS(SELECT 1 FROM questions q WHERE q.task_id=t.id AND q.answer IS NULL)`).all(iso(QUIET_RUN_MS), iso(QUIET_RUN_MS), iso(QUIET_RUN_MS)) as any[])
-  tell('quiet:' + t.id, `任务「${String(t.title).slice(0, 60)}」（${t.id.slice(0, 8)}，${t.space_id}）运行中但 3 小时没有任何动静，可能卡住了，请看一下（没有自动停止它）。`, t.id);
+  tell('quiet:' + t.id, tr("Task “{first}” ({second}, {space_id}) has had no activity for three hours. Check whether it is stuck. It is still running.", "任务「{first}」（{second}，{space_id}）运行中但 3 小时没有任何动静，可能卡住了，请看一下（没有自动停止它）。", {first: String(t.title).slice(0, 60), second: t.id.slice(0, 8), space_id: t.space_id}), t.id);
  for (const t of db.prepare("SELECT id,title,space_id,next_wake FROM tasks WHERE status='scheduled' AND next_wake<?").all(iso(LATE_WAKE_MS)) as any[]) {
   if (!told['late:' + t.id]) {
    told['late:' + t.id] = now();
-   event('watch', `唤醒迟了（应在 ${t.next_wake}），重新触发调度`, t.space_id, t.id);
+   event('watch', tr("Late wake (due {next_wake}). Retrying now.", "唤醒迟了（应在 {next_wake}），重新触发调度", {next_wake: t.next_wake}), t.space_id, t.id);
    kick();
    continue;
   }
-  if (t.next_wake < iso(LATE_WAKE_TELL_MS)) tell('late2:' + t.id, `任务「${String(t.title).slice(0, 60)}」（${t.id.slice(0, 8)}）该在 ${localTime(new Date(t.next_wake), 16)} 唤醒，到现在还没跑，请看一下。`, t.id);
+  if (t.next_wake < iso(LATE_WAKE_TELL_MS)) tell('late2:' + t.id, tr("Task “{first}” ({second}) was due at {third} and has not run yet. Please check it.", "任务「{first}」（{second}）该在 {third} 唤醒，到现在还没跑，请看一下。", {first: String(t.title).slice(0, 60), second: t.id.slice(0, 8), third: localTime(new Date(t.next_wake), 16)}), t.id);
  }
  const day = iso(86400e3);
  for (const k of Object.keys(told)) if (told[k] < day) delete told[k];
@@ -285,7 +304,7 @@ export function diskWatch() {
   const day = localTime(new Date(), 10);
   if (getSetting('diskAlert') === day) return;
   setSetting('diskAlert', day);
-  const msg = `服务器磁盘只剩 ${(free / 1e9).toFixed(1)} GB（共 ${(total / 1e9).toFixed(0)} GB）。写满后 ${AGENT} 的所有任务都会失败，请尽快清理。`;
+  const msg = translate(localeForUser('owner'),"Only {first} GB of {second} GB remains. Free up space soon so {AGENT} can keep running tasks.", "服务器磁盘只剩 {first} GB（共 {second} GB）。写满后 {AGENT} 的所有任务都会失败，请尽快清理。", {first: (free / 1e9).toFixed(1), second: (total / 1e9).toFixed(0), AGENT});
   event('error', msg);
   queuePrivateBrief(msg);
  } catch (e: any) { console.error('[diskWatch]', String(e?.message || e).slice(0, 200)); }

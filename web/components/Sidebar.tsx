@@ -1,3 +1,5 @@
+import {LanguagePicker} from './LanguagePicker';
+import {tr} from '../lib/shell-text';
 import { useState } from 'react';
 import {
   BarChart3, Building2, Library, ListChecks, LogOut, MessageSquare, MessagesSquare,
@@ -9,19 +11,20 @@ import { useApp, hasAdminView } from '../context';
 import { PLATFORM } from '../format';
 import { taskAttention } from '../lib/task-view';
 import { sceneHealth } from '../scenes';
-import { extensionNavOverrides, extensionPages, extensionSidebarWidgets, extensionSlots, extensionTheme } from '../extensions';
+import { extensionNavOverrides, extensionPages, extensionSidebarWidgets, extensionTheme } from '../extensions';
+import { renderSlots } from './ExtensionSlot';
 import type { Space } from '../types';
 
 export const GLOBAL_PAGES: { id: string; label: string; icon: LucideIcon }[] = [
-  { id: 'chat', label: '对话', icon: MessageSquare },
-  { id: 'overview', label: '总览', icon: LayoutDashboard },
-  { id: 'tasks', label: '任务', icon: ListChecks },
-  { id: 'knowledge', label: '知识库', icon: BookOpen },
-  { id: 'collab', label: '群协作', icon: MessagesSquare },
-  { id: 'usage', label: '用量', icon: BarChart3 },
-  { id: 'system', label: '系统', icon: ShieldCheck },
-  { id: 'users', label: '成员管理', icon: Users },
-  { id: 'settings', label: '设置', icon: Settings },
+  { id: 'chat', get label() {return tr('chat');}, icon: MessageSquare },
+  { id: 'overview', get label() {return tr('overview');}, icon: LayoutDashboard },
+  { id: 'tasks', get label() {return tr('tasks');}, icon: ListChecks },
+  { id: 'knowledge', get label() {return tr('knowledge');}, icon: BookOpen },
+  { id: 'collab', get label() {return tr('collab');}, icon: MessagesSquare },
+  { id: 'usage', get label() {return tr('usage');}, icon: BarChart3 },
+  { id: 'system', get label() {return tr('system');}, icon: ShieldCheck },
+  { id: 'users', get label() {return tr('users');}, icon: Users },
+  { id: 'settings', get label() {return tr('settings');}, icon: Settings },
 ];
 
 const SIDEBAR_CORE_IDS = ['chat', 'overview', 'tasks', 'knowledge'];
@@ -53,9 +56,9 @@ export function Sidebar({
   const navOverrides = extensionNavOverrides(state);
   const [collapsed, setCollapsed] = useState<boolean>();
   const rail = navOverrides.rail !== undefined && (collapsed ?? navOverrides.rail);
-  const toggleLabel = rail ? '展开侧栏' : '收起侧栏';
+  const toggleLabel = rail ? tr('expand') : tr('collapse');
   const sidebarWidgets = extensionSidebarWidgets(state);
-  const footerSlots = extensionSlots(state, 'sidebarFooter');
+  const footerSlots = renderSlots(state, 'sidebarFooter', {});
   const theme = extensionTheme(state);
   const BrandLogo = theme.logo;
 
@@ -70,7 +73,7 @@ export function Sidebar({
   const primaryPages = [
     ...GLOBAL_PAGES.filter(p => SIDEBAR_CORE_IDS.includes(p.id)),
     ...extensionPages(state).filter(p => !p.hidden),
-    ...(showUsers ? [{ id: 'users', label: '成员管理', icon: Users }] : []),
+    ...(showUsers ? [{ id: 'users', get label() {return tr('users');}, icon: Users }] : []),
   ].filter(p => !navOverrides.hide.has(p.id))
     .map(p => ({ ...p, label: navOverrides.rename[p.id] || p.label, icon: p.icon || Puzzle }));
 
@@ -99,7 +102,7 @@ export function Sidebar({
       )}
 
       <div className="sidebar-scroll">
-        <nav className="nav" aria-label="主导航">
+        <nav className="nav" aria-label={tr('nav')}>
           {primaryPages.map(p => (
             <button
               type="button"
@@ -125,8 +128,8 @@ export function Sidebar({
           </div>
         )}
 
-        <div className="nav-label">空间</div>
-        <nav className="nav" aria-label="工作空间">
+        <div className="nav-label">{tr('spaces')}</div>
+        <nav className="nav" aria-label={tr('workspaceNav')}>
           {spaces.map(s => {
             const Icon = sceneIcon(s);
             const tone = sceneHealth(s, connections);
@@ -146,33 +149,34 @@ export function Sidebar({
               </button>
             );
           })}
-          {hasAdminView(state) && <button type="button" className="nav-item subtle" title="新建公司空间" onClick={onNewScene}>
+          {hasAdminView(state) && <button type="button" className="nav-item subtle" title={tr('newSpace')} onClick={onNewScene}>
             <Plus size={17} />
-            <span>新建公司空间</span>
+            <span>{tr('newSpace')}</span>
           </button>}
         </nav>
       </div>
 
       <div className="sidebar-foot">
-        {footerSlots.length > 0 && <div className="sidebar-slots">{footerSlots.map((Slot, i) => <Slot key={i} />)}</div>}
+        <LanguagePicker account />
+        {footerSlots.length > 0 && <div className="sidebar-slots">{footerSlots}</div>}
         {showSettings && (
           <button
             type="button"
             className={settingsActive ? 'nav-item active' : 'nav-item'}
-            title={navOverrides.rename.settings || '设置'}
-            aria-label={navOverrides.rename.settings || '设置'}
+            title={navOverrides.rename.settings || tr('settings')}
+            aria-label={navOverrides.rename.settings || tr('settings')}
             aria-current={settingsActive ? 'page' : undefined}
             onClick={() => onNavigate('settings')}
           >
             <Settings size={17} />
-            <span>{navOverrides.rename.settings || '设置'}</span>
+            <span>{navOverrides.rename.settings || tr('settings')}</span>
             {(state.collab?.pending || 0) > 0 && <b className="nav-count">{state.collab!.pending}</b>}
           </button>
         )}
-        <span className={online ? 'live live-on' : 'live'}>{online ? '实时连接' : '连接中断，重连中'}</span>
-        <button type="button" className="nav-item" title="退出登录" onClick={onLogout}>
+        <span className={online ? 'live live-on' : 'live'}>{online ? tr('live') : tr('offline')}</span>
+        <button type="button" className="nav-item" title={tr('logout')} onClick={onLogout}>
           <LogOut size={16} />
-          <span>退出登录</span>
+          <span>{tr('logout')}</span>
         </button>
       </div>
     </aside>

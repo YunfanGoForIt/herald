@@ -1,3 +1,4 @@
+import {t as tr} from '../i18n/server.ts';
 import {db, now} from '../store.ts';
 import {stopTask} from './scheduler.ts';
 
@@ -7,7 +8,7 @@ export async function setCliAccountStatus(userId: string, status: string, update
  db.exec('BEGIN IMMEDIATE');
  try {
   const user = db.prepare('SELECT role FROM cli_users WHERE id=?').get(userId);
-  if (!user || (user.role === 'owner' && status !== 'active')) throw new Error('无法更改此命令行账号状态');
+  if (!user || (user.role === 'owner' && status !== 'active')) throw new Error(tr("Cannot change this CLI account’s status.", "无法更改此命令行账号状态"));
   updateFields?.();
   db.prepare('UPDATE cli_users SET status=? WHERE id=?').run(status, userId);
   if (status !== 'active') {
@@ -21,11 +22,11 @@ export async function setCliAccountStatus(userId: string, status: string, update
    }
    db.prepare(`UPDATE tasks SET status='cancelled',next_wake=NULL,pending_schedule=NULL,error=?,updated=?
     WHERE status IN ('queued','scheduled','running','awaiting_approval','paused','blocked')
-    AND json_extract(origin,'$.cliUser')=?`).run('命令行账号已停用', now(), userId);
+    AND json_extract(origin,'$.cliUser')=?`).run(tr("CLI account disabled.", "命令行账号已停用"), now(), userId);
    // A completed turn can still have an unused approval awaiting a follow-up.
-   db.prepare(`UPDATE op_approvals SET status='closed',decided=?,note='命令行账号已停用'
+   db.prepare(`UPDATE op_approvals SET status='closed',decided=?,note=?
     WHERE status IN ('pending','approved') AND task_id IN
-    (SELECT id FROM tasks WHERE json_extract(origin,'$.cliUser')=?)`).run(now(), userId);
+    (SELECT id FROM tasks WHERE json_extract(origin,'$.cliUser')=?)`).run(now(), tr('CLI account disabled.', '命令行账号已停用'), userId);
    if (status === 'revoked') db.prepare('DELETE FROM cli_keys WHERE user_id=?').run(userId);
   }
   db.exec('COMMIT');

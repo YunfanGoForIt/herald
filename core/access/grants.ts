@@ -1,3 +1,4 @@
+import {localeForUser,translate,t} from '../i18n/server.ts';
 // Standing grants (预先授权): the owner says once that a kind of operation may go ahead without asking him each time,
 // e.g. "work requests from this agent in this company", "merging PRs in my own tasks", "GitLab pushes for members'
 // requests". A grant names what it covers, where, for whom, how often per day and until when. The gates that would
@@ -107,7 +108,8 @@ function record(g: Grant, task: any, kind: 'approved' | 'write', key: string, su
  const result = JSON.stringify({grant: g.id, name: g.name, key, amount, summary: summary.slice(0, 300)});
  db.prepare(`INSERT INTO operations(id,task_id,tool,status,result,created) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE
   SET tool=excluded.tool,status=excluded.status,result=excluded.result,created=excluded.created WHERE operations.status='released'`).run(id, task.id, 'grant:' + g.id, kind, result, now());
- event('grant', `预先授权「${g.name}」放行（${key}）：${summary.slice(0, 160)}`, task.space_id, task.id);
+ event('grant', t('Standing grant “{name}” allowed {key} — {summary}', '预先授权「{name}」放行（{key}）：{summary}',
+  {name:g.name, key, summary:summary.slice(0, 160)}), task.space_id, task.id);
 }
 
 /** A grant that lets this single operation go ahead without asking (used and recorded), or null when none does or
@@ -226,7 +228,8 @@ function validGrant(b: any): Omit<Grant, 'id' | 'created'> {
 function shown(g: Grant) {
  const needsRebind = g.who.filter(x => typeof x === 'string' && !ASKER_KINDS.includes(x));
  return {...g, usedToday: usedToday(g), expired: !live(g), ...(needsRebind.length ? {
-  needsRebind, notice: '这些旧具名主体已停用，请用来源消息的 platform、appId、senderId 重新添加授权。',
+  needsRebind, notice: t('These legacy senders are disabled. Add them again using platform, appId and senderId from the source message.',
+   '这些旧具名主体已停用，请用来源消息的 platform、appId、senderId 重新添加授权。'),
  } : {})};
 }
 
@@ -245,14 +248,16 @@ export function grantAction(task: any, b: any) {
  if (op === 'add') {
   const g: Grant = {id: randomBytes(3).toString('hex'), ...validGrant(b), created: now()};
   setSetting(SETTING, [...grants(), g]);
-  event('auth', `本人新增预先授权「${g.name}」：${g.what.join(',')}；谁 ${JSON.stringify(g.who)}；在 ${g.where.join(',') || '任何地方'}；到 ${g.expires.slice(0, 10)}`, null, task.id);
+  event('auth', t('Owner added standing grant “{name}” for {who} in {where} until {date} — {scope}',
+   '本人新增预先授权「{name}」：{scope}；谁 {who}；在 {where}；到 {date}',
+   {name:g.name, scope:g.what.join(','), who:JSON.stringify(g.who), where:g.where.join(',') || t('all spaces','任何地方'), date:g.expires.slice(0,10)}), null, task.id);
   return {ok: true, grant: shown(g)};
  }
  if (op === 'remove') {
   const all = grants();
   const left = all.filter(g => g.id !== b.id && g.name !== b.id);
   setSetting(SETTING, left);
-  event('auth', `本人撤销预先授权 ${b.id}`, null, task.id);
+  event('auth', t('Owner revoked standing grant {id}', '本人撤销预先授权 {id}', {id:b.id}), null, task.id);
   return {ok: true, removed: all.length - left.length};
  }
  throw fail('grant 的 op 只能是 add / list / remove / uses');
@@ -269,6 +274,8 @@ export function grantDigest() {
   const name = JSON.parse(r.result || '{}').name || '?';
   byName.set(name, (byName.get(name) || 0) + 1);
  }
- const parts = [...byName].map(([name, n]) => `${name}×${n}`).join('，');
- return `预先授权最近 24 小时放行 ${rows.length} 次：${parts}（明细 owner_config action=grant op=uses）`;
+ const locale=localeForUser('owner');
+ const parts = [...byName].map(([name, n]) => `${name}×${n}`).join(locale==='en'?', ':'，');
+ return translate(locale,'Standing grants used {count} times in the last 24 hours: {parts} (details: owner_config action=grant op=uses)',
+  '预先授权最近 24 小时放行 {count} 次：{parts}（明细 owner_config action=grant op=uses）',{count:rows.length,parts});
 }

@@ -7,13 +7,15 @@ import {allHarnesses} from '../harness-registry.ts';
 import {join} from 'node:path';
 import {configDir} from '../profile.mjs';
 import {credential, db, event, getSetting, now, saveCredential, setSetting} from '../store.ts';
-import {activeCliTier, taskAudience} from '../access/who.ts';
-import {requestSource, taskOrigin} from '../access/authority.ts';
+import {activeCliTier, taskAudience, isHookId, validHookOrigin} from '../access/who.ts';
+import {requestSource} from '../access/authority.ts';
+import type {ExtensionMcpServer} from '../extension-types.ts';
 import {extensionMcpServers} from '../extensions.ts';
 import {secret} from '../broker/secrets.ts';
 
 export type McpTransport = 'stdio' | 'http' | 'sse';
 export type McpAudience = 'owner' | 'member' | 'guest';
+type McpSource = NonNullable<ExtensionMcpServer['sources']>[number];
 export type McpServer = {
  name: string;
  transport?: McpTransport;
@@ -34,6 +36,7 @@ export type ManagedMcpMeta = {
  args?: string[];
  url?: string;
  audience: McpAudience[];
+ sources?: McpSource[];
  spaces: string[];
  envKeys: string[];
  headerKeys: string[];
@@ -50,6 +53,7 @@ export type McpView = {
  args?: string[];
  url?: string;
  audience: McpAudience[];
+ sources?: McpSource[];
  spaces: string[];
  envKeys: string[];
  headerKeys: string[];
@@ -67,6 +71,7 @@ const NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 const HEADER_KEY_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const VALID_AUDIENCES = new Set<McpAudience>(['owner', 'member', 'guest']);
+const STANDARD_SOURCES = new Set<McpSource>(['chat', 'web', 'dashboard', 'cli', 'system']);
 const MAX_SERVERS = 60;
 const MAX_VAL_CHARS = 8192;
 const SECRET_REF_RE = /\$\{secret:([a-z][a-z0-9-]{1,40})(?:\.([a-zA-Z][a-zA-Z0-9_]{0,40}))?\}/g;
@@ -82,15 +87,35 @@ function checkName(raw: any): string {
  return name;
 }
 
-function normalizeAudience(raw: any): McpAudience[] {
- if (!Array.isArray(raw)) return ['owner'];
- const list = [...new Set(raw.map(x => String(x).trim().toLowerCase()).filter((x): x is McpAudience => VALID_AUDIENCES.has(x as McpAudience)))];
- return list.length ? list : ['owner'];
+// Validate before deduplication. A bad allowlist must never broaden access, fall
+// back to defaults, or unmask a lower-priority definition of the same server.
+function validSource(value: unknown, members: McpAudience[]) {
+ if (typeof value !== 'string' || value.length > 166) return false;
+ if (STANDARD_SOURCES.has(value as McpSource)) return true;
+ const [kind, hook, connection, extra] = value.split(':',4);
+ return kind === 'hook' && members.includes('member') && isHookId(hook) &&
+  (connection === undefined || isHookId(connection)) && extra === undefined;
 }
-
-function normalizeSpaces(raw: any): string[] {
- if (!Array.isArray(raw)) return [];
- return [...new Set(raw.map(x => String(x || '').trim()).filter(Boolean))];
+type Scope = Pick<ManagedMcpMeta, 'audience' | 'spaces' | 'sources'>;
+function normalizeScope({audience = ['owner'], spaces = [], sources}: {
+ audience?: unknown; spaces?: unknown; sources?: unknown;
+}, strict = false): Scope & {enabled?: false} {
+ const validAudience = Array.isArray(audience) && audience.length > 0 &&
+  audience.every(a => typeof a === 'string' && VALID_AUDIENCES.has(a.trim().toLowerCase() as McpAudience));
+ const validSpaces = Array.isArray(spaces) && spaces.every(s => typeof s === 'string' && s.trim());
+ const members = validAudience ? audience.map(a=>a.trim().toLowerCase() as McpAudience) : [];
+ const validSources = sources === undefined || (Array.isArray(sources) && sources.length > 0 && sources.length <= 100 &&
+  sources.every(s => validSource(s, members)));
+ if (!validAudience || !validSpaces || !validSources) {
+  if (!strict) return {enabled:false, audience:[], spaces:[], sources:[]};
+  if (!validAudience || !validSpaces) throw fail('MCP 受众和空间须为有效标识数组，请至少选择一个受众');
+  throw fail('MCP 请求来源无效，Webhook 须指定连接并允许成员受众');
+ }
+ return {
+  audience: [...new Set(members)],
+  spaces: [...new Set(spaces.map(s => s.trim()))],
+  ...(sources && {sources: [...new Set<McpSource>(sources)]}),
+ };
 }
 
 function normalizePairs(raw: any, keyRe: RegExp, label: string): Record<string, string> {
@@ -155,7 +180,7 @@ function inferTransport(raw: any, url?: string): McpTransport {
  return t === 'sse' || /\/sse(?:[/?#]|$)/i.test(url) ? 'sse' : 'http';
 }
 
-type FileEntry = McpServer & {transport: McpTransport; audience: McpAudience[]; spaces: string[]; enabled: boolean};
+type FileEntry = McpServer & Scope & {transport: McpTransport; enabled: boolean};
 type Definition = {
  view: McpView;
  // Decrypt only after selection, scope and runner checks. Never cache the interpolated values.
@@ -198,8 +223,7 @@ function loadFileServers() {
     ...(url
      ? {url: checkUrl(url), headers: normalizePairs(s.headers, HEADER_KEY_RE, '请求头')}
      : {command: String(s.command), args: Array.isArray(s.args) ? s.args.map(String) : [], env: normalizePairs(s.env, ENV_KEY_RE, '环境变量')}),
-    audience: normalizeAudience(s.audience),
-    spaces: normalizeSpaces(s.spaces),
+    ...normalizeScope(s),
    });
   } catch { console.error('[mcp.json] 服务配置无效', name); }
  }
@@ -215,6 +239,7 @@ function loadManagedServers() {
  if (!managedCache || Date.now() - managedCache.at >= 15000) {
   const meta = Object.values(readManagedMeta())
    .filter(m => m && NAME_RE.test(m.name) && m.name !== 'herald')
+   .map(m => ({...m, ...normalizeScope(m)}))
    .sort((a, b) => a.name.localeCompare(b.name));
   managedCache = {at: Date.now(), meta};
  }
@@ -243,6 +268,7 @@ function registry(task: any): Map<string, Definition> {
   const view: McpView = {
    name: s.name, enabled: s.enabled, transport: s.transport, audience: s.audience, spaces: s.spaces,
    ...(s.url ? {url: s.url} : {command: s.command, args: s.args || []}),
+   ...(s.sources && {sources: s.sources}),
    envKeys: Object.keys(s.env || {}), headerKeys: Object.keys(s.headers || {}),
    source: extension ? 'extension' : 'file', editable: false, extension,
   };
@@ -250,8 +276,7 @@ function registry(task: any): Map<string, Definition> {
  };
  for (const s of loadFileServers().servers) add(s);
  for (const {ext, ...s} of extensionMcpServers(task)) {
-  add({...s, enabled: true, transport: inferTransport(s.transport, s.url),
-   audience: normalizeAudience(s.audience), spaces: normalizeSpaces(s.spaces)}, ext);
+  add({...s, enabled: true, transport: inferTransport(s.transport, s.url), ...normalizeScope(s)}, ext);
  }
  return definitions;
 }
@@ -355,8 +380,11 @@ function prepareManaged(input: any, mode: SaveMode = 'draft') {
   transport,
   enabled: input?.disabled === true ? false : (input?.enabled === undefined ? (old?.enabled ?? true) : input.enabled !== false),
   ...(url ? {url} : {command, args: args || []}),
-  audience: input?.audience !== undefined ? normalizeAudience(input.audience) : (old?.audience || ['owner']),
-  spaces: input?.spaces !== undefined ? normalizeSpaces(input.spaces) : (old?.spaces || []),
+  ...normalizeScope({
+   audience: input.audience !== undefined ? input.audience : old?.audience,
+   sources: input.sources !== undefined ? input.sources : old?.sources,
+   spaces: input.spaces !== undefined ? input.spaces : old?.spaces,
+  }, true),
   envKeys: Object.keys(keptEnv).sort(),
   headerKeys: Object.keys(keptHeaders).sort(),
   created: old?.created || ts,
@@ -417,7 +445,7 @@ export function removeMcpServer(nameIn: any, how = '控制台'): {removed: strin
 }
 
 /** Parses standard Claude Desktop / Cursor / Antigravity / VS Code MCP JSON and saves each valid server. */
-export function importMcpJson(raw: any, opts: {audience?: any; spaces?: any; how?: string; overwrite?: boolean} = {}) {
+export function importMcpJson(raw: any, opts: {audience?: any; sources?: unknown; spaces?: any; how?: string; overwrite?: boolean} = {}) {
  let parsed: any = raw;
  if (typeof raw === 'string') {
   try { parsed = JSON.parse(raw); } catch { throw fail('JSON 格式错误，无法解析'); }
@@ -444,12 +472,18 @@ export function importMcpJson(raw: any, opts: {audience?: any; spaces?: any; how
    if (old && !old.editable) throw fail('标识已由文件或扩展使用，请更换服务标识');
    if (old && opts.overwrite !== true) throw fail('已存在，默认保留原服务');
    if (!(cfg.url || cfg.serverUrl || cfg.httpUrl || cfg.command)) throw fail('请填写服务地址或命令');
+   // A pasted document cannot opt its own server into a webhook connection.
+   if (!old && opts.sources === undefined && Array.isArray(cfg.sources) &&
+       cfg.sources.some((s: unknown) => typeof s === 'string' && s.startsWith('hook:'))) {
+    throw fail('请在导入选项中明确授权 Webhook 连接');
+   }
    // Imported documents cannot authorize deletion of masked values or expand an existing grant.
    saveMcpServer({
     name, url: cfg.url ?? cfg.serverUrl ?? cfg.httpUrl, command: cfg.command, args: cfg.args,
     transport: cfg.transport ?? cfg.type, label: cfg.label, description: cfg.description,
     headers: cfg.headers, env: cfg.env, enabled: cfg.enabled, disabled: cfg.disabled,
     audience: old?.audience ?? opts.audience ?? cfg.audience,
+    sources: old ? old.sources : opts.sources === undefined ? cfg.sources : opts.sources,
     spaces: old?.spaces ?? opts.spaces ?? cfg.spaces,
    }, opts.how || 'JSON 导入', old ? 'update' : 'upsert');
    if (old) updated.push(name); else imported.push(name);
@@ -503,16 +537,30 @@ export async function probeMcpServer(target: string | Partial<McpServer>) {
 
 /** Resolve only the servers the current task and selected harness are allowed to use. */
 export function mcpServersFor(task: any, transports?: readonly McpTransport[]): McpServer[] {
- if (transports?.length === 0 || task?.mode === 'distill' || requestSource(task) === 'overheard') return [];
- const audience = taskAudience(task);
- if (audience === 'guest') {
-  const origin = taskOrigin(task);
-  if (!origin.cli || !origin.cliUser || activeCliTier(origin.cliUser) !== 'friend') return [];
+ if (transports?.length === 0 || task?.mode === 'distill') return [];
+ let origin;
+ try { origin = typeof task?.origin === 'string' ? JSON.parse(task.origin) : task?.origin; }
+ catch { return []; }
+ if (!origin || typeof origin !== 'object' || Array.isArray(origin)) return [];
+ const context = {...task, origin};
+ const request = requestSource(context);
+ if (request === 'overheard') return [];
+ const audience = taskAudience(context);
+ if (audience === 'guest' && (request !== 'cli' || !origin.cliUser || activeCliTier(origin.cliUser) !== 'friend')) return [];
+ let source: McpSource;
+ if (request === 'hook') {
+  const {hook, hookConnection} = origin;
+  if (audience !== 'member' || !validHookOrigin(origin)) return [];
+  source = hookConnection === undefined ? `hook:${hook}` : `hook:${hook}:${hookConnection}`;
+ } else {
+  if (origin.hook !== undefined || origin.hookConnection !== undefined) return [];
+  source = request;
  }
  const servers: McpServer[] = [];
  for (const def of registry(task).values()) {
   const view = def.view;
   if (!view.enabled || !view.audience.includes(audience)) continue;
+  if (view.sources ? !view.sources.includes(source) : request === 'hook') continue;
   if (view.spaces.length && !view.spaces.includes(task.space_id)) continue;
   if (transports && !transports.includes(view.transport)) continue;
   try {

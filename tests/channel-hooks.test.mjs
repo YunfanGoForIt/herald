@@ -5,6 +5,7 @@ import {randomBytes} from 'node:crypto';
 import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import Fastify from 'fastify';
 import * as lark from '@larksuiteoapi/node-sdk';
 
 const root = mkdtempSync(join(tmpdir(), 'herald-channels-'));
@@ -13,6 +14,7 @@ process.env.HERALD_KEY = join(root, 'key');
 process.env.HERALD_PROFILE = JSON.stringify({agent: {name: 'Helper'}, mode:'team', extensions: []});
 writeFileSync(process.env.HERALD_KEY, randomBytes(32), {mode: 0o600});
 const {db, now, saveCredential, restartConnectors, enqueue, record, defineExtension, supportsCard, parseCardValues, redrawSent} = await import('../core/sdk.ts');
+const {deliverOutbox} = await import('../core/conversation/connectors.ts');
 const {addChannel} = await import('../core/channel.ts');
 const {extensions} = await import('../core/extension-loader.ts');
 const {default: feishu} = await import('../channels/feishu/channel.ts');
@@ -37,17 +39,21 @@ let reads = 0;
 const events = [], forms = [], messages = [], patches = [];
 let offline = false;
 const sent = [];
-let failPatch = false, rejectCard = false;
+let failPatch = false, rejectCard = false, retryCard = false;
+let waitForPatch;
 before(async () => {
  addChannel(feishu);
  mock.method(lark.Client.prototype, 'request', async function (req) {
   assert.match(req.url, /bot\/v3\/info$/);
   this.im.message.create = async ({data}) => {
    sent.push(data);
+   if (retryCard) return {code: 99991400};
    if (rejectCard && data.msg_type === 'interactive') return {code: 1234};
    return {code: 0, data: {message_id: 'sent-'+sent.length, chat_id:data.receive_id}};
   };
-  this.im.message.patch = async req => { patches.push(req); return {code: failPatch ? 1234 : 0}; };
+  this.im.message.get = async () => ({code:0,data:{items:[]}});
+  this.im.message.reply = async ({data}) => this.im.message.create({data:{...data,receive_id:'chat'}});
+  this.im.message.patch = async req => { patches.push(req); if (waitForPatch) await waitForPatch; return {code: failPatch ? 1234 : 0}; };
   this.drive.fileComment.batchQuery = async args => {
    assert.deepEqual(args.data.comment_ids, ['c']);
    reads++;
@@ -294,6 +300,152 @@ test('delivery → native components → typed responses with one validated subm
  assert.deepEqual(forms.at(-1).checks,{confirm:true,rain:false});
  assert.throws(()=>forms.at(-1).selections.visits.push('x'));
  assert.equal(db.prepare('SELECT payload FROM feishu_card_taps WHERE outbox=?').get(id).payload,null);
+});
+
+test('broker → private buttons → outbox delivery isolates tasks and ignores arbitrary closure text',async t=>{
+ const {messagesRoutes}=await import('../core/broker/routes/messages.ts');
+ const {hash}=await import('../core/sdk.ts');
+ const app=Fastify();
+ t.after(()=>app.close());
+ messagesRoutes(app);
+ db.prepare("INSERT OR IGNORE INTO spaces(id,name,kind,created) VALUES(?,?,'company',?)").run(space,'Team',now());
+ const post = async (taskId,token,title) => {
+  const response = await app.inject({method:'POST',url:'/send',headers:{authorization:'Bearer '+token},
+   payload:{text:'Pick a time',card:{title,supersedeKey:'meeting',closed:'invalid',buttons:[{label:'Later'}]}}});
+  assert.equal(response.statusCode,200,response.body);
+  const {id}=response.json();
+  assert.equal(row(id).task_id,taskId);
+  await deliverOutbox();
+  assert.equal(row(id).status,'sent');
+  return id;
+ };
+ const submit = taskId => {
+  const token=randomBytes(32).toString('hex');
+  const dest={...origin,senderId:'owner',isOwner:true};
+  db.prepare(`INSERT INTO tasks(id,space_id,title,prompt,status,mode,origin,created,updated)
+    VALUES(?,?,'Plan','Choose a time','running','work',?,?,?)`).run(taskId,space,JSON.stringify(dest),now(),now());
+  db.prepare('INSERT INTO worker_tokens VALUES(?,?,?,?)').run(hash(token),taskId,space,Date.now()+60000);
+  return title=>post(taskId,token,title);
+ };
+ const sendA=submit('meeting-a');
+ const a=await sendA('First');
+ const b=await submit('meeting-b')('Other');
+ const next=await sendA('Latest');
+ assert.equal(row(a).superseded_by,next);
+ assert.equal(row(b).superseded_by,null);
+ assert.equal(JSON.parse(row(next).rich).closed,undefined);
+ assert.deepEqual(JSON.parse(row(next).rich).buttons,[{label:'Later',reply:'Later'}]);
+});
+
+test('only a delivered interactive card replaces controls, scoped to its issuer, bot and private recipient',async()=>{
+ assert.ok(supportsCard('feishu','supersede'));
+ const rich = {title:'Plan',supersedeKey:'plan',buttons:[{label:'Read',reply:'Read'}]};
+ const queue = (to=origin,opts={})=>enqueue(to,'Review the plan',{kind:'notice',cardIssuer:'review',rich,...opts});
+ const first = queue();
+ const other = queue(origin,{cardIssuer:'other'});
+ const scheduled = queue(origin,{notBefore:'2099-01-01T00:00:00Z'});
+ await deliverOutbox();
+ assert.equal(row(first).status,'sent');
+ assert.equal(await redrawSent(first,{...rich,buttons:[{label:'Read',reply:'Different'}]},'Plan'),false);
+ assert.equal(JSON.parse(row(first).rich).buttons[0].reply,'Read');
+ const click = id=>tap(row(id).platform_message_id,{value:{outbox:id,reply:0}});
+ const held = queue(origin,{hold:['policy']});
+ assert.equal(row(held).status,'held');
+ const fallback = queue();
+ rejectCard = true;
+ try { await deliverOutbox(); } finally { rejectCard = false; }
+ assert.equal(row(fallback).status,'sent');
+ assert.equal(row(fallback).rich,null);
+ assert.equal((await click(fallback)).toast.type,'error');
+ const delayed = queue();
+ retryCard = true;
+ try { await deliverOutbox(); } finally { retryCard = false; }
+ assert.equal(row(delayed).status,'pending');
+ assert.equal(row(first).superseded_by,null);
+ const ownerDm = queue({platform:'feishu',configSpace:space,appId:config.appId,isPrivate:true,ownerDM:true,openId:config.ownerId});
+ const ownerChat = queue({...origin,senderId:config.ownerId,chatId:'owner-chat'});
+ await deliverOutbox();
+ assert.equal(row(ownerDm).superseded_by,ownerChat);
+ assert.equal(row(first).superseded_by,null);
+ const unrelated = Array.from({length:14},(_,i)=>queue({...origin,chatId:'elsewhere-'+i}));
+ await deliverOutbox();
+ await deliverOutbox();
+ const newer = queue(origin,{notBefore:'2099-01-01T00:00:00Z'});
+ db.prepare('UPDATE outbox SET not_before=? WHERE id=?').run(now(),newer);
+ const before = messages.length;
+ const patchCount = patches.length;
+ failPatch = true;
+ try {
+  await deliverOutbox();
+  await new Promise(resolve=>setImmediate(resolve));
+ } finally { failPatch = false; }
+ assert.equal(patches.length,patchCount+1);
+ assert.equal(row(first).superseded_by,newer);
+ assert.equal(JSON.parse(row(first).rich).buttons,undefined);
+ assert.equal(await redrawSent(first,rich,'Plan'),false);
+ for (const id of [other,newer,...unrelated]) assert.equal(row(id).superseded_by,null);
+ for (const [locale,label] of [['en','Use the latest card.'],['zh-CN','请使用最新卡片。']]) {
+  db.prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)').run('language:'+space,JSON.stringify(locale));
+  const stale = await click(first);
+  assert.equal(stale.toast.content,label);
+  assert.equal(stale.card.data.header.template,'grey');
+ }
+ db.prepare('DELETE FROM settings WHERE key=?').run('language:'+space);
+ assert.equal(messages.length,before);
+ assert.equal((await click(newer)).toast.type,'success');
+ assert.equal(messages.length,before+1);
+ // Recalling a replacement cannot revive an earlier timer or retry.
+ db.prepare("UPDATE outbox SET status='recalled' WHERE id=?").run(newer);
+ db.prepare('UPDATE outbox SET not_before=NULL,retry_at=NULL WHERE id IN (?,?)').run(scheduled,delayed);
+ await deliverOutbox();
+ for (const id of [delayed,scheduled]) {
+  assert.equal(row(id).status,'silent');
+  assert.equal(row(id).superseded_by,newer);
+ }
+ const late = queue(origin,{notBefore:now()});
+ const early = queue(origin,{notBefore:'2020-01-01T00:00:00.000Z'});
+ await deliverOutbox();
+ assert.equal(row(late).superseded_by,early);
+ assert.equal(row(late).status,'silent');
+ assert.equal(row(early).status,'sent');
+});
+
+test('replacement wins a pending redraw, and stale forms cannot submit or replay after reconnect',async()=>{
+ const rich = {...survey,supersedeKey:'feedback'};
+ const queue = (card=rich)=>enqueue(origin,'Feedback',{kind:'message',rich:card});
+ const first = queue();
+ const other = queue({...rich,form:{...rich.form,extension:'other'}});
+ await deliverOutbox();
+ const messageId = row(first).platform_message_id;
+ const submit = cardFor(row(first),origin).body.elements.at(-1).elements.at(-1).name;
+ const action = {name:submit,form_value:{note:'private'}};
+ const before = forms.length;
+ offline = true;
+ try { assert.equal((await tap(messageId,action)).toast.type,'info'); } finally { offline = false; }
+ const gate = Promise.withResolvers();
+ waitForPatch = gate.promise;
+ const edit = redrawSent(first,{...rich,title:'Earlier'},'Earlier');
+ const replacement = queue();
+ try {
+  await deliverOutbox();
+  assert.equal(row(first).superseded_by,replacement);
+  assert.equal(row(other).superseded_by,null);
+  assert.equal((await tap(messageId,action)).toast.type,'info');
+ } finally {
+  waitForPatch = null;
+  gate.resolve();
+ }
+ assert.equal(await edit,false);
+ assert.equal(JSON.parse(row(first).rich).form,undefined);
+ assert.equal(JSON.parse(patches.at(-1).data.content).header.template,'grey');
+ db.prepare('UPDATE feishu_card_taps SET retry_at=0 WHERE outbox=?').run(first);
+ await connect();
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(db.prepare('SELECT payload FROM feishu_card_taps WHERE outbox=?').get(first).payload,null);
+ assert.equal(forms.length,before);
+ const latest = cardFor(row(replacement),origin).body.elements.at(-1).elements.at(-1).name;
+ assert.equal((await tap(row(replacement).platform_message_id,{...action,name:latest})).toast.type,'success');
+ assert.equal(forms.length,before+1);
 });
 
 test('unsupported components, invalid defaults, oversized cards and explicit refusals use the supplied body',async()=>{
