@@ -14,7 +14,7 @@ import {enabledMcpCount} from '../container/mcp.ts';
 import {isSupervisor} from '../access/index.ts';
 import {requireRole, readableSpaces, writableSpaces, taskVisibility} from '../auth/guard.ts';
 import {sessionUserId} from './auth.ts';
-import {refreshActor} from '../auth/actor.ts';
+import {actorForUserId, refreshActor} from '../auth/actor.ts';
 import {sseClientConnected, sseClientDisconnected} from './presence.ts';
 
 import type {FastifyInstance} from 'fastify';
@@ -73,6 +73,7 @@ export function stateRoutes(app: FastifyInstance) {
 app.get('/api/events', async (req, reply) => {
  const actor = requireRole(req, ['owner', 'admin', 'member', 'guest']);
  const subscribed = new Set(readableSpaces(actor));
+ const allSpaces = actor.isOwner && taskVisibility(actor,'t').sql==='1';
  reply.hijack();
  reply.raw.writeHead(200, {'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', 'Connection': 'keep-alive', 'X-Accel-Buffering': 'no'});
  // EventSource reconnects and refreshes state. Disconnect slow readers instead
@@ -94,7 +95,11 @@ app.get('/api/events', async (req, reply) => {
   timer = null;
   try {
    if (sessionUserId(req)!==actor.userId) return close();
-   const live = requireRole({actor:refreshActor(actor)}, ['owner','admin','member','guest']);
+   // An unrestricted owner's session follows new spaces. A narrowed actor must
+   // stay within its original scope, even when additional memberships are granted.
+   const current = allSpaces ? actorForUserId(actor.userId) : refreshActor(actor);
+   if (!current || current.role!==actor.role) return close();
+   const live = requireRole({actor:current}, ['owner','admin','member','guest']);
    const spaces = new Set(readableSpaces(live));
    const visible = taskVisibility(live,'t');
    const related = visible.sql === '1' ? null : db.prepare(`SELECT 1 FROM tasks t

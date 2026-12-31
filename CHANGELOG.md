@@ -10,6 +10,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## 0.2.3 · Unreleased
 
+- Report independent database, backup and component manifest versions through the SDK. The existing backup header remains readable.
+- Batch dashboard refreshes with fresh permission checks. Limit document reads per workspace and wake idle deliveries when due.
 - Select channels, extensions and harnesses at startup. Run without the dashboard or CLI and share a startup budget across local instances.
 - Develop and test extensions outside the server checkout. A versioned client API supports scoped tasks, decisions and task events.
 - Close confirmed private cards by issuer and receipt. Task selection uses less memory when queues contain long prompts.

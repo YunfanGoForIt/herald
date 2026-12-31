@@ -98,7 +98,7 @@ jobs:
           scripts/check bench
           node tests/team-auth.bench.mjs
           node tests/task-events.bench.mjs
-          node tests/dashboard.bench.mjs
+          HERALD_LOW_MEMORY=1 node --optimize-for-size --max-semi-space-size=2 tests/dashboard.bench.mjs
           node tests/idle-work.bench.mjs
           node tests/idle-memory.bench.mjs --low-memory --headless --instances=10
       - name: Retain manually requested archives

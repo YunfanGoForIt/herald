@@ -11,6 +11,10 @@ const host = read('package.json');
 const version = host.version;
 const archives = ['sdk','dev','client'].map(id => `herald-${id}-${version}.tgz`);
 const work = mkdtempSync(join(tmpdir(),'herald-consumer-'));
+// Match complete absolute directory names, even in escaped JSON strings.
+// A short checkout path such as /app can also be a prefix of ./approvals.js.
+const roots=[process.cwd(),work].map(p=>RegExp.escape(p.replaceAll('\\','/')));
+const localPath=new RegExp('(?:^|[^A-Za-z0-9_./-])(?:'+roots.join('|')+')(?=$|[^A-Za-z0-9_.-])');
 const files = join(work,'archives');
 const project = join(work,'app');
 const modules = join(project,'node_modules');
@@ -62,8 +66,8 @@ try {
     continue;
    }
    const source=readFileSync(path,'utf8');
-   assert.ok(!source.includes(process.cwd()) && !source.includes(work) &&
-    !/(?:file:\/\/\/|\/(?:Users|home)\/[^/\s]+\/|[a-z]:[\\/]Users[\\/])/i.test(source),'Local path in '+name+'/'+entry.name);
+   assert.ok(!localPath.test(source.replace(/\\+/g,'/')) &&
+    !/(?:file:\/\/\/|\/(?:Users|home)\/[^/\s]+\/|[a-z]:[\\/]Users[\\/])/i.test(source),'Local path in '+name+path.slice(dir.length));
   }
  }
 

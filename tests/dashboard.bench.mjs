@@ -1,7 +1,7 @@
 // Exercise the real route and event listeners with temporary, synthetic workspace data.
 import assert from 'node:assert/strict';
 import {randomBytes} from 'node:crypto';
-import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {mkdtempSync,rmSync,writeFileSync,readFileSync,existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import Fastify from 'fastify';
@@ -34,15 +34,17 @@ try {
   user.run('reader'+i,stamp,stamp);
   for(let j=0;j<5;j++)grant.run('space'+j,'reader'+i,stamp);
  }
- const docs=db.prepare("INSERT INTO documents(id,space_id,title,body,source,version,updated) VALUES(?,?,'Notes','body','manual',1,?)");
+ const docs=db.prepare("INSERT INTO documents(id,space_id,title,body,source,version,updated) VALUES(?,?,'Notes',?,'manual',1,?)");
  const count=100000;
- for(let i=0;i<count;i++) docs.run('page'+i,'space'+i%10,new Date(Date.now()-i*1000).toISOString());
+ const body='x'.repeat(1024);
+ for(let i=0;i<count;i++) docs.run('page'+i,'space'+i%10,body,new Date(Date.now()-i*1000).toISOString());
  db.prepare(`INSERT INTO tasks(id,space_id,title,prompt,status,mode,origin,created,updated)
   VALUES('live','space0','Sample','text','running','qa','{"chatId":"room"}',?,?)`).run(stamp,stamp);
  db.exec('COMMIT');
  app.addHook('onRequest',async req=>{req.actor=actorForUserId(req.headers.reader);});
  stateRoutes(app);
  await app.ready();
+ db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
  const times=[];
  for(let i=0;i<11;i++){
   const start=performance.now();
@@ -67,7 +69,10 @@ try {
  mock.timers.tick(1500);
  const totalMs=performance.now()-start;
  assert.equal(updates,connections.length);
- console.log(JSON.stringify({documents:count,visible:count/2,medianDashboardMs:times.sort((a,b)=>a-b)[5],
+ const rollup='/proc/self/smaps_rollup';
+ const pss=existsSync(rollup)?readFileSync(rollup,'utf8').match(/^Pss:\s+(\d+)/m):null;
+ const pssMiB=pss?Number(pss[1])/1024:undefined;
+ console.log(JSON.stringify({pssMiB,documentBytes:body.length,documents:count,visible:count/2,medianDashboardMs:times.sort((a,b)=>a-b)[5],
   clients:connections.length,events:500,updates,enqueueMs,totalMs}));
 } finally {
  for(const c of connections)c.emit('close');

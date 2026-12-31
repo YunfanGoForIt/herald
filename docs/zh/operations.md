@@ -32,7 +32,7 @@
 
 - `node tests/team-auth.bench.mjs` — 会话鉴权和可写空间查询
 - `node tests/task-events.bench.mjs` — 空闲订阅、状态快照和事件补收
-- `node tests/dashboard.bench.mjs` — 看板响应和事件分发
+- `HERALD_LOW_MEMORY=1 node --optimize-for-size --max-semi-space-size=2 tests/dashboard.bench.mjs` — 看板响应和事件分发
 - `node tests/idle-work.bench.mjs` — 维护任务和定时投递查询
 
 ### 多实例共享启动额度

@@ -109,3 +109,23 @@ test('a revoked session and a stalled stream both release their listeners',async
   assert.equal(listeners.size,initial);
  }
 });
+
+test('new spaces invalidate unrestricted owner views without expanding restricted sessions',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const subscribe=async actor=>{
+  const raw=new EventEmitter(),writes=[];
+  await routes['/api/events']({actor,cookies:cookiesFor('owner'),raw},{hijack(){},raw:{
+   writeHead(){},write(text){ writes.push(text);return true; },end(){raw.emit('close');},
+  }});
+  t.after(()=>raw.emit('close'));
+  writes.length=0;
+  return writes;
+ };
+ const owner=actorForUserId('owner');
+ const full=await subscribe(owner),limited=await subscribe({...owner,spaces:['older']});
+ db.prepare("INSERT INTO spaces(id,name,kind,created) VALUES('fresh','Fresh','company',?)").run(now());
+ for(const notify of listeners)notify('space','fresh',null);
+ t.mock.timers.tick(1500);
+ assert.deepEqual(full,['event: update\ndata: {"kinds":["space"]}\n\n']);
+ assert.deepEqual(limited,[]);
+});

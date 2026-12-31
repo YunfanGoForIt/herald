@@ -32,7 +32,7 @@ Run each team benchmark independently on comparable hardware. All use synthetic 
 
 - `node tests/team-auth.bench.mjs` — Session and writable workspace lookups
 - `node tests/task-events.bench.mjs` — Idle subscribers, snapshots and replay
-- `node tests/dashboard.bench.mjs` — Dashboard latency and event fan-out
+- `HERALD_LOW_MEMORY=1 node --optimize-for-size --max-semi-space-size=2 tests/dashboard.bench.mjs` — Dashboard latency and event fan-out
 - `node tests/idle-work.bench.mjs` — Maintenance and scheduled delivery queries
 
 ### Sharing a start limit across instances
