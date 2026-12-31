@@ -1,3 +1,5 @@
+import {wakeOutbox} from '../db/outbox-wake.ts';
+export {onEnqueue} from '../db/outbox-wake.ts';
 // Everything Herald says: enqueue (every outgoing message, through the outbound leak check), outboundProblems,
 // stripMarker, plainPaths, alreadySent (a final answer that repeats what send_message said), unbackedClaims,
 // ownerDestination / notifyOwner. Part of the collab facade (collab.ts).
@@ -27,9 +29,6 @@ export function notifyOwner(text:string){
  const c=s&&credential(s.spaceId,s.kind);
  if(c?.enabled)enqueue(ownerDestination(s.spaceId,s.kind,c),text,{kind:'notice'});
 }
-// Delivery starts right away (the runtime registers the sender); the outbox poll is only a fallback.
-let outboxReady:(()=>void)|null=null;
-export function onEnqueue(fn:()=>void){outboxReady=fn;}
 // Every message Herald sends passes the outbound check. Routing markers never reach a chat, a "stay silent" answer is not
 // sent, and nothing about Herald's own internals or any secret goes to anyone but the owner. A prompt rule alone did not
 // keep the model, harness, containers, platform-access details or raw markers out of groups.
@@ -311,7 +310,7 @@ function queueMessage(id:string,origin:any,task:any,body:string,opts:EnqueueOpts
  const attachments=opts.attachments?.length?JSON.stringify(opts.attachments):null;
  db.prepare(INSERT_OUTBOX).run(id,opts.taskId??null,JSON.stringify(o),body,now(),opts.kind||'result',opts.ref??null,attachments,status,error,rich?JSON.stringify(rich):null,opts.notBefore??null,cardScope(o,rich,opts,task));
  if(problems.length)sendHeldToOwner(o,body,error,problems,opts.taskId??null);
- if(outboxReady)setImmediate(outboxReady);
+ if(status!=='silent')wakeOutbox();
  return id;
 }
 

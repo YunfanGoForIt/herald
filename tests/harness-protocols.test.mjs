@@ -1,4 +1,4 @@
-// Tests for Track 2 next-gen harnesses and protocols:
+// Harness transport and protocol coverage:
 // - strict LF-only JSONL framing (preserving embedded U+2028 / U+2029 and split UTF-8 chunks)
 // - ACP v1 JSON-RPC 2.0 client end-to-end against a real mock Node subprocess
 // - OpenCode `run --format json` parser & collector

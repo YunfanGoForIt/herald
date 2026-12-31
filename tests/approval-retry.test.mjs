@@ -1,5 +1,4 @@
-// A mutating tool that waits for the owner's approval: the call refused while waiting (409) must not block the retry
-// after he approved, and the approved operation runs exactly once (regression test from Herald).
+// Retrying an approved operation must execute it exactly once.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';

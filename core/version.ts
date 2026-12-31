@@ -12,6 +12,14 @@ export const HERALD_VERSION: string = (() => {
  try { return String(JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version); } catch { return '0.0.0'; }
 })();
 
+// Independent compatibility lines. Product releases and per-plugin migration
+// counters do not advance these versions.
+export const FORMAT_VERSIONS = Object.freeze({
+ database: '0.0.1',
+ backup: '0.0.1',
+ componentManifest: '0.0.1',
+});
+
 // Interface availability is independent of deployment settings and user permissions.
 export const SDK_FEATURES = Object.freeze([
  'modules.selection', 'http.client-v1', 'tasks.events', 'tasks.activity', 'connections.scoped',
@@ -95,6 +103,9 @@ export function requireCompatible(manifest: any): string {
 /** What a manifest's `herald` field says about this kernel: ok, missing (warn), incompatible or unreadable (refuse). */
 export function heraldRange(manifest: any, version = HERALD_VERSION, locale:'en'|'zh-CN'= /* default-locale */ 'en'): {ok: boolean, warn?: string, error?: string, missingSdk?: boolean} {
  const en = locale==='en';
+ if (manifest?.schemaVersion !== undefined && manifest.schemaVersion !== FORMAT_VERSIONS.componentManifest) {
+  return {ok:false, missingSdk:true, error:en?'Unsupported manifest schemaVersion':'不支持的清单 schemaVersion'};
+ }
  const required: unknown = manifest?.requiresSdk;
  if (required !== undefined) {
   if (!Array.isArray(required) || required.some(item => typeof item !== 'string')) {

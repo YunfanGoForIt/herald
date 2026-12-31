@@ -13,6 +13,8 @@ import {connectorOf, extensionState, runtimeFacts} from '../extensions.ts';
 import {enabledMcpCount} from '../container/mcp.ts';
 import {isSupervisor} from '../access/index.ts';
 import {requireRole, readableSpaces, writableSpaces, taskVisibility} from '../auth/guard.ts';
+import {sessionUserId} from './auth.ts';
+import {refreshActor} from '../auth/actor.ts';
 import {sseClientConnected, sseClientDisconnected} from './presence.ts';
 
 import type {FastifyInstance} from 'fastify';
@@ -36,6 +38,32 @@ const invalidateMeta = (kind: string) => {
  if (kind === 'config' || kind === 'system' || kind === 'connection') metadata.clear();
 };
 
+// A page outside its space's first 500 cannot be in the global first 500.
+// Bound the candidates before sorting, and fetch metadata only for retained pages.
+function recentDocuments(allowed:string[]) {
+ if (!allowed.length) return [];
+ const fields = 'd.id,d.space_id,d.title,d.source,d.version,d.updated,d.path,d.summary';
+ if (allowed.length === 1) return db.prepare(`SELECT ${fields} FROM documents d
+  WHERE d.kind='page' AND d.space_id=? ORDER BY d.updated DESC,d.id DESC LIMIT 500`).all(allowed[0]);
+ return db.prepare(`WITH candidates AS MATERIALIZED (
+   SELECT item.value AS rid, item.key AS ordinal
+   FROM json_each(?) AS space CROSS JOIN json_each((
+    SELECT json_group_array(rowid) FROM (
+     SELECT rowid FROM documents WHERE kind='page' AND space_id=space.value
+     ORDER BY updated DESC,id DESC LIMIT 500
+    )
+   )) AS item
+  ), selected AS (
+   SELECT rid FROM candidates WHERE ordinal<100
+   UNION SELECT rid FROM (
+    SELECT c.rid FROM candidates c JOIN documents d ON d.rowid=c.rid
+    ORDER BY d.updated DESC,d.id DESC LIMIT 500
+   )
+  )
+  SELECT ${fields} FROM selected s JOIN documents d ON d.rowid=s.rid
+  ORDER BY d.updated DESC,d.id DESC`).all(JSON.stringify(allowed));
+}
+
 export function stateRoutes(app: FastifyInstance) {
  listeners.add(invalidateMeta);
 // ---------------------------------------------------------------------------------------------
@@ -44,36 +72,85 @@ export function stateRoutes(app: FastifyInstance) {
 
 app.get('/api/events', async (req, reply) => {
  const actor = requireRole(req, ['owner', 'admin', 'member', 'guest']);
- const visible = taskVisibility(actor, 't');
- const related = visible.sql === '1' ? null : db.prepare(`SELECT 1 FROM tasks t WHERE t.id=? AND ${visible.sql}`);
- const spaces = new Set(readableSpaces(actor));
+ const subscribed = new Set(readableSpaces(actor));
  reply.hijack();
  reply.raw.writeHead(200, {'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', 'Connection': 'keep-alive', 'X-Accel-Buffering': 'no'});
- const send = (kinds: string[]) => reply.raw.write(`event: update\ndata: ${JSON.stringify({kinds})}\n\n`);
- const kinds = new Set<string>();
- let timer: NodeJS.Timeout | null = null;
- const notify = (kind: string, space?: string | null, taskId?: string | null) => {
-  if (related) {
-   if (space && !spaces.has(space)) return;
-   if (taskId ? !related.get(taskId, ...visible.params) : !(kind === 'knowledge' && (!space ? spaces.has('shared') : spaces.has(space)))) return;
-   if (!actor.isOwner && (kind === 'question' || kind === 'answer')) return;
+ // EventSource reconnects and refreshes state. Disconnect slow readers instead
+ // of retaining an unbounded stream of obsolete invalidations.
+ const write = (text:string) => {
+  if (!reply.raw.write(text)) {
+   cleanup();
+   reply.raw.destroy();
   }
-  kinds.add(kind);
-  timer ??= setTimeout(() => { timer = null; send([...kinds]); kinds.clear(); }, 1500);
  };
+ const send = (kinds: string[]) => write(`event: update\ndata: ${JSON.stringify({kinds})}\n\n`);
+ // Keep only invalidation references. Check the current actor and visible task
+ // set once per batch, including when a membership changes before dispatch.
+ const pending = new Map<string, Map<string, {space?:string|null; taskId?:string|null}>>();
+ let timer: NodeJS.Timeout | null = null;
+ let size = 0;
+ const flush = () => {
+  if (timer) clearTimeout(timer);
+  timer = null;
+  try {
+   if (sessionUserId(req)!==actor.userId) return close();
+   const live = requireRole({actor:refreshActor(actor)}, ['owner','admin','member','guest']);
+   const spaces = new Set(readableSpaces(live));
+   const visible = taskVisibility(live,'t');
+   const related = visible.sql === '1' ? null : db.prepare(`SELECT 1 FROM tasks t
+    WHERE t.id IN (SELECT value FROM json_each(?)) AND ${visible.sql} LIMIT 1`);
+   const kinds = [];
+   for (const [kind,refs] of pending) {
+    if (!related) { kinds.push(kind); continue; }
+    const tasks = [];
+    let allowed = false;
+    for (const {space,taskId} of refs.values()) {
+     if (space && !spaces.has(space)) continue;
+     if (taskId) tasks.push(taskId);
+     else if (kind === 'knowledge' && (!space ? spaces.has('shared') : spaces.has(space))) allowed = true;
+    }
+    if (allowed || (tasks.length && related.get(JSON.stringify(tasks),...visible.params))) kinds.push(kind);
+   }
+   if (kinds.length) send(kinds);
+  } catch {
+   close();
+  } finally { pending.clear(); size = 0; }
+ };
+ const notify = (kind: string, space?: string | null, taskId?: string | null) => {
+  if (!actor.isOwner && (kind === 'question' || kind === 'answer' || (!taskId && kind !== 'knowledge'))) return;
+  if (!actor.isOwner && space && !subscribed.has(space)) return;
+  let refs = pending.get(kind);
+  if (!refs) pending.set(kind,refs=new Map());
+  const key = taskId || ':'+(space || '');
+  if (refs.has(key)) return;
+  refs.set(key,{space,taskId});
+  if (++size >= 512) flush();
+  else timer ??= setTimeout(flush,1500);
+ };
+ let closed=false;
+ const heartbeat=setInterval(()=>{
+  try {
+   if (sessionUserId(req)!==actor.userId) return close();
+   write(': heartbeat\n\n');
+  } catch { close(); }
+ },20000);
+ function cleanup(){
+  if (closed) return;
+  closed=true;
+  clearInterval(heartbeat);
+  if (timer) clearTimeout(timer);
+  pending.clear();
+  listeners.delete(notify);
+  sseClientDisconnected();
+ }
+ function close(){
+  cleanup();
+  reply.raw.end();
+ }
+ req.raw.once('close',cleanup);
  listeners.add(notify);
  sseClientConnected();
  send([]);
- const heartbeat = setInterval(() => reply.raw.write(': heartbeat\n\n'), 20000);
- let closed = false;
- req.raw.on('close', () => {
-  if (closed) return;
-  closed = true;
-  clearInterval(heartbeat);
-  if (timer) clearTimeout(timer);
-  listeners.delete(notify);
-  sseClientDisconnected();
- });
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -197,14 +274,7 @@ app.get('/api/state', async (req: any) => {
   ? db.prepare(`SELECT e.* FROM events e JOIN tasks t ON t.id=e.task_id AND e.space_id=t.space_id
      WHERE ${visible.sql} ORDER BY e.id DESC LIMIT 100`).all(...visible.params)
   : db.prepare('SELECT * FROM events ORDER BY id DESC LIMIT 100').all();
- const documents = allowed.length ? db.prepare(`WITH ranked AS (
-    SELECT id, row_number() OVER (ORDER BY updated DESC,id DESC) n,
-     row_number() OVER (PARTITION BY space_id ORDER BY updated DESC,id DESC) ns
-    FROM documents WHERE kind='page' AND space_id IN (${allowed.map(() => '?').join(',')})
-   )
-   SELECT d.id,d.space_id,d.title,d.source,d.version,d.updated,d.path,d.summary
-   FROM ranked r JOIN documents d ON d.id=r.id
-   WHERE r.n<=500 OR r.ns<=100 ORDER BY d.updated DESC,d.id DESC`).all(...allowed) : [];
+ const documents = recentDocuments(allowed);
  const admissions = webAdmissions(spaces);
  const languages = workspaceLanguages();
  const common = {

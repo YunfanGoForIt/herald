@@ -1,3 +1,4 @@
+import {wakeOutbox} from '../db/outbox-wake.ts';
 import {groupQuietUntil} from './quiet-hours.ts';
 import {localeForOrigin,localeForSpace,withLocale,t as tr,translate} from '../i18n/server.ts';
 import {randomUUID} from 'node:crypto';
@@ -96,20 +97,33 @@ export function undelivered(o:any,error:string,t:any,refused=false,retryable=fal
    }));
  }
 }
+const dueTime="max(coalesce(not_before,''),coalesce(retry_at,''))";
+const dueMessages=db.prepare(`SELECT * FROM outbox INDEXED BY outbox_due WHERE status='pending' AND ${dueTime}<=?
+ ORDER BY coalesce(not_before,created),rowid LIMIT 10`);
+const earliest=db.prepare(`SELECT ${dueTime} AS due FROM outbox INDEXED BY outbox_due WHERE status='pending' ORDER BY ${dueTime} LIMIT 1`);
 let delivering=false,deliverAgain=false,recovered=false;
 const blockOutbox=(id:string,error:string)=>db.prepare("UPDATE outbox SET status='blocked',error=? WHERE id=?").run(error,id);
 export async function deliverOutbox(){
- // Called on every enqueue (and every 3 s as a fallback); a call during a pass runs another pass right after it.
+ // A pass can receive more work while waiting for the channel.
  if(delivering){deliverAgain=true;return;}delivering=true;
  try{
   // A send cut off by a restart may or may not have reached the platform: retried where that is safe, else left for the owner.
   if(!recovered){recovered=true;for(const o of db.prepare("SELECT * FROM outbox WHERE status='sending'").all() as any[])undelivered(o,translate(localeForOrigin(JSON.parse(o.origin)),'The service restarted during delivery. The outcome is unknown.','服务重启时正在投递，结果未确认'),null);}
-  // Timed messages (send_message at) wait for their time; the 3 s fallback pass picks them up when it comes.
-  for(const o of db.prepare("SELECT * FROM outbox WHERE status='pending' AND (not_before IS NULL OR not_before<=?) AND (retry_at IS NULL OR retry_at<=?) ORDER BY coalesce(not_before,created) LIMIT 10").all(now(),now()) as any[]){
+  for(const o of dueMessages.all(now()) as any[]){
    const origin=JSON.parse(o.origin);
    await withLocale(localeForOrigin(origin),()=>deliverOne(o,origin));
   }
- }finally{delivering=false;if(deliverAgain){deliverAgain=false;setImmediate(()=>void deliverOutbox().catch(()=>{}));}}
+  const next=earliest.get();
+  if(next){
+   const at=next.due?Date.parse(String(next.due)):0;
+   // SQLite compares canonical UTC timestamps lexically. A malformed or offset
+   // timestamp must not cause a tight retry loop when it sorts after the cutoff.
+   wakeOutbox(Number.isFinite(at)&&(at>Date.now()||String(next.due)<=now())?at:Date.now()+3000);
+  }
+ }catch(error){
+  wakeOutbox(Date.now()+3000);
+  throw error;
+ }finally{delivering=false;if(deliverAgain){deliverAgain=false;wakeOutbox();}}
 }
 // The poller can process several accounts in the same pass.
 async function deliverOne(o:any,origin:any) {
@@ -213,7 +227,7 @@ export async function performTool(w:any,body:any,_saveDoc:any){
 export function queuePrivateBrief(text:string|(()=>string),rich?:RichMessage){
  const kinds=botChannels();for(const row of db.prepare(`SELECT space_id,kind FROM credentials WHERE kind IN (${kinds.map(()=>'?').join(',')||"''"}) ORDER BY space_id`).all(...kinds) as any[]){const c=credential(row.space_id,row.kind);if(!c?.enabled||!c.privateChatId||!isSupervisor(row.space_id,row.kind,c.appId))continue;
  const origin={platform:row.kind,configSpace:row.space_id,appId:c.appId,senderId:c.ownerId,chatId:c.privateChatId,isPrivate:true};
- db.prepare('INSERT INTO outbox(id,task_id,origin,body,created,rich) VALUES(?,?,?,?,?,?)').run(randomUUID(),null,JSON.stringify({...origin,privateOnly:true}),typeof text==='function'?withLocale(localeForOrigin({...origin,privateOnly:true}),text):text,now(),rich?JSON.stringify(rich):null);break;
+ db.prepare('INSERT INTO outbox(id,task_id,origin,body,created,rich) VALUES(?,?,?,?,?,?)').run(randomUUID(),null,JSON.stringify({...origin,privateOnly:true}),typeof text==='function'?withLocale(localeForOrigin({...origin,privateOnly:true}),text):text,now(),rich?JSON.stringify(rich):null);wakeOutbox();break;
  }
 }
 

@@ -24,7 +24,16 @@ const SQL_DISTILL_TASKS = "SELECT id,mode,title,prompt,origin,taint,usage,result
 const SQL_LAST_EXECUTOR = "SELECT executor,execution_profile,execution_provider,execution_role FROM tasks WHERE session_key=? AND mode!='distill' ORDER BY updated DESC LIMIT 1";
 const SQL_DISTILL_PENDING = "SELECT id FROM tasks WHERE mode='distill' AND status IN ('queued','running','awaiting_approval')";
 const SQL_LIBRARY_SCOPES = "SELECT space_id scope,MAX(updated) changed,COUNT(*) n FROM documents WHERE kind='page' AND path IS NOT NULL GROUP BY space_id";
-const SQL_BACKLOG_SESSIONS = "SELECT session_key key,space_id space,MAX(updated) last FROM tasks WHERE session_key IS NOT NULL AND executor!='' AND mode!='distill' GROUP BY session_key HAVING last BETWEEN ? AND ? ORDER BY last DESC";
+// Exclude old rows before grouping, but apply the upper bound to the latest
+// turn so a newer turn outside the window still disqualifies its session.
+const recentSessions=`SELECT session_key AS key,space_id AS space,MAX(updated) AS last
+ FROM tasks INDEXED BY tasks_updated
+ WHERE updated>=? AND session_key IS NOT NULL AND executor!='' AND mode!='distill'
+ GROUP BY session_key HAVING MAX(updated)<=?`;
+export function sessionsInWindow(from:string,to:string,newestFirst=false) {
+ return db.prepare(newestFirst?recentSessions+' ORDER BY last DESC':recentSessions)
+  .all(from,to) as {key:string;space:string;last:string}[];
+}
 
 // Output/context tokens recorded in a task's usage; 0 when missing or unreadable.
 const outputTokens = (t: any) => { try { return JSON.parse(t.usage).total?.output_tokens || 0; } catch { return 0; } };
@@ -190,7 +199,7 @@ export async function distillBacklog() {
  setSetting('distillBackfill', now());
  const from = new Date(Date.now() - MAX_CACHE_TTL_MS).toISOString();
  const to = new Date(Date.now() - collabSettings().compactMinutes * 60e3).toISOString();
- const rows = db.prepare(SQL_BACKLOG_SESSIONS).all(from, to) as any[];
+ const rows = sessionsInWindow(from,to,true);
  const runs = getSetting('sessionRuns', {}) || {};
  let n = 0;
  for (const r of rows) {

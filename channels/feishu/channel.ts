@@ -25,9 +25,7 @@ const clients = new Map<string, any>();
 const require = createRequire(import.meta.url);
 const loadLark = (): typeof import('@larksuiteoapi/node-sdk') => require('@larksuiteoapi/node-sdk');
 
-// Events carry no sender name, only the open_id. A first-time sender used to reach the task nameless until polling filled
-// the name in later; the model then guessed a person (and could file a request under another member's name). Unknown
-// people are looked up in the chat's member list (the bot's own im:chat read) and every member's name is cached.
+// Resolve unknown senders by open_id and cache the chat's member names per bot.
 const memberReads = new Map<string, Promise<void>>();
 const MEMBER_READ_GAP_MS = 10 * 60e3;
 async function senderName(c: any, openId: string, chatId: string, isBot: boolean): Promise<string> {
@@ -314,9 +312,7 @@ export default defineChannel({
   };
 
   const infoClient = larkClient(c);
-  // The bot's own open_id is how group @mentions are recognised. One failed lookup at start used to leave it empty until
-  // the next restart, so @Herald in that company went unanswered meanwhile (the error swallowed). Now: the last
-  // known identity is kept in settings and used meanwhile, the error is shown, and the lookup retries every 10 minutes.
+  // Keep the last verified identity for mention matching until the next successful lookup.
   let stopped = false;
   const known: any = (getSetting('botIdentity', {}) as any)[c.appId] || {};
   const meta = {openId: String(known.openId || ''), name: String(known.name || AGENT)};

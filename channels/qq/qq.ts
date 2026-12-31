@@ -8,7 +8,7 @@ import {t as tr, localeForOrigin, translate} from '../../core/sdk.ts';
 import WebSocket from 'ws';
 import {randomInt,createHash} from 'node:crypto';
 import {db, credential, getSetting, setSetting, event, now, seal, record, registerChat, enqueue, ownerDestination, AGENT, OWNER, type Inbound} from '../../core/sdk.ts';
-// 2026-08-10: QQ unified the API domain to api.bot.qq.com; the old one stays as a fallback while it still answers.
+// Prefer the current API endpoint and retain the legacy host for fallback.
 const APIS = ['https://api.bot.qq.com', 'https://api.sgroup.qq.com'], TOKEN_URL = 'https://bots.qq.com/app/getAppAccessToken';
 let apiBase = 0;
 // QQ only accepts passive replies for a while after the user's message: groups 5 min / 5 replies, C2C 60 min / 4 replies.

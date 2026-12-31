@@ -1,5 +1,4 @@
 name: CI
-
 on:
   pull_request:
   merge_group:
@@ -7,8 +6,12 @@ on:
     branches: [main, 'v*']
   workflow_dispatch:
     inputs:
+      worker:
+        description: Build the full Worker image and test sandbox isolation
+        type: boolean
+        default: false
       benchmarks:
-        description: Run queue, burst and idle memory measurements
+        description: Run cross-architecture capacity measurements
         type: boolean
         default: false
 
@@ -20,12 +23,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  docs:
-    name: Scope and bilingual documentation
-    runs-on: ubuntu-latest
+  scope:
+    name: Change scope and affected docs
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      docs_only: ${{ steps.scope.outputs.docs_only }}
+      docs_only: ${{ steps.plan.outputs.docs_only }}
+      worker: ${{ steps.plan.outputs.worker }}
+      dependencies: ${{ steps.plan.outputs.dependencies }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,36 +39,29 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
-          cache: npm
-          cache-dependency-path: site/package-lock.json
-      - name: Inspect both sides of renames
-        id: scope
+          package-manager-cache: false
+      - id: plan
         env:
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          CHANGE_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          BUILD_WORKER: ${{ inputs.worker }}
         run: scripts/check plan
-      - run: npm --prefix site ci --ignore-scripts --no-fund --no-audit
-      - name: Build both languages and check internal links
-        run: scripts/check docs
-      - name: Check website dependencies
-        if: ${{ !cancelled() }}
-        run: npm --prefix site audit --audit-level=high
+      - name: Build both languages and validate links
+        if: steps.plan.outputs.docs == 'true'
+        run: |
+          npm --prefix site ci --ignore-scripts --no-fund --no-audit
+          scripts/check docs
+          npm --prefix site audit --audit-level=high
 
-  checks:
-    name: ${{ matrix.label }}
-    needs: docs
-    if: ${{ !cancelled() && needs.docs.outputs.docs_only != 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+  linux:
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.docs_only != 'true' }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - label: Runtime and browser
-            suite: runtime
-          - label: Permissions and isolation
-            suite: permissions
-          - label: SDK and package consumers
-            suite: sdk
+        os: ${{ fromJSON(inputs.benchmarks && '["ubuntu-24.04","ubuntu-24.04-arm"]' || '["ubuntu-24.04"]') }}
+    name: Integration · ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -74,65 +72,73 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
-      - name: Use the package toolchain
-        if: matrix.suite == 'sdk'
-        run: npm install -g npm@12.2.3 --ignore-scripts --no-fund --no-audit
-      - name: Install locked dependencies
-        id: install
-        run: pnpm install --frozen-lockfile
-      - name: Backend and dashboard types, component imports and syntax
-        if: matrix.suite == 'permissions'
-        run: scripts/check types boundaries syntax
-      - name: Network egress policy
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.suite == 'permissions' }}
-        run: scripts/check egress
-      - name: Run ${{ matrix.suite }} tests
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: scripts/check "${{ matrix.suite }}"
-      - name: Host dependency advisories
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.suite == 'permissions' }}
-        run: pnpm audit --audit-level=high
-      - name: Worker dependency advisories
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.suite == 'permissions' }}
-        run: npm --prefix image audit --audit-level=high
-      - name: Production dashboard and desktop/mobile browser flows
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.suite == 'runtime' }}
-        run: scripts/check build browser
-      - name: Install the three packages in an offline consumer
-        id: packages
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.suite == 'sdk' }}
+      - name: Install the pinned toolchain
+        id: deps
+        run: |
+          npm install -g npm@12.2.3 --ignore-scripts --no-fund --no-audit
+          pnpm install --frozen-lockfile
+      - name: Linux filesystem, migrations, multiprocess contention and Git streams
+        run: scripts/check boundaries egress linux
+      - name: Install, compile and run all three archives offline
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: scripts/check packages
-      - name: Keep manually requested SDK builds
-        if: github.event_name == 'workflow_dispatch' && steps.packages.outcome == 'success'
+      - name: Clean browser, desktop and mobile
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' && runner.arch == 'X64' }}
+        run: scripts/check browser
+      - name: Dependency advisories for changed locks
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' && needs.scope.outputs.dependencies == 'true' && runner.arch == 'X64' }}
+        run: |
+          status=0
+          pnpm audit --audit-level=high || status=1
+          npm --prefix image audit --audit-level=high || status=1
+          exit "$status"
+      - name: Cross-architecture burst, team and memory measurements
+        if: inputs.benchmarks
+        run: |
+          scripts/check bench
+          node tests/team-auth.bench.mjs
+          node tests/task-events.bench.mjs
+          node tests/dashboard.bench.mjs
+          node tests/idle-work.bench.mjs
+          node tests/idle-memory.bench.mjs --low-memory --headless --instances=10
+      - name: Retain manually requested archives
+        if: github.event_name == 'workflow_dispatch' && runner.arch == 'X64'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: herald-sdk-${{ github.sha }}
           path: sdk-packages/*.tgz
-          if-no-files-found: error
           retention-days: 7
-      - name: Measure selection, burst admission and idle memory
-        if: github.event_name == 'workflow_dispatch' && inputs.benchmarks && matrix.suite == 'runtime'
-        run: |
-          scripts/check bench
-          node tests/idle-memory.bench.mjs --headless --low-memory --instances=3
+          if-no-files-found: error
 
-  # Stable required status for branch protection, including documentation-only PRs.
+  worker:
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.worker == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and exercise the non-root Worker without external network access
+        run: |
+          docker build -f image/Dockerfile -t worker:ci .
+          deploy/check-worker.sh worker:ci
+
   verify:
-    needs: [docs, checks]
+    needs: [scope, linux, worker]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
-      - name: Require every applicable job
+      - name: Require every selected environment
         env:
-          DOCS: ${{ needs.docs.result }}
-          DOCS_ONLY: ${{ needs.docs.outputs.docs_only }}
-          CHECKS: ${{ needs.checks.result }}
+          PLAN: ${{ needs.scope.result }}
+          DOCS_ONLY: ${{ needs.scope.outputs.docs_only }}
+          IMAGE: ${{ needs.scope.outputs.worker }}
+          LINUX: ${{ needs.linux.result }}
+          WORKER: ${{ needs.worker.result }}
         run: |
-          echo "Documentation: $DOCS · Verification: $CHECKS · Docs only: $DOCS_ONLY" | tee -a "$GITHUB_STEP_SUMMARY"
-          test "$DOCS" = success
-          if [ "$DOCS_ONLY" = true ]; then
-            test "$CHECKS" = skipped
-          else
-            test "$CHECKS" = success
-          fi
+          echo "Scope: $PLAN · Linux: $LINUX · Worker: $WORKER" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$PLAN" = success
+          if [ "$DOCS_ONLY" = true ]; then test "$LINUX" = skipped; else test "$LINUX" = success; fi
+          if [ "$IMAGE" = true ]; then test "$WORKER" = success; else test "$WORKER" = skipped; fi

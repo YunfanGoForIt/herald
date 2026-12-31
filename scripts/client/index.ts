@@ -1,7 +1,8 @@
 // Fetch-only session client. The supplied transport owns the cookie jar.
 export type Locale = 'en'|'zh-CN';
 export type Session = {
- apiVersion:1; version:string; features:string[]; locale:Locale;
+ apiVersion:1; version:string; features:string[];
+ formats?:{database:string; backup:string; componentManifest:string}; locale:Locale;
  user:{id:string;displayName:string;role:'owner'|'admin'|'member'|'guest';replyLocale:Locale|null};
  readableSpaces:string[]; writableSpaces:string[];
 };

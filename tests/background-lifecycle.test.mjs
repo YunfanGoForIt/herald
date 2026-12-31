@@ -1,9 +1,4 @@
-// Offline regression tests for v0.2.0 fixes:
-// 1. distill/implicit failures auto-cancel without owner DM alerts; distill results never post to chat/DM.
-// 2. distill skips implicit-only sessions, skips sessions that already wrote KB docs, and uses distill-lite on >100k context.
-// 3. runRetention auto-closes stale/background blocked tasks and expires orphaned/stale pending op_approvals.
-// 4. ambientCollect enforces ambientMinutes cooldown and filters low-signal casual chatter.
-// 5. /api/state trims list payload result/usage while /api/tasks/:id keeps full records.
+// Background work, retention, group admission and dashboard payloads.
 import assert from 'node:assert/strict';
 import {randomBytes} from 'node:crypto';
 import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
@@ -12,7 +7,7 @@ import {join} from 'node:path';
 import test from 'node:test';
 import Fastify from 'fastify';
 
-const dataDir = mkdtempSync(join(tmpdir(), 'herald-five-fixes-'));
+const dataDir = mkdtempSync(join(tmpdir(), 'herald-background-'));
 const keyFile = join(dataDir, 'master.key');
 writeFileSync(keyFile, randomBytes(32));
 process.env.HERALD_PROFILE = JSON.stringify({defaultLocale:'zh-CN'});

@@ -334,8 +334,7 @@ try{
  process.exitCode=interrupted?0:1;
 }
 finally{
- // A run that refreshed and then failed, was interrupted or ended within 10 s of the refresh used to drop the rotated
- // token with its folder; the stored copy was then dead and the login was soon lost.
+ // Persist any token rotation before releasing the session, including on interruption.
  if(auth)try{saveIfRefreshed(auth);}catch{}
  unlockAuth();
  try{saveClaudeSession(config,task.sessionKey);}catch{}

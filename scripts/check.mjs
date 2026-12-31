@@ -27,19 +27,33 @@ export function docsOnly(files) {
  return files.length>0 && files.every(path=>/^(?:docs\/|site\/|(?:README|CHANGELOG|CONTRIBUTING|SECURITY)(?:\.zh-CN)?\.md$|LICENSE$|CITATION\.cff$)/.test(path));
 }
 
+export function scope(files) {
+ const changed=re=>!files?.length || files.some(path=>re.test(path));
+ return {
+  docs_only:docsOnly(files||[]),
+  docs:changed(/^(?:docs\/|site\/|CHANGELOG|README|\.github\/workflows\/|scripts\/check)/),
+  worker:changed(/^(?:image\/|deploy\/check-worker\.sh$|skills\/|core\/profile\.mjs$|prompts\/.*\.mjs$|\.nvmrc$|\.dockerignore$)/),
+  dependencies:changed(/(?:^|\/)(?:package(?:-lock)?\.json|pnpm-(?:lock|workspace)\.yaml)$/),
+ };
+}
+
 function plan() {
- // Only the merge commit with its expected base parent may take the fast path.
- const base=process.env.PR_BASE;
- let only=false;
- if (process.env.GITHUB_EVENT_NAME==='pull_request' && /^[a-f0-9]{40}$/.test(base||'')) {
+ // Only trust the diff when the expected base is present in the checkout.
+ const base=process.env.CHANGE_BASE;
+ let paths;
+ if (['pull_request','push','merge_group'].includes(process.env.GITHUB_EVENT_NAME) && /^[a-f0-9]{40}$/.test(base||'')) {
   const parent=spawnSync('git',['rev-parse','HEAD^1'],{encoding:'utf8'});
   if (parent.status===0 && parent.stdout.trim()===base) {
    const diff=spawnSync('git',['diff','--no-renames','--name-only','-z',base,'HEAD'],{encoding:'utf8'});
-   if (diff.status===0) only=docsOnly(diff.stdout.split('\0').filter(Boolean));
+   if (diff.status===0) paths=diff.stdout.split('\0').filter(Boolean);
   }
  }
- console.log(only?'Documentation changes only':'Full verification');
- if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT,'docs_only='+only+'\n');
+ const result=scope(paths);
+ if (process.env.GITHUB_EVENT_NAME==='workflow_dispatch') result.worker=process.env.BUILD_WORKER==='true';
+ console.log(result);
+ if (process.env.GITHUB_OUTPUT) for(const [key,value] of Object.entries(result)) {
+  appendFileSync(process.env.GITHUB_OUTPUT,key+'='+value+'\n');
+ }
 }
 
 function command(bin,...args) {
@@ -115,6 +129,12 @@ function main(args) {
   boundaries:()=>summarize(command(node,join(here,'check-boundaries.mjs')),/\d+ files, \d+ violations/),
   syntax,
   egress:()=>summarize(command('python3','-B','-m','unittest','deploy/egress/test_policy.py'),/\d+ tests/),
+  linux:()=>{
+   if (process.platform!=='linux' || !existsSync('/proc/self/fd')) throw Error('Linux with /proc is required');
+   return tests(['fences','backup','backup-consistency','instances','modules','upgrade-and-permissions',
+    'start-pool','idle-scheduling','gitremote-https','scoped-connections','task-events','http-client',
+    'team-rbac-chat','approval-lifecycle','dashboard-visibility','idle-work','task-event-streams','ci'].map(name=>'tests/'+name+'.test.mjs'));
+  },
   permissions:()=>tests(sets.permissions),
   runtime:()=>tests(sets.runtime),
   sdk:()=>tests(sets.sdk),

@@ -6,7 +6,7 @@ import {existsSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import type {FastifyInstance} from 'fastify';
 import {db, getSetting, root} from '../store.ts';
-import {HERALD_VERSION} from '../version.ts';
+import {HERALD_VERSION, FORMAT_VERSIONS} from '../version.ts';
 import {allChannels} from '../channel.ts';
 import {extensions} from '../extensions.ts';
 import {allHarnesses} from '../harness.ts';
@@ -43,6 +43,7 @@ function report() {
  return {
   ok: database && broker,
   version: HERALD_VERSION,
+  formats: FORMAT_VERSIONS,
   uptimeSeconds: Math.floor((Date.now() - started) / 1000),
   checks: {database: database ? 'ok' : 'error', broker: broker ? 'ok' : 'down'},
   components: {channels: allChannels().length, extensions: extensions.length, harnesses: harnesses.length, harnessesReady: harnesses.filter(h => h.ready).length,

@@ -48,8 +48,7 @@ test.after(() => {
  rmSync(tmp, {recursive: true, force: true});
 });
 
-// 1. P0 /dl/:token/:name TOCTOU & root-owned copy + prune
-test('1. temp downloads copy to control/downloads, reject symlinks, and unlink on prune', async () => {
+test('temp downloads copy to control/downloads, reject symlinks, and unlink on prune', async () => {
  const ws = join(tmp, 'data/spaces/private/workspace');
  mkdirSync(ws, {recursive: true});
  const src = join(ws, 'report.bin');
@@ -90,7 +89,7 @@ test('1. temp downloads copy to control/downloads, reject symlinks, and unlink o
  await app.close();
 });
 
-test('1b. container/files helpers work cleanly on current OS and block symlinks', () => {
+test('container/files helpers work cleanly on current OS and block symlinks', () => {
  const base = join(tmp, 'cf-base');
  mkdirSync(base, {recursive: true});
  const dir = ensureDirIn(base, 'sub/nested');
@@ -103,8 +102,7 @@ test('1b. container/files helpers work cleanly on current OS and block symlinks'
  assert.throws(() => ensureDirIn(base, 'sub/escape'));
 });
 
-// 2. P0 CLI upload symlink escape & concurrency & dangling symlink listing
-test('2. CLI inWorkspace rejects symlinks, concurrent uploads serialize safely, and listing ignores dangling symlinks', async () => {
+test('CLI inWorkspace rejects symlinks, concurrent uploads serialize safely, and listing ignores dangling symlinks', async () => {
  const userId = 'u_sec1';
  db.prepare("INSERT INTO cli_users(id,name,role,status,daily,created) VALUES(?, 'Sec', 'friend', 'active', 100, ?)").run(userId, now());
  const key = issueKey(userId, 'test');
@@ -230,8 +228,7 @@ test('credential approval binds old and new field values and detects a concurren
  assert.equal(db.prepare("SELECT 1 FROM events WHERE message LIKE '%-marker%' LIMIT 1").get(), undefined);
 });
 
-// 3. P0 self_code & secret hardening
-test('3. ownerApproved can save new secrets (overwrite asks approval) but cannot remove/self_code; owner group-chat preserved; paths & rollback hardened', async t => {
+test('ownerApproved can save new secrets (overwrite asks approval) but cannot remove/self_code; owner group-chat preserved; paths & rollback hardened', async t => {
  const ownerGrp = {id: 'to1', space_id: 'c1', mode: 'work', approved: now(), origin: JSON.stringify({isOwner: true, isPrivate: false, chatId: 'oc_g'})};
  const approved = {id: 'ta1', space_id: 'c1', mode: 'work', approved: now(), origin: JSON.stringify({isOwner: false, ownerApproved: true, isPrivate: false, chatId: 'oc_g'})};
 
@@ -299,8 +296,7 @@ test('3. ownerApproved can save new secrets (overwrite asks approval) but cannot
  assert.equal(plan.marker, join(bkDir, 'auto-rolled-back'));
 });
 
-// 4 & 8. P0 GitLab archive & P1 GitHub/GitLab encoded path traversal
-test('4 & 8. GitHub/GitLab reject encoded traversal and GitLab archive rejects bad names and symlinks', () => {
+test('GitHub/GitLab reject encoded traversal and GitLab archive rejects bad names and symlinks', () => {
  for (const fn of [normalizeApiPath, normalizeGitlabPath]) {
   assert.throws(() => fn('/repos/o/r/%2e%2e/secrets'), e => e.statusCode === 400);
   assert.throws(() => fn('/repos/o/r/foo%2fbar'), e => e.statusCode === 400);
@@ -335,8 +331,7 @@ test('4 & 8. GitHub/GitLab reject encoded traversal and GitLab archive rejects b
  assert.throws(() => assertSafeTarListing(names, verbose));
 });
 
-// 9. P1 Feishu OAuth CSRF cookie & bounded maps
-test('9. Feishu OAuth sets HttpOnly SameSite=Lax state cookie, rejects mismatch, enforces auth on bind, and bounds maps', async () => {
+test('Feishu OAuth sets HttpOnly SameSite=Lax state cookie, rejects mismatch, enforces auth on bind, and bounds maps', async () => {
  saveCredential('private', 'feishu_login', {appId: 'cli_test', appSecret: 'sec_test', ownerOpenId: 'ou_owner'});
  const app = fastify();
  loginRoutes(app);
@@ -379,8 +374,7 @@ test('9. Feishu OAuth sets HttpOnly SameSite=Lax state cookie, rejects mismatch,
  await app.close();
 });
 
-// 10. P2 ops.ts temp_downloads + SQL LIMIT wrap, and install.ts checkImports
-test('10. ops blocks temp_downloads SQL, wraps SELECT with LIMIT, and install checkImports blocks dynamic/eval escapes', async () => {
+test('ops blocks temp_downloads SQL, wraps SELECT with LIMIT, and install checkImports blocks dynamic/eval escapes', async () => {
  const ownerTask = {id: 'op1', space_id: 'private', mode: 'work', approved: now(), origin: JSON.stringify({isOwner: true, isPrivate: true, chatId: 'oc_p'})};
  await assert.rejects(() => opsTool({task: ownerTask}, {action: 'sql', query: 'SELECT * FROM temp_downloads'}), e => e.statusCode === 403);
  await assert.rejects(() => opsTool({task: ownerTask}, {action: 'sql', query: 'SELECT 1; SELECT 2'}), e => e.statusCode === 400);
@@ -402,8 +396,7 @@ test('10. ops blocks temp_downloads SQL, wraps SELECT with LIMIT, and install ch
  assert.throws(() => checkImports('index.ts', "new Function('return 1')();", dir));
 });
 
-// Permission boundary tests
-test('11. isDashboardOwner rejects non-owner origins, ops blocks users/user_identities, self_code covers sensitive core paths', async () => {
+test('isDashboardOwner rejects non-owner origins, ops blocks users/user_identities, self_code covers sensitive core paths', async () => {
  assert.equal(isDashboardOwner({platform: 'dashboard'}), true);
  assert.equal(isDashboardOwner({platform: 'dashboard', userId: 'owner'}), true);
  assert.equal(isDashboardOwner({platform: 'dashboard', isOwner: false}), false);
@@ -420,7 +413,7 @@ test('11. isDashboardOwner rejects non-owner origins, ops blocks users/user_iden
  }
 });
 
-test('12. main thread rejects member with 403, presence ignores non-owner, and PATCH /api/users revokes sessions', async () => {
+test('main thread rejects member with 403, presence ignores non-owner, and PATCH /api/users revokes sessions', async () => {
  const app = fastify();
  app.register(cookie);
  app.addHook('onRequest', async (req) => { authenticated(req); });
@@ -490,7 +483,7 @@ test('12. main thread rejects member with 403, presence ignores non-owner, and P
  await app.close();
 });
 
-test('13. GET /api/cli/files rejects dotfile and traversal paths via inWorkspace', async () => {
+test('GET /api/cli/files rejects dotfile and traversal paths via inWorkspace', async () => {
  const userId = 'u_cli_get1';
  db.prepare("INSERT INTO cli_users(id,name,role,status,daily,created) VALUES(?, 'GetSec', 'friend', 'active', 100, ?)").run(userId, now());
  const key = issueKey(userId, 'test-get');
@@ -506,7 +499,7 @@ test('13. GET /api/cli/files rejects dotfile and traversal paths via inWorkspace
  await app.close();
 });
 
-test('14. Codex review & ownerApproved regressions: CLI pollSecret, restricted admin, answerQuestion, shared KB SSE', async () => {
+test('CLI pollSecret, restricted admin, answerQuestion, shared KB SSE', async () => {
  // CLI login poll URL passes &poll= when server returned pollSecret
  const cliSrc = readFileSync('channels/cli/herald.mjs', 'utf8');
  assert.ok(cliSrc.includes("encodeURIComponent(s.pollSecret)") && cliSrc.includes("&poll="), 'CLI must send &poll= when polling login');

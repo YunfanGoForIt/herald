@@ -42,6 +42,7 @@ test('selection is strict and headless hosts retain authentication without a web
    status=await (await get('/health')).json();
    if (!status.ok) await sleep(50);
   } while (!status.ok);
+  assert.deepEqual(status.formats,{database:'0.0.1',backup:'0.0.1',componentManifest:'0.0.1'});
   assert.equal(status.components.harnesses,1);
   assert.equal(status.components.extensions,0);
   assert.equal(status.components.channels,0);

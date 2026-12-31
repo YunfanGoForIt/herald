@@ -142,17 +142,18 @@ test('dashboard probes each harness once and preserves main and fallback decisio
   });
  }
  t.after(() => { harnesses.clear(); setSetting('harnesses', {}); });
- const prepare = t.mock.method(db, 'prepare');
+ // Count executed reads, including statements prepared on earlier requests.
+ const reads = t.mock.method(Object.getPrototypeOf(db.prepare('SELECT 1')), 'get');
  for (const [down, limited] of [['', ''], ['a', ''], ['b', 'ac'], ['c', 'a'], ['abc', '']]) {
   setSetting('harnesses', {
    down: Object.fromEntries([...down].map(id => [id, {cred: ''}])),
    limited: Object.fromEntries([...limited].map(id => [id, new Date(Date.now() + 60000).toISOString()])),
   });
   probes = 0;
-  prepare.mock.resetCalls();
+  reads.mock.resetCalls();
   const dashboard = harnessDashboard();
   assert.equal(probes, ids.length);
-  assert.equal(prepare.mock.callCount(), 2, 'one routing snapshot and one model settings query');
+  assert.deepEqual(reads.mock.calls.map(call => call.arguments[0]), ['harnesses', 'harnessModels']);
   assert.equal(dashboard.provider, mainHarness());
   assert.equal(dashboard.fallback, takeover(dashboard.provider));
   assert.deepEqual(dashboard.harnesses.filter(h => h.main).map(h => h.id), [dashboard.provider]);

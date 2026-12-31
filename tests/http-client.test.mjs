@@ -70,6 +70,7 @@ test('packed client → signed-in users → thread, task, decision replay, curso
  await assert.rejects(connect().session(),fails(401));
  assert.equal((await owner.session()).locale,'en');
  const session=await member.session();
+ assert.equal(session.formats.database,'0.0.1');
  assert.equal(session.locale,'zh-CN');
  assert.equal(session.apiVersion,1);
  assert.equal(session.version,version);

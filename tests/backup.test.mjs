@@ -101,6 +101,8 @@ test('dashboard export restores knowledge, an installed SDK extension and its da
  backupRoutes(app);
  const response = await app.inject({method: 'POST', url: '/api/backup/export', payload: {passphrase}});
  assert.equal(response.statusCode, 200);
+ assert.equal(response.headers['x-backup-format-version'],'0.0.1');
+ assert.equal(response.headers['x-database-schema-version'],'0.0.1');
  const encrypted = join(tmp, 'backup.enc'), destination = join(tmp, 'decrypted');
  put(encrypted, response.rawPayload);
  const result = decrypt(encrypted, destination);

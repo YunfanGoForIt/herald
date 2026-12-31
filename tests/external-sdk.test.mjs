@@ -126,7 +126,12 @@ test('external checkout → typecheck → same SDK registry → restricted route
 test('SDK check rejects incompatible versions and invalid precompiled entrypoints without executing them',()=>{
  const file=join(consumer,'extension.json');
  const manifest=JSON.parse(readFileSync(file,'utf8'));
- assert.ok(JSON.parse(sdk('features')).features.includes('chat.shared'));
+ const info=JSON.parse(sdk('features'));
+ assert.ok(info.features.includes('chat.shared'));
+ assert.equal(info.formats.componentManifest,'0.0.1');
+ assert.deepEqual(JSON.parse(sdk('doctor')).formats,info.formats);
+ writeFileSync(file,JSON.stringify({...manifest,schemaVersion:'9.0.0'}));
+ assert.throws(()=>sdk('check',consumer),e=>String(e.stderr).includes('schemaVersion'));
  writeFileSync(file,JSON.stringify({...manifest,requiresSdk:['nonexistent.required']}));
  assert.throws(()=>sdk('check',consumer),e=>String(e.stderr).includes('nonexistent.required'));
  writeFileSync(file,JSON.stringify({...manifest,herald:'^9.0.0'}));

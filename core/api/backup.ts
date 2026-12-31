@@ -15,6 +15,7 @@ import {snapshot} from '../tasks/maintenance.ts';
 import {backupFiles} from '../tasks/backup-files.ts';
 import {verifyLibraryBackup} from '../knowledge/kb.ts';
 
+import {FORMAT_VERSIONS} from '../version.ts';
 import {requireRole} from '../auth/guard.ts';
 import type {FastifyInstance} from 'fastify';
 
@@ -60,7 +61,7 @@ app.post('/api/backup/snapshot', async (req) => { requireRole(req, ['owner', 'ad
 app.post('/api/backup/export', async (req, reply) => {
  requireRole(req, ['owner', 'admin']);
  const {passphrase} = z.object({passphrase: z.string().min(16).max(256)}).parse(req.body);
- // Audit: a full export is the most sensitive thing the dashboard does, so every one is recorded.
+ // Record each full export and its request origin.
  event('backup', `看板导出了完整备份（来源 ${String(req.headers['x-forwarded-for'] || req.ip).slice(0, 60)}）`);
  await quiescent(async () => {
   const tmp = await mkdtemp('/tmp/herald-export-');
@@ -82,6 +83,8 @@ app.post('/api/backup/export', async (req, reply) => {
    reply.hijack();
    reply.raw.writeHead(200, {
     'Content-Type': 'application/octet-stream',
+    'X-Backup-Format-Version': FORMAT_VERSIONS.backup,
+    'X-Database-Schema-Version': FORMAT_VERSIONS.database,
     'Content-Disposition': `attachment; filename="herald-${now().slice(0, 10)}.enc"`,
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',

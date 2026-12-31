@@ -8,7 +8,7 @@ import {decisions, type DecisionInput, type DecisionRef} from '../sdk/decisions.
 import {taskEvents} from '../sdk/task-events.ts';
 import {db} from '../store.ts';
 import {teamTasks, type TaskQuery, type WebTaskRequest} from '../team/tasks.ts';
-import {HERALD_VERSION, SDK_FEATURES} from '../version.ts';
+import {HERALD_VERSION, FORMAT_VERSIONS, SDK_FEATURES} from '../version.ts';
 import {taskAction} from './tasks.ts';
 import {webChat} from './chat/service.ts';
 
@@ -28,7 +28,7 @@ const message = z.strictObject({text:z.string().trim().min(1),mode:z.enum(['qa',
 export function clientRoutes(app:FastifyInstance) {
  app.get('/api/v1/session',async req=>{
   const user=actor(req);
-  return {apiVersion:1,version:HERALD_VERSION,features:SDK_FEATURES,locale:getLocale(),
+  return {apiVersion:1,version:HERALD_VERSION,formats:FORMAT_VERSIONS,features:SDK_FEATURES,locale:getLocale(),
    user:{id:user.userId,displayName:user.displayName,role:user.role,replyLocale:user.replyLocale??null},
    readableSpaces:readableSpaces(user),writableSpaces:writableSpaces(user)};
  });

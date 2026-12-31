@@ -4,9 +4,8 @@ import {collabSettings, db, event, getSetting, setSetting} from '../store.ts';
 import {running, spaceInit} from './scheduler.ts';
 import {available, canRunTasks, harnessOf} from '../harness.ts';
 import {backgroundFor} from '../../prompts/tasks.mjs';
-import {distill, idleWindow} from './distill.ts';
+import {distill, idleWindow, sessionsInWindow} from './distill.ts';
 
-const SQL_IDLE_SESSIONS = "SELECT session_key key,space_id space,MAX(updated) last FROM tasks WHERE session_key IS NOT NULL AND executor!='' AND mode!='distill' GROUP BY session_key HAVING last BETWEEN ? AND ?";
 const SQL_SESSION_OPEN_TASK = "SELECT id FROM tasks WHERE session_key=? AND status IN ('queued','scheduled','running','awaiting_approval')";
 const SQL_LATEST_USAGE = "SELECT usage,mode FROM tasks WHERE session_key=? AND usage IS NOT NULL ORDER BY updated DESC LIMIT 1";
 const SQL_DISTILLED_AFTER = "SELECT id FROM tasks WHERE session_key=? AND mode='distill' AND status='complete' AND updated>?";
@@ -25,11 +24,13 @@ export async function idleCompaction() {
  // A full house no longer skips the window: the distill pass queues (the scheduler starts it when a slot frees);
  // only the compaction itself, which runs here and now, waits for a free slot.
  const busy = running.size >= st.maxParallel || [...running.keys()].some(k => k.startsWith('compact:'));
- const done = getSetting('compacted', {});
- const runs = getSetting('sessionRuns', {}) || {};
  const lo = new Date(Date.now() - (st.compactMinutes + 8) * 60000).toISOString();
  const hi = new Date().toISOString();
- for (const r of db.prepare(SQL_IDLE_SESSIONS).all(lo, hi) as any[]) {
+ const rows=sessionsInWindow(lo,hi);
+ if(!rows.length)return;
+ const done = getSetting('compacted', {});
+ const runs = getSetting('sessionRuns', {}) || {};
+ for (const r of rows) {
   if (done[r.key] === r.last || sessionBusy(r.key)) continue;
   const window = idleWindow(r.key, r.space, r.last, runs[r.key] || null);
   const {executor: lastExec, warm, ageMs, compactBy} = window;

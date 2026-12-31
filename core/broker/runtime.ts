@@ -8,6 +8,7 @@ import {db, getSetting, setSetting, event, now, hash} from '../store.ts';
 import {mountHarnessBrokerRoutes} from '../harness.ts';
 import {onApprovalRequest, onApprovedAfterEnd} from '../access/approvals.ts';
 import {backfillEpisodes} from '../knowledge/memory.ts';
+import {wakeOutbox} from '../db/outbox-wake.ts';
 import {deliverOutbox} from '../conversation/connectors.ts';
 import {enqueue, onEnqueue, onApproved} from '../conversation/collab.ts';
 import {ownerInboxFor} from './desk.ts';
@@ -55,7 +56,6 @@ const BROKER_HOST=instance.brokerHost;
 let relayServer:net.Server|null=null;
 let relayStopped=false;
 let guestForwardTimer:any=null;
-let outboxTimer:any=null;
 let maintenanceTimer:any=null;
 function guestRelay(){
  if(relayStopped)return;
@@ -70,7 +70,7 @@ let brokerApp:any=null;
 export async function stopBroker(){
  relayStopped=true;
  if(guestForwardTimer){clearInterval(guestForwardTimer);guestForwardTimer=null;}
- if(outboxTimer){clearInterval(outboxTimer);outboxTimer=null;}
+ onEnqueue();
  if(maintenanceTimer){clearInterval(maintenanceTimer);maintenanceTimer=null;}
  if(relayServer){try{relayServer.close();}catch{}relayServer=null;}
  await brokerApp?.close();
@@ -111,8 +111,9 @@ export async function startRuntime(save:any){useSaveDoc(save);if(!getSetting('ep
  onApprovedAfterEnd((row,task)=>withLocale(localeForTask(task),()=>void taskCreate(task.space_id,
   t('Approved operation: ','已批准的操作：')+task.title.slice(0,50),approvedOpPrompt(row,task),'work',JSON.parse(task.origin),true,task.session_key,row)
   .catch(e=>event('error',t('Could not start approved operation {id}: {error}','批准后的执行没能开始（{id}）：{error}',{id:row.id,error:String(e.message).slice(0,200)}),task.space_id,task.id))));
- outboxTimer=setInterval(()=>{void deliverOutbox().catch(()=>{});},3000);outboxTimer.unref?.();
- maintenanceTimer=setInterval(()=>{void scheduledMaintenance().catch(e=>event('error',String(e.message).slice(0,300)));},30000);maintenanceTimer.unref?.();
+ // Recover queued work on boot and reconcile external changes on the existing maintenance tick.
+ wakeOutbox();
+ maintenanceTimer=setInterval(()=>{wakeOutbox();void scheduledMaintenance().catch(e=>event('error',String(e.message).slice(0,300)));},30000);maintenanceTimer.unref?.();
 }
 
 /** The turn that performs an operation the owner approved after the task asking for it had ended. */

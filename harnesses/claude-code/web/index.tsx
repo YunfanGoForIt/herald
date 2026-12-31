@@ -21,8 +21,7 @@ function ClaudeConnector() {
   const x: any = state.harnesses?.find(h => h.id === 'claude-code')?.status || {};
   const [started, setStarted] = useState<ClaudeLogin | null>(null);
   const [busy, wrap] = useBusy();
-  // Our own 'starting' placeholder only until the server reports the login this click started; after that the server's
-  // phase wins — the helper drops the URL when it finishes, which used to leave the card spinning forever.
+  // Once the server acknowledges this login, its phase is authoritative.
   const serverIsThisLogin = !!started && !!x.login?.started && Date.parse(x.login.started) >= (started.clickedAt || 0) - 60000;
   const login = started && !serverIsThisLogin && WAITING.includes(started.phase) ? started : x.login;
   const waiting = WAITING.includes(login?.phase || '');

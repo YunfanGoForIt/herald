@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import test from 'node:test';
 
 test('Feishu OAuth helpers, woke/implicitThread, trivialKind bypass, ownerPrivateSeat, usage-model, toolManifest, self-code notices', async t => {
- const tmp = mkdtempSync(join(tmpdir(), 'herald-batch12-'));
+ const tmp = mkdtempSync(join(tmpdir(), 'herald-channel-integration-'));
  t.after(() => rmSync(tmp, {recursive: true, force: true}));
  process.env.HERALD_PROFILE = JSON.stringify({defaultLocale:'zh-CN',publicUrl: 'https://test.invalid', agent: {name: 'Agent'}, owner: {name: 'Owner'}});
  process.env.HERALD_DATA = join(tmp, 'data');

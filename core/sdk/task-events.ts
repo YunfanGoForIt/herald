@@ -45,6 +45,18 @@ function decode(after:string,userId:string,spaceId:string):number {
  throw invalid();
 }
 
+// The queries below have fixed SQL shapes by role and workspace count (one).
+// Reuse only the compiled statements. Bind all actor, space and cursor values afresh.
+const statements=new Map<string,ReturnType<typeof db.prepare>>();
+function statement(sql:string) {
+ let stmt=statements.get(sql);
+ if (!stmt) {
+  stmt=db.prepare(sql);
+  statements.set(sql,stmt);
+ }
+ return stmt;
+}
+
 function requireCommitted() {
  // An extension can be called synchronously by the writer before it commits.
  // Never hand out a checkpoint for a transition that could still roll back.
@@ -67,8 +79,8 @@ function activity(actor:Actor,input:{spaceId:string}):TaskActivity {
  const {spaceId}=parsed.data;
  const live=access(actor,spaceId);
  requireCommitted();
- const visible=taskVisibility(live,'t');
- const row=db.prepare(`SELECT
+ const visible=taskVisibility(live,'t',spaceId);
+ const row=statement(`SELECT
   (SELECT seq FROM task_fact_heads WHERE space_id=?) AS position,
   COUNT(*) FILTER(WHERE t.status='running') AS running,
   COUNT(*) FILTER(WHERE t.status='queued') AS queued
@@ -78,42 +90,62 @@ function activity(actor:Actor,input:{spaceId:string}):TaskActivity {
   cursor:checkpoint(live.userId,spaceId,Number(row.position??0))};
 }
 
-/** Poll one workspace. Never expose another conversation's offsets, even through gaps. */
-function read(actor:Actor,input:TaskEventQuery):TaskEventPage {
- const parsed=query.safeParse(input);
- if (!parsed.success) throw invalid();
- const {spaceId,after,limit}=parsed.data;
+type Position = {userId:string;offset:number};
+
+function poll(actor:Actor,{spaceId,after,limit}:z.output<typeof query>,previous?:Position) {
  const live=access(actor,spaceId);
  requireCommitted();
  const {userId}=live;
- const head=Number(db.prepare('SELECT seq FROM task_fact_heads WHERE space_id=?').get(spaceId)?.seq || 0);
+ if (previous && previous.userId!==userId) throw invalid();
+ const head=Number(statement('SELECT seq FROM task_fact_heads WHERE space_id=?').get(spaceId)?.seq || 0);
  const floor=Math.max(0,head-FACT_WINDOW);
- const start=after ? decode(after,userId,spaceId) : floor;
+ const start=previous?.offset ?? (after ? decode(after,userId,spaceId) : floor);
  if (start<floor || start>head) {
   throw fail(410,'EVENT_CURSOR_EXPIRED',t('Reload task state and restart the event stream.','请重新读取任务状态并重启事件订阅。'));
  }
- const visible=taskVisibility(live,'t');
- const rows=head===start ? [] : db.prepare(`SELECT f.id,f.seq,f.task_id taskId,f.space_id spaceId,f.ts,f.status,f.type,
+ if (head===start) return {items:[],hasMore:false,position:{userId,offset:head}};
+ const visible=taskVisibility(live,'t',spaceId);
+ const source=statement(`SELECT f.id,f.seq,f.task_id taskId,f.space_id spaceId,f.ts,f.status,f.type,
    f.tool,f.outcome,f.skill,f.revision,f.feedback
   FROM task_facts f JOIN tasks t ON t.id=f.task_id AND t.space_id=f.space_id
   WHERE f.space_id=? AND f.seq>? AND f.seq<=? AND (${visible.sql})
    ${live.isOwner?'':"AND f.feedback IS NULL AND f.outcome IS NULL AND f.skill IS NULL"}
-  ORDER BY f.seq LIMIT ?`).all(spaceId,start,head,...visible.params,limit+1) as (TaskFact & {seq:number})[];
- const hasMore=rows.length>limit;
- const position=hasMore ? rows[limit-1].seq : head;
- const cursor=checkpoint(userId,spaceId,position);
- return {items:rows.slice(0,limit).map(({seq,...fact})=>fact),cursor,hasMore};
+  ORDER BY f.seq`);
+ // Read one lookahead row and close the iterator. Keeping the page boundary
+ // out of the SQL lets SQLite reuse the same ordered plan for every page size.
+ const items:TaskFact[]=[];
+ let offset=start;
+ for (const row of source.iterate(spaceId,start,head,...visible.params)) {
+  if (items.length===limit) return {items,hasMore:true,position:{userId,offset}};
+  const {seq,...fact}=row as TaskFact & {seq:number};
+  offset=seq;
+  items.push(fact);
+ }
+ return {items,hasMore:false,position:{userId,offset:head}};
 }
 
-/** Save the cursor only after processing a page. Closing the stream never acknowledges events. */
+/** Always issue a fresh opaque cursor, so equality cannot reveal an invisible event. */
+function page(spaceId:string,{items,hasMore,position}:ReturnType<typeof poll>):TaskEventPage {
+ return {items,hasMore,cursor:checkpoint(position.userId,spaceId,position.offset)};
+}
+
+function read(actor:Actor,input:TaskEventQuery):TaskEventPage {
+ const parsed=query.safeParse(input);
+ if (!parsed.success) throw invalid();
+ return page(parsed.data.spaceId,poll(actor,parsed.data));
+}
+
+/** Never issue a cursor for a page the subscriber did not receive. */
 async function* follow(actor:Actor,input:TaskEventQuery,signal:AbortSignal):AsyncGenerator<TaskEventPage> {
- let current={...input};
+ if (signal.aborted) return;
+ const parsed=query.safeParse(input);
+ if (!parsed.success) throw invalid();
+ let position:Position|undefined;
  while (!signal.aborted) {
-  const page=read(actor,current);
-  const {cursor,hasMore}=page;
-  if (page.items.length) yield page;
-  current.after=cursor;
-  if (!hasMore && !signal.aborted) {
+  const result=poll(actor,parsed.data,position);
+  if (result.items.length) yield page(parsed.data.spaceId,result);
+  position=result.position;
+  if (!result.hasMore && !signal.aborted) {
    try { await delay(1000,undefined,{signal}); }
    catch (error) { if (!signal.aborted) throw error; }
   }

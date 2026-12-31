@@ -1,10 +1,4 @@
-// End-to-end v0.2.0 capability parity suite against v0.1.8 baselines:
-// 1. Cold-start real `node core/main.ts` against a legacy 0.1.8 SQLite DB, verify migration, login, /api/state, SIGTERM exit.
-// 2. Real `mcp/server.mjs` <-> real Broker tool matrix across 5 identities (Owner DM, Owner Group, Owner-Approved, Delegated, Guest).
-// 3. Prompt (systemFor, turnNote, buildPrompt) and approval loop (approveRequest, answerQuestion) parity.
-// 4. Real `channels/cli/herald.mjs` client end-to-end (help, whoami, put brace/files-from/sha256, files, get, ask, status) + login pollSecret + admin RBAC.
-// 5. All loaded harnesses and extensions check.
-// Written strictly with neutral identifiers so it passes cleanly in both Herald and exported Herald.
+// Boot a v0.1.8 database and check login, CLI, task permissions and broker tools.
 import assert from 'node:assert/strict';
 import {execFile, spawn} from 'node:child_process';
 import {createCipheriv, createHash, randomBytes, scryptSync} from 'node:crypto';
@@ -147,7 +141,7 @@ function seedLegacy018Db(dataDir, keyBuf, password, totpSecret) {
  db.close();
 }
 
-test('1. Cold-start real core/main.ts on legacy 0.1.8 SQLite, login, /api/state, harnesses, CLI E2E, and clean SIGTERM', async t => {
+test('Cold-start real core/main.ts on legacy 0.1.8 SQLite, login, /api/state, harnesses, CLI E2E, and clean SIGTERM', async t => {
  const dir = mkdtempSync(join(tmpdir(), 'herald-parity-srv-'));
  const keyBuf = randomBytes(32);
  const keyFile = join(dir, 'master.key');
@@ -330,7 +324,7 @@ test('1. Cold-start real core/main.ts on legacy 0.1.8 SQLite, login, /api/state,
  assert.equal(exited.code, 0, `expected exit code 0 on SIGTERM, got ${JSON.stringify(exited)}`);
 });
 
-test('2. Real mcp/server.mjs <-> real Broker tool matrix across 5 identities + prompts & approval loop', async t => {
+test('Real mcp/server.mjs <-> real Broker tool matrix across 5 identities + prompts & approval loop', async t => {
  const dir = mkdtempSync(join(tmpdir(), 'herald-parity-mcp-'));
  const keyBuf = randomBytes(32);
  const keyFile = join(dir, 'master.key');

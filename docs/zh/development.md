@@ -37,6 +37,12 @@
 5. **容器路径是接口。** 在任务容器里运行的文件（执行器运行器、`prompts/*.mjs`、`mcp/server.mjs`、`image/*.mjs`）用容器路径引用：`/opt/worker/prompts/index.mjs`、`/opt/worker/core/profile.mjs`、`/opt/herald-mcp/…`。挂载关系在 `core/tasks/scheduler.ts`。
 6. **部署特有的东西不进内核。** 人名、公司名、内部平台名、标志、格式放在 `config/`（persona、library、skills）、知识库，或者扩展里。
 
+## 数据格式
+
+数据库结构、加密备份封装、组件清单分别独立编号，起始版本均为 `0.0.1`。运行 `node scripts/sdk.mjs features`，或从 `GET /health` 和 `client.session()` 的 `formats` 字段读取。进程内扩展可从 SDK 导入 `FORMAT_VERSIONS`。接入前根据宿主功能列表和组件需求选择可用接口。
+
+清单中的可选字段 `schemaVersion` 表示清单结构版本。脚手架自动写入，省略时保留原有规则，不支持的值会被拒绝。组件自身的 `version`、兼容范围 `herald`、整数迁移序号、HTTP 接口版本和备份文件头继续各自使用现有约定。
+
 ## `scripts/check`
 
 在仓库根目录运行 `pnpm install --frozen-lockfile` 安装依赖后，可按需选择下列命令。
@@ -55,7 +61,9 @@
 
 运行摘要包含耗时、失败位置和复现命令。可以直接运行 `node --test tests/quiet-hours.test.mjs` 复测单个文件。独立检查组互不阻断。分支保护使用稳定的 `verify` 状态。
 
-仅改文档的 PR 运行站点构建和站点依赖检查。涉及代码路径的重命名、无法确认基线、推送及合并队列走完整流程，检查宿主、站点和 Worker 三份依赖锁。手动运行 **CI → Run workflow** 可保留经过验证的 SDK 归档七天。勾选基准选项可测量队列、突发启动与隔离 Linux 空载内存。整个流程不会发版或部署。
+完整基线在本地运行。代码变更在 GitHub 的 Linux 环境执行 `scripts/check boundaries egress linux`，验证真实 /proc 文件访问、跨进程 SQLite 竞争、旧库升级、备份、授权和 Git 流式传输，并离线安装 SDK 归档，在 Chrome 中验证桌面和移动端。文档变更触发站点构建，依赖变更触发公告检查，Worker 构建输入变化时构建镜像并运行非特权隔离验证。无法确认变更范围时执行完整的环境验证。
+
+通过 **CI → Run workflow** 可保留已验证的 SDK 归档七天。Worker 和基准测试可单独选择。基准测试使用 Linux x64 与 ARM64 两类运行器，Chrome 只在 x64 上运行。流程不会发布镜像或版本。
 
 ## 在本机跑服务
 

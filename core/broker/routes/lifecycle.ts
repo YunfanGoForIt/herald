@@ -13,7 +13,6 @@ import {handleFailure} from '../../harness.ts';
 import {recordEpisode, memoryDirFor, settleMemory} from '../../knowledge/memory.ts';
 import {longWakeSync, nudgeChamber, LONG_MS} from '../../tasks/longwake.ts';
 import {inferLegacyNextWake, nextOccurrence} from '../../tasks/recurrence.ts';
-import {deliverOutbox} from '../../conversation/connectors.ts';
 import {sessionBase, enqueue, alreadySent, chatContext, unbackedClaims} from '../../conversation/collab.ts';
 import {announceQuestion, announceRequest, ownerInbox, startGranted} from '../desk.ts';
 import {channelOf} from '../../channel.ts';
@@ -212,7 +211,6 @@ export function lifecycleRoutes(broker: FastifyInstance) {
     const to = ownerInbox(ownerConfig(origin));
     if (to) {
      enqueue(to, translate(localeForOrigin(to), "[Receipt · {first}]\n{body}", "【回执 · {first}】\n{body}", {first: String(w.task.title || '').slice(0, 40), body: placed.body}), {taskId: w.task_id, kind: 'notice'});
-     setImmediate(() => void deliverOutbox().catch(() => {}));
     }
    }
   }
@@ -225,14 +223,12 @@ export function lifecycleRoutes(broker: FastifyInstance) {
     const to = ownerInbox(ownerConfig(origin));
     if (to) {
      enqueue(to, translate(localeForOrigin(to), "[Scheduled report · {first}]\n{body}", "【定时汇报 · {first}】\n{body}", {first: String(w.task.title || '').slice(0, 40), body: placed.body}), {taskId: w.task_id, kind: 'notice'});
-     setImmediate(() => void deliverOutbox().catch(() => {}));
      event('progress', tr("The scheduled report went to the owner privately.", "定时任务本轮汇报已转私信主人，未发到群里"), w.space_id, w.task_id);
     }
    } else {
     // "已发到群里" with nothing sent anywhere is held for the owner (unbackedClaims), like a leak.
     const hold = unbackedClaims(w.task, placed.body);
     enqueue(placed.origin, placed.body, {taskId: w.task_id, hold});
-    setImmediate(() => void deliverOutbox().catch(() => {}));  // final answers pass the same outbound check
    }
   }
   if (!scheduled) orphanNotices(w.task);

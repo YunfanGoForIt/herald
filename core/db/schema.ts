@@ -28,12 +28,14 @@ export const MAIN_WHERE = `
  )
 `;
 
+// Bound page retention independently from the heap on dense hosts.
+const compact = process.env.HERALD_LOW_MEMORY==='1';
 db.exec(`
 PRAGMA journal_mode=WAL;
 PRAGMA synchronous=NORMAL;
-PRAGMA cache_size=-65536;
+PRAGMA cache_size=${compact?-8192:-65536};
 PRAGMA temp_store=MEMORY;
-PRAGMA mmap_size=268435456;
+PRAGMA mmap_size=${compact?0:268435456};
 PRAGMA wal_autocheckpoint=1000;
 PRAGMA foreign_keys=ON;
 PRAGMA busy_timeout=15000;
@@ -215,6 +217,9 @@ CREATE INDEX IF NOT EXISTS outbox_live_card ON outbox(card_scope) WHERE card_sco
 CREATE INDEX IF NOT EXISTS outbox_task ON outbox(task_id, created);
 CREATE INDEX IF NOT EXISTS outbox_status ON outbox(status);
 CREATE INDEX IF NOT EXISTS outbox_status_created ON outbox(status, created);
+CREATE INDEX IF NOT EXISTS outbox_due ON outbox(max(coalesce(not_before,''),coalesce(retry_at,''))) WHERE status='pending';
+CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires);
+CREATE INDEX IF NOT EXISTS space_members_user_space ON space_members(user_id,space_id,role);
 CREATE INDEX IF NOT EXISTS outbox_origin_chat ON outbox(json_extract(origin,'$.chatId'), created) WHERE status='sent';
 CREATE INDEX IF NOT EXISTS operations_task ON operations(task_id, created);
 CREATE INDEX IF NOT EXISTS decision_receipts_task ON decision_receipts(task_id);
@@ -223,7 +228,7 @@ CREATE INDEX IF NOT EXISTS questions_task ON questions(task_id);
 CREATE INDEX IF NOT EXISTS usage_task_provider_created ON usage(task_id, provider, created);
 CREATE INDEX IF NOT EXISTS usage_provider_month_currency_space ON usage(provider, month, currency, space_id);
 CREATE INDEX IF NOT EXISTS usage_created ON usage(created);
-CREATE INDEX IF NOT EXISTS documents_kind_space_updated ON documents(kind, space_id, updated DESC);
+
 CREATE INDEX IF NOT EXISTS op_approvals_status_created ON op_approvals(status, created);
 CREATE INDEX IF NOT EXISTS tasks_owner_replies ON tasks(id) WHERE json_extract(origin,'$.answeredByOwner')=1;
 CREATE INDEX IF NOT EXISTS tasks_web_main ON tasks(created) WHERE ${MAIN_WHERE};
@@ -239,6 +244,12 @@ CREATE INDEX IF NOT EXISTS tasks_web_user ON tasks(space_id, json_extract(origin
 CREATE INDEX IF NOT EXISTS web_threads_space_user ON web_threads(space_id, user_id, updated DESC);
 `);
 
+// A deterministic tie breaker also lets SQLite stop early on large imported pages.
+const orderIndex = db.prepare("SELECT name FROM pragma_index_info('documents_kind_space_updated')").all();
+if (orderIndex.length && !orderIndex.some(row=>row.name==='id')) {
+ db.exec('DROP INDEX documents_kind_space_updated');
+}
+db.exec('CREATE INDEX IF NOT EXISTS documents_kind_space_updated ON documents(kind,space_id,updated DESC,id DESC)');
 installTaskFacts();
 
 // Seed built-in spaces (idempotent on every boot).

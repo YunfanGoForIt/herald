@@ -26,6 +26,15 @@ For a repeatable baseline run `node tests/idle-memory.bench.mjs` on an isolated 
 
 Run `node tests/dispatch.bench.mjs` to time 15 selections from 1,500 queued tasks with 24 KiB prompts. It reports the median selection time and peak process RSS, including database setup. No tasks are executed.
 
+Low-memory mode also sets the SQLite connection's target page cache to 8 MiB and disables memory mapping. Normal mode retains the 64 MiB target and a mapping limit of 256 MiB. These are database settings. Compare disk I/O and latency on the same workload. Session expiry and membership revocation always read current records.
+
+Run each team benchmark independently on comparable hardware. All use synthetic accounts and temporary databases.
+
+- `node tests/team-auth.bench.mjs` — Session and writable workspace lookups
+- `node tests/task-events.bench.mjs` — Idle subscribers, snapshots and replay
+- `node tests/dashboard.bench.mjs` — Dashboard latency and event fan-out
+- `node tests/idle-work.bench.mjs` — Maintenance and scheduled delivery queries
+
 ### Sharing a start limit across instances
 
 Use `scheduler.startPool` to spread launch bursts across trusted control processes running as the same OS user on one machine. Merge this setting into each profile. Omitting it keeps the scheduler local, without a shared database or polling.

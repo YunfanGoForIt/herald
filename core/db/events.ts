@@ -7,6 +7,7 @@ import {AGENT} from '../profile.mjs';
 import {isSupervisor} from '../access/who.ts';
 import {botChannels, channelOf} from '../channel.ts';
 import {db} from './connection.ts';
+import {wakeOutbox} from './outbox-wake.ts';
 import {now} from './crypto.ts';
 import {credential} from './settings.ts';
 import type {TaskEvent} from '../extension-types.ts';
@@ -48,6 +49,7 @@ function queueNotice(task: string, origin: any, message: string, title: string) 
   '{AGENT}：{headline}\n{title}\n问我「这个任务怎么了」我会查给你。', {AGENT,headline,title});
  db.prepare('INSERT INTO outbox(id,task_id,origin,body,created,kind) VALUES(?,?,?,?,?,?)')
   .run(randomBytes(16).toString('hex'), task, JSON.stringify(origin), body, now(), 'notice');
+ wakeOutbox();
 }
 
 const taskEvents = new Set(['task', 'approval', 'running', 'blocked', 'complete', 'scheduled']);

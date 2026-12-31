@@ -3,8 +3,10 @@ import {AGENT, OWNER, profile} from '../profile.mjs';
 import {db} from './connection.ts';
 import {seal, unseal, now} from './crypto.ts';
 
+let settingRead: ReturnType<typeof db.prepare> | undefined;
+let credentialRead: ReturnType<typeof db.prepare> | undefined;
 export function getSetting(key: string, fallback: any = null) {
- const row: any = db.prepare('SELECT value FROM settings WHERE key=?').get(key);
+ const row: any = (settingRead ??= db.prepare('SELECT value FROM settings WHERE key=?')).get(key);
  return row ? JSON.parse(row.value) : fallback;
 }
 
@@ -14,7 +16,7 @@ export function setSetting(key: string, value: any) {
 
 /** Decrypted credential of a space, or null. Never send the result to the dashboard as-is. */
 export function credential(space: string, kind: string) {
- const row: any = db.prepare('SELECT value FROM credentials WHERE space_id=? AND kind=?').get(space, kind);
+ const row: any = (credentialRead ??= db.prepare('SELECT value FROM credentials WHERE space_id=? AND kind=?')).get(space, kind);
  return row ? unseal(row.value) : null;
 }
 

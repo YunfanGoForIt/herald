@@ -8,7 +8,7 @@ import {pathToFileURL} from 'node:url';
 
 const cli = ['scripts/check.mjs','scripts/herald-neutral/scripts/check.mjs']
  .map(file=>resolve(import.meta.dirname,'..',file)).find(existsSync);
-const {docsOnly,suites,group}=await import(pathToFileURL(cli).href);
+const {docsOnly,suites,group,scope}=await import(pathToFileURL(cli).href);
 
 test('only a complete list of documentation paths takes the fast path',()=>{
  assert.ok(docsOnly(['site/build.mjs','docs/zh/modules.md','README.md']));
@@ -46,4 +46,14 @@ test('a failing group reports its location and does not suppress siblings',t=>{
  assert.match(result.stderr,/::error file=tests\/authority.test.mjs,line=1/);
  assert.equal(run('unknown').status,2);
  assert.equal(run('sdk').status,1);
+});
+
+test('CI keeps platform coverage and selects expensive checks from changed inputs',()=>{
+ assert.equal(scope(['core/tasks/dispatch.ts']).worker,false);
+ assert.equal(scope(['core/tasks/dispatch.ts']).docs_only,false);
+ assert.equal(scope(['image/Dockerfile','docs/guide.md']).worker,true);
+ assert.equal(scope(['scripts/check.mjs']).docs,true);
+ assert.equal(scope(['site/package-lock.json']).dependencies,true);
+ assert.equal(scope(['site/package-lock.json']).docs_only,true);
+ assert.deepEqual(scope(undefined),{docs_only:false,docs:true,worker:true,dependencies:true});
 });

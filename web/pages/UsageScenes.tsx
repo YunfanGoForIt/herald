@@ -178,7 +178,7 @@ export function UsageScenes() {
   }));
 
   const harnessName = (k: string) => k === 'direct' ? tr('direct') : data?.harnessLabels?.[k] || k;
-  // The filters stay on screen whatever happens below them (an error used to replace them, leaving only a reload).
+  // Keep the filters available when a query fails.
   if (!data) return <Card title={tr('byScenario')}>{error ? <ErrorNote>{error}</ErrorNote> : <Loading />}</Card>;
   const total = metric === 'fresh' ? data.total.fresh + data.total.output : data.total.tokens;
   const t = data.total;

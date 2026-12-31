@@ -1,4 +1,4 @@
-// Regression tests: core schema & migration, user meta, blocked alert dedup,
+// Core schema and migration, user metadata, blocked alert deduplication,
 // AsyncLocalStorage in operations.ts, async backup scrypt & HERALD01/HERALD01 headers,
 // and nightly retention in upkeep.ts.
 import test from 'node:test';
@@ -8,7 +8,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createCipheriv, randomBytes, randomUUID, scryptSync} from 'node:crypto';
 
-const dir = mkdtempSync(join(tmpdir(), 'herald-track-b-'));
+const dir = mkdtempSync(join(tmpdir(), 'herald-storage-'));
 const keyFile = join(dir, 'master.key');
 process.env.HERALD_DATA = dir;
 process.env.HERALD_KEY = keyFile;

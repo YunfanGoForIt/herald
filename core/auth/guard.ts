@@ -45,12 +45,17 @@ export function completePersonalOnboarding(userId = 'owner'): boolean {
 
 export const isTeamMode = () => IS_TEAM;
 
+// Cache statements only. Access decisions must always see the current memberships.
+let membershipQuery: ReturnType<typeof db.prepare> | undefined;
+let managerQuery: ReturnType<typeof db.prepare> | undefined;
+let writeQuery: ReturnType<typeof db.prepare> | undefined;
+let accessQuery: ReturnType<typeof db.prepare> | undefined;
 export function spacesForUser(userId: string, role: string): string[] {
  const r = normalizeRole(role);
  if (r === 'owner' || r === 'admin') {
-  return (db.prepare('SELECT id FROM spaces ORDER BY position, created').all() as any[]).map(s => String(s.id));
+  return ((managerQuery ??= db.prepare('SELECT id FROM spaces ORDER BY position, created')).all() as any[]).map(s => String(s.id));
  }
- return (db.prepare('SELECT space_id FROM space_members WHERE user_id=? ORDER BY space_id').all(userId) as any[])
+ return ((membershipQuery ??= db.prepare('SELECT space_id FROM space_members WHERE user_id=? ORDER BY space_id')).all(userId) as any[])
   .map(s => String(s.space_id));
 }
 
@@ -94,7 +99,7 @@ export function writableSpaces(actor: Actor): string[] {
  if (actor.role === 'guest') return [];
  const ids = readableSpaces(actor).filter(spaceId => pluginAuthorize(actor, 'space.write', {spaceId}) !== false);
  if (actor.role === 'owner' || actor.role === 'admin') return ids;
- const rows = db.prepare("SELECT space_id FROM space_members WHERE user_id=? AND role IN ('member','admin')").all(actor.userId);
+ const rows = (writeQuery ??= db.prepare("SELECT space_id FROM space_members WHERE user_id=? AND role IN ('member','admin')")).all(actor.userId);
  const writable = new Set(rows.map(r => r.space_id));
  return ids.filter(id => writable.has(id));
 }
@@ -113,7 +118,7 @@ export function requireSpaceAccess(req: any, spaceId: string, level: 'read' | 'w
    throw httpError(403, '访客账号仅限只读访问');
   }
   if (pluginAuthorize(actor, 'space.write', {spaceId: id}) === false) throw httpError(403, '无权写入该空间');
-  if (!manager && !db.prepare("SELECT 1 FROM space_members WHERE space_id=? AND user_id=? AND role IN ('member','admin')").get(id, actor.userId)) {
+  if (!manager && !(accessQuery ??= db.prepare("SELECT 1 FROM space_members WHERE space_id=? AND user_id=? AND role IN ('member','admin')")).get(id, actor.userId)) {
    throw httpError(403, '当前空间仅授予只读权限');
   }
  }
@@ -122,11 +127,12 @@ export function requireSpaceAccess(req: any, spaceId: string, level: 'read' | 'w
 
 /** Visible tasks for lists, attachments and individual reads. Only the user who owns a Web
  * conversation can see it among ordinary members. Shared group activity stays space-scoped. */
-export function taskVisibility(actor: Actor, alias = 'tasks'): {sql: string; params: string[]} {
- const spaces = readableSpaces(actor);
+export function taskVisibility(actor: Actor, alias = 'tasks', spaceId?: string): {sql: string; params: string[]} {
+ const spaces = spaceId === undefined ? readableSpaces(actor)
+  : actor.spaces.includes(spaceId) && pluginAuthorize(actor,'space.read',{spaceId})!==false ? [spaceId] : [];
  if (!spaces.length) return {sql: '0', params: []};
  // State hooks may receive a narrowed actor, including a restricted owner.
- if (actor.isOwner) {
+ if (actor.isOwner && spaceId===undefined) {
   const allowed = new Set(spaces);
   if (db.prepare('SELECT id FROM spaces').all().every(s => allowed.has(String(s.id)))) return {sql:'1', params:[]};
  }

@@ -37,6 +37,12 @@ How the repository is laid out, the rules components follow, how to check and te
 5. **Container paths are an interface.** Files that run in task containers (harness runners, `prompts/*.mjs`, `mcp/server.mjs`, `image/*.mjs`) import by container path: `/opt/worker/prompts/index.mjs`, `/opt/worker/core/profile.mjs`, `/opt/herald-mcp/…`. The mounts are set in `core/tasks/scheduler.ts`.
 6. **Deployment specifics stay out of the kernel.** Names of people, companies, internal platforms, logos, formats belong in `config/` (persona, library, skills), in the knowledge library, or in an extension.
 
+## Data formats
+
+The database layout, encrypted backup envelope and component manifest have independent version numbers. Each starts at `0.0.1`. Run `node scripts/sdk.mjs features` or read `formats` from `GET /health` or `client.session()`. In-process components can read `FORMAT_VERSIONS` from the SDK. Choose integrations by the host's feature list and declared requirements.
+
+The manifest's optional `schemaVersion` describes its structure. The scaffold writes it automatically. An omitted field keeps the existing manifest rules. An unsupported value fails validation. The component's own `version`, its `herald` compatibility range, integer migrations, HTTP API version and backup magic retain their existing meanings.
+
 ## `scripts/check`
 
 Install the dependencies with `pnpm install --frozen-lockfile` and run checks from the repository root.
@@ -55,7 +61,9 @@ Install the dependencies with `pnpm install --frozen-lockfile` and run checks fr
 
 CI reports durations and exact reproduction commands in the run summary. Run an individual file with `node --test tests/quiet-hours.test.mjs`. A failing group leaves other independent groups running. Use the stable `verify` status for branch protection.
 
-Documentation-only pull requests run the site build and site audit. Renames out of source directories, an unknown base, pushes and merge groups run the complete workflow. The workflow checks the root, site and worker dependency locks. Run **CI → Run workflow** to retain verified package archives for seven days. Enable benchmarks for queue, burst and isolated Linux memory measurements. These runs do not publish packages or deploy a host.
+Keep the complete baseline local. On code changes the hosted workflow runs `scripts/check boundaries egress linux` on Linux, installs the SDK archives in an isolated consumer and tests desktop and mobile flows in Chrome. Linux coverage includes /proc file access, cross-process SQLite contention, upgrades, backups, authorization and Git streams. Site changes trigger a documentation build, dependency changes trigger advisory checks and edits to Worker inputs trigger an isolated image build and non-root probe. Unknown diffs enable all relevant checks.
+
+Use **CI → Run workflow** to retain verified SDK archives for seven days. Select the Worker image and performance measurements independently. Benchmarks exercise Linux x64 and ARM64 runners. Chrome runs on x64 only. No releases or images are published.
 
 ## Running the service locally
 

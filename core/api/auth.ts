@@ -46,16 +46,24 @@ function sessionTokenOf(req: any): string {
  return String(req.cookies?.herald || req.cookies?.herald || '');
 }
 
-export function authenticated(req: any): boolean {
+let sessionQuery: ReturnType<typeof db.prepare> | undefined;
+export function sessionUserId(req: any): string | null {
  const token = sessionTokenOf(req);
- if (!token) return false;
- const row: any = db.prepare('SELECT user_id, auth_provider FROM sessions WHERE token=? AND expires>?').get(hash(token), Date.now());
- if (!row) return false;
+ if (!token) return null;
+ const key = hash(token);
+ const row = (sessionQuery ??= db.prepare('SELECT user_id, auth_provider FROM sessions WHERE token=? AND expires>?')).get(key, Date.now());
+ if (!row) return null;
  if (row.auth_provider && !publicAuthProviders().some(p => p.id === row.auth_provider)) {
-  db.prepare('DELETE FROM sessions WHERE token=?').run(hash(token));
-  return false;
+  db.prepare('DELETE FROM sessions WHERE token=?').run(key);
+  return null;
  }
- const actor = actorForUserId(row.user_id || 'owner');
+ return String(row.user_id || 'owner');
+}
+
+export function authenticated(req: any): boolean {
+ const id = sessionUserId(req);
+ if (!id) return false;
+ const actor = actorForUserId(id);
  if (!actor) return false;
  setActor(req, actor);
  setWho(req, actor.isOwner ? 'owner' : `user:${actor.userId}`);

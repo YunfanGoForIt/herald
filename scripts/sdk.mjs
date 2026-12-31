@@ -22,7 +22,8 @@ function write(file, value) {
  writeFileSync(file, value, {flag:'wx'});
 }
 
-function scaffold(root, dir, pkg) {
+async function scaffold(root, dir, pkg) {
+ const {FORMAT_VERSIONS}=await load(root,'version',pkg.name==='@herald/dev');
  const {version} = pkg;
  const dev=pkg.devDependencies || pkg.dependencies;
  const name = basename(dir);
@@ -35,7 +36,7 @@ function scaffold(root, dir, pkg) {
   const archive='herald-sdk-'+version+'.tgz';
   copyFileSync(join(root,archive),join(dir,'vendor',archive));
  } else pack(root,join(dir,'vendor'),pkg,false);
- write(join(dir,'extension.json'), json({name, version:'1.0.0', description:'Team portal', herald:range, requiresSdk:['team.tasks','chat.shared','i18n']}));
+ write(join(dir,'extension.json'), json({name, schemaVersion:FORMAT_VERSIONS.componentManifest, version:'1.0.0', description:'Team portal', herald:range, requiresSdk:['team.tasks','chat.shared','i18n']}));
  write(join(dir,'package.json'), json({name, private:true, type:'module', engines:pkg.engines, packageManager:pkg.packageManager, devDependencies:{
   '@herald/sdk':'file:./vendor/herald-sdk-'+version+'.tgz',
   '@types/node':dev['@types/node'], '@types/react':dev['@types/react'], typescript:dev.typescript,
@@ -341,9 +342,9 @@ export async function main(root) {
  const installed=pkg.name==='@herald/dev';
  try {
   if(command==='doctor') {
-   const {SDK_FEATURES}=await load(root,'version',installed);
+   const {SDK_FEATURES,FORMAT_VERSIONS}=await load(root,'version',installed);
    const versions=Object.fromEntries(['typescript','vite'].map(id=>[id,JSON.parse(read(resolveFrom(root,id+'/package.json'))).version]));
-   console.log(json({node:process.version,sdk:pkg.version,mode:installed?'standalone':'host',...versions,features:SDK_FEATURES.length}));
+   console.log(json({node:process.version,sdk:pkg.version,formats:FORMAT_VERSIONS,mode:installed?'standalone':'host',...versions,features:SDK_FEATURES.length}));
    return;
   }
   if(command==='test'&&arg) {
@@ -354,12 +355,12 @@ export async function main(root) {
    return;
   }
   if (command === 'features') {
-   const {SDK_FEATURES} = await load(root,'version',installed);
-   console.log(JSON.stringify({version:pkg.version, features:SDK_FEATURES},null,2));
+   const {SDK_FEATURES,FORMAT_VERSIONS} = await load(root,'version',installed);
+   console.log(JSON.stringify({version:pkg.version, formats:FORMAT_VERSIONS, features:SDK_FEATURES},null,2));
    return;
   }
   if (command === 'pack' && !installed) return pack(root, resolve(arg || 'sdk-packages'),pkg);
-  if (command === 'init' && arg) return scaffold(root,resolve(arg),pkg);
+  if (command === 'init' && arg) return await scaffold(root,resolve(arg),pkg);
   if (['check','check-channel','check-harness','build'].includes(command) && arg) {
    const kind = command.split('-')[1] || 'extension';
    const {externalDirs} = await load(root,'extension-paths',installed);

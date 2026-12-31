@@ -3,12 +3,13 @@ import {isLocale} from '../i18n/shared.ts';
 import {OWNER} from '../profile.mjs';
 import {normalizeRole, spacesForUser, type Actor} from './guard.ts';
 
+let account: ReturnType<typeof db.prepare> | undefined;
 export function actorForUserId(userId: string): Actor | null {
  if (!userId) return null;
  const uid = String(userId);
- const row: any = db.prepare(`SELECT id, username, display_name, role, status,
+ const row: any = (account ??= db.prepare(`SELECT id, username, display_name, role, status,
   CASE WHEN json_valid(meta) THEN json_extract(meta,'$.language.locale') END locale,
-  CASE WHEN json_valid(meta) THEN json_extract(meta,'$.language.replyLocale') END replyLocale FROM users WHERE id=?`).get(uid);
+  CASE WHEN json_valid(meta) THEN json_extract(meta,'$.language.replyLocale') END replyLocale FROM users WHERE id=?`)).get(uid);
  if (row) {
   if (row.status && row.status !== 'active') return null;
   const role = normalizeRole(row.role);

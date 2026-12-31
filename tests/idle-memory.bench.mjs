@@ -26,7 +26,9 @@ try {
   const env={PATH:process.env.PATH,HOME:root,HERALD_INSTANCE:'idle-'+process.pid+'-'+i,
    HERALD_DATA:data,HERALD_KEY:key,HERALD_PROFILE:JSON.stringify({extensions:[],network:{ownerWrite:true}}),
    HERALD_PORT:'0',HERALD_BROKER_HOST:'127.0.0.1',HERALD_BROKER_PORT:String(27100+i),
-   HERALD_GW_INTERNAL:'127.0.1.'+(i+1),HERALD_GW_GUEST:'127.0.2.'+(i+1)};
+   HERALD_GW_INTERNAL:'127.0.'+(1+2*Math.floor(i/254))+'.'+(i%254+1),
+   HERALD_GW_GUEST:'127.0.'+(2+2*Math.floor(i/254))+'.'+(i%254+1)};
+  if(process.argv.includes('--low-memory'))env.HERALD_LOW_MEMORY='1';
   if(headless)env.HERALD_MODULES=plan;
   const child=fork('core/main.ts',[],{env,execArgv,stdio:['ignore','ignore','ignore','ipc']});
   processes.push(child);

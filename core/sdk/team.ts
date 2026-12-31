@@ -12,7 +12,7 @@ export {executionProfileStatus} from '../harness-state.ts';
 export {webChat, type WebChatThread, type WebChatMessage, type WebChatInput, type WebChatDelivery} from '../api/chat/service.ts';
 export {teamTasks, type TeamTaskSummary, type TaskQuery, type WebTaskRequest} from '../team/tasks.ts';
 export {hookLimits} from '../extension-start.ts';
-export {SDK_FEATURES, supportsSdk, type SdkFeature} from '../version.ts';
+export {FORMAT_VERSIONS, SDK_FEATURES, supportsSdk, type SdkFeature} from '../version.ts';
 export type {ExecutionCandidate, ExecutionSelection} from '../execution/profiles.ts';
 export type {ExecutionUsage} from '../protocols/model-relay.ts';
 export {validateSkillMarkdown} from '../knowledge/skill-files.ts';
