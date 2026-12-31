@@ -1,3 +1,4 @@
+import {t as tr} from '../i18n/context.ts';
 // Structured recurrence rules for scheduled tasks (daily / weekly / monthly / interval)
 // plus a best-effort legacy inference helper so recurring reminders do not stop silently
 // when a model forgets to call schedule_wake at the end of a round.
@@ -14,17 +15,17 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const fail = (msg: string) => Object.assign(new Error(msg), {statusCode: 400});
 
 function normTimes(raw: any): string[] {
- if (!Array.isArray(raw) || !raw.length) throw fail('recurrence.times 必须是非空的 HH:MM 数组');
+ if (!Array.isArray(raw) || !raw.length) throw fail(tr("recurrence.times must be a nonempty array of HH:MM times.", "recurrence.times 必须是非空的 HH:MM 数组"));
  const out = [...new Set(raw.map(x => String(x || '').trim()))].sort();
- if (out.length > 12 || out.some(t => !TIME_RE.test(t))) throw fail('recurrence.times 格式须为 HH:MM（最多 12 个）');
+ if (out.length > 12 || out.some(t => !TIME_RE.test(t))) throw fail(tr("Provide up to 12 recurrence.times values in HH:MM format.", "recurrence.times 格式须为 HH:MM（最多 12 个）"));
  return out;
 }
 
 function normDays(raw: any, lo: number, hi: number, label: string): number[] {
- if (!Array.isArray(raw) || !raw.length) throw fail(`recurrence.days 必须是非空数组（${label}）`);
+ if (!Array.isArray(raw) || !raw.length) throw fail(tr("recurrence.days must be a nonempty array ({label}).", "recurrence.days 必须是非空数组（{label}）", {label}));
  const out = [...new Set(raw.map(x => Math.floor(Number(x))))].sort((a, b) => a - b);
  if (out.length > 31 || out.some(d => !Number.isInteger(d) || d < lo || d > hi)) {
-  throw fail(`recurrence.days 取值须在 ${lo}–${hi}（${label}）`);
+  throw fail(tr("recurrence.days must fall between {lo} and {hi} ({label}).", "recurrence.days 取值须在 {lo}–{hi}（{label}）", {lo, hi, label}));
  }
  return out;
 }
@@ -32,24 +33,24 @@ function normDays(raw: any, lo: number, hi: number, label: string): number[] {
 function normUntil(raw: any): string | undefined {
  if (raw === undefined || raw === null || raw === '') return undefined;
  const s = String(raw).trim();
- if (!DATE_RE.test(s)) throw fail('recurrence.until 格式须为 YYYY-MM-DD');
+ if (!DATE_RE.test(s)) throw fail(tr("Use YYYY-MM-DD for recurrence.until.", "recurrence.until 格式须为 YYYY-MM-DD"));
  return s;
 }
 
 /** Validate and normalize a recurrence rule supplied to POST /schedule. */
 export function validateRecurrence(raw: any): Recurrence {
- if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw fail('recurrence 必须是对象');
+ if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw fail(tr("recurrence must be an object.", "recurrence 必须是对象"));
  const kind = String(raw.kind || '');
  const until = normUntil(raw.until);
  if (kind === 'daily') return {kind: 'daily', times: normTimes(raw.times), ...(until ? {until} : {})};
- if (kind === 'weekly') return {kind: 'weekly', days: normDays(raw.days, 0, 6, '0=周日..6=周六'), times: normTimes(raw.times), ...(until ? {until} : {})};
+ if (kind === 'weekly') return {kind: 'weekly', days: normDays(raw.days, 0, 6, tr("0=Sunday to 6=Saturday", "0=周日..6=周六")), times: normTimes(raw.times), ...(until ? {until} : {})};
  if (kind === 'monthly') return {kind: 'monthly', days: normDays(raw.days, 1, 31, '1..31'), times: normTimes(raw.times), ...(until ? {until} : {})};
  if (kind === 'interval') {
   const hours = Number(raw.hours);
-  if (!Number.isFinite(hours) || hours < 0.5 || hours > 720) throw fail('recurrence.hours 须在 0.5–720 之间');
+  if (!Number.isFinite(hours) || hours < 0.5 || hours > 720) throw fail(tr("recurrence.hours must be between 0.5 and 720.", "recurrence.hours 须在 0.5–720 之间"));
   return {kind: 'interval', hours, ...(until ? {until} : {})};
  }
- throw fail('recurrence.kind 仅支持 daily、weekly、monthly、interval');
+ throw fail(tr("recurrence.kind must be daily, weekly, monthly or interval.", "recurrence.kind 仅支持 daily、weekly、monthly、interval"));
 }
 
 function localParts(ms: number) {

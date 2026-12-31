@@ -1,3 +1,4 @@
+import {t as tr,localeForTask,translate} from '../../i18n/server.ts';
 // Broker routes — Tools: the manifest, core and extension tools (writes recorded once), the shell in the task's container, web search, owner_config, usage.
 // Entry point: toolsRoutes(broker) registers POST /owner-config, POST /usage, POST /shell, GET /tools, POST /tool, POST /web-search.
 import {saveDoc} from '../../tasks/maintenance.ts';
@@ -17,7 +18,7 @@ import {ownToolCall, ownToolList} from '../owntools.ts';
 import {exec} from '../../tasks/scheduler.ts';
 import {extensionCall, toolManifest, searchProvider, ownerActionOf, ownerActionList} from '../../extensions.ts';
 import {delegatedTask, ownerSpoke, grantWrite, grantCovers} from '../../access/index.ts';
-import {can, must, guestCoreTools} from '../../access/index.ts';
+import {can, must, fromHook, taskOrigin, hookCoreTools, guestCoreTools} from '../../access/index.ts';
 
 import type {FastifyInstance} from 'fastify';
 import {worker, recorded, tracked} from '../context.ts';
@@ -34,9 +35,13 @@ function tellRunning(rule: any, from: string) {
   if (t.space_id === 'guest') return false;
   return rule.scope === 'all' || rule.scope === t.space_id || rule.scope === o.configSpace || rule.scope === o.chatId;
  };
- const text = `【新规则】${OWNER}刚定下长期规则，从现在起照做，包括这一轮还没做的部分：${rule.text}`;
  const targets = live.filter(inScope);
- for (const t of targets) db.prepare('INSERT INTO task_notices(task_id,from_task,text,created) VALUES(?,?,?,?)').run(t.id, from, text, now());
+ const insert = db.prepare('INSERT INTO task_notices(task_id,from_task,text,created,payload) VALUES(?,?,?,?,?)');
+ for (const target of targets) {
+  const text = translate(localeForTask(target),'[New rule] {owner} set a persistent rule. Apply it immediately, including pending work: {text}',
+   '【新规则】{owner}刚定下长期规则，从现在起照做，包括这一轮还没做的部分：{text}',{owner:OWNER,text:rule.text});
+  insert.run(target.id,from,text,now(),JSON.stringify({kind:'rule'}));
+ }
  return targets.length;
 }
 const PENDING_APPROVALS_SQL = "SELECT substr(id,1,8) id,space_id,title,created FROM tasks WHERE status='awaiting_approval' ORDER BY created DESC LIMIT 20";
@@ -60,16 +65,16 @@ const SHELL_OUTPUT_TAIL = 8000;
 export function headAndTail(s: string, head = SHELL_OUTPUT_HEAD, tail = SHELL_OUTPUT_TAIL) {
  if (s.length <= head + tail) return s;
  const dropped = s.length - head - tail;
- const note = `\n…[中间 ${dropped} 字符已省略（共 ${s.length}）；要看全部就把输出写到文件，再用 grep/sed -n/head/tail 分段读]…\n`;
+ const note = tr("\n…[Omitted {dropped} of {length} characters. Save the full output to a file and inspect it with grep, sed, head or tail.]…\n", "\n…[中间 {dropped} 字符已省略（共 {length}）；要看全部就把输出写到文件，再用 grep/sed -n/head/tail 分段读]…\n", {dropped, length: s.length});
  return s.slice(0, head) + note + s.slice(s.length - tail);
 }
 
 /** What a non-zero exit means, for the exits the model can't explain itself (killed, timed out). */
 export function exitNote(exitCode: number, timeoutSeconds: number, timedOut: boolean) {
- if (timedOut) return `超时：超过 ${timeoutSeconds} 秒被终止（timeoutSeconds 最大 ${SHELL_MAX_SECONDS}）；等作业用 schedule_wake 或 nohup … & 后台运行`;
- if (exitCode === 124) return 'exit 124：命令里的 timeout 到时终止了它（不是本工具的时限）';
- if (exitCode === 143) return '被 SIGTERM 终止（exit 143）：命令里的 pkill -f / kill 多半匹配到了运行它的 shell 或父进程；用更精确的模式（如 pgrep -f "^python3 train.py"）先看清再杀';
- if (exitCode === 137) return '被 SIGKILL 终止（exit 137）：多半是内存不足，或被 kill -9';
+ if (timedOut) return tr("Stopped after {timeoutSeconds} seconds (maximum timeoutSeconds {SHELL_MAX_SECONDS}). Use schedule_wake or nohup with & for background work.", "超时：超过 {timeoutSeconds} 秒被终止（timeoutSeconds 最大 {SHELL_MAX_SECONDS}）；等作业用 schedule_wake 或 nohup … & 后台运行", {timeoutSeconds, SHELL_MAX_SECONDS});
+ if (exitCode === 124) return tr("Exit 124: the command's own timeout expired.", "exit 124：命令里的 timeout 到时终止了它（不是本工具的时限）");
+ if (exitCode === 143) return tr("Exit 143 (SIGTERM). A broad pkill or kill may have matched the shell or its parent. Check with a narrower process search.", "被 SIGTERM 终止（exit 143）：命令里的 pkill -f / kill 多半匹配到了运行它的 shell 或父进程；用更精确的模式（如 pgrep -f \"^python3 train.py\"）先看清再杀");
+ if (exitCode === 137) return tr("Exit 137 (SIGKILL). Check memory limits or an external kill signal.", "被 SIGKILL 终止（exit 137）：多半是内存不足，或被 kill -9");
  return '';
 }
 
@@ -91,9 +96,9 @@ export async function runInContainer(task: any, command: string, timeoutSeconds:
   const stderr = String(e.stderr || '');
   // Not an exit code: the process was killed by our own timeout, or by the output buffer limit, or never started.
   if (typeof e.code !== 'number') {
-   let why = '命令执行中断：' + String(e.code || e.signal || e.message || '').slice(0, 200);
+   let why = tr("Command interrupted: ", "命令执行中断：") + String(e.code || e.signal || e.message || '').slice(0, 200);
    if (e.killed) why = exitNote(124, timeoutSeconds, true);
-   if (e.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') why = `输出超过 ${SHELL_MAX_BUFFER / 1024 / 1024} MB，命令被终止；把输出写到文件，再用 head/tail/grep 看`;
+   if (e.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') why = tr("Command stopped after exceeding {first} MB of output. Save output to a file and inspect it in sections.", "输出超过 {first} MB，命令被终止；把输出写到文件，再用 head/tail/grep 看", {first: SHELL_MAX_BUFFER / 1024 / 1024});
    return {exitCode: 1, stdout, stderr: stderr ? stderr + '\n' + why : why};
   }
   // Our `timeout` also exits 124, but only once the whole limit has passed; earlier, a timeout inside the command fired.
@@ -119,33 +124,33 @@ export function toolsRoutes(broker: FastifyInstance) {
    const why = can(w.task, 'config.change', {body: req.body || {}});
    if (why) return reply.code(403).send({error: why});
   }
-  if (!self) (w.task as any).configBy = o.senderName || o.senderId || '成员';
+  if (!self) (w.task as any).configBy = o.senderName || o.senderId || tr("Member", "成员");
   const b = req.body || {};
   const space = w.space_id === 'private' ? (o.configSpace || 'private') : w.space_id;
   const chatScope = () => {
-   if (!o.chatId) throw Object.assign(new Error('当前不在群聊里，scope 用 company 或 all'), {statusCode: 400});
+   if (!o.chatId) throw Object.assign(new Error(tr("Use scope=company or all outside a group.", "当前不在群聊里，scope 用 company 或 all")), {statusCode: 400});
    return o.chatId;
   };
   const scopeOf = (x: string) => x === 'all' ? 'all' : x === 'chat' ? chatScope() : space;
 
   if (b.action === 'rule_add') {
    const text = String(b.text || '').trim().slice(0, 600);
-   if (!text) return reply.code(400).send({error: '规则内容为空'});
+   if (!text) return reply.code(400).send({error: tr("Rule text required.", "规则内容为空")});
    const rules = getSetting('ownerRules', []) || [];
    // replaces: the ids this rule merges. It takes their scope (the daily tidy runs in the private space, where
    // scopeOf would turn a company's or a chat's rule into a private one) and they go in the same step.
    const replaces = (Array.isArray(b.replaces) ? b.replaces : []).map(String);
    const merged = rules.filter((r: any) => replaces.includes(r.id));
-   if (replaces.length && merged.length !== replaces.length) return reply.code(400).send({error: 'replaces 里有不存在的规则编号'});
+   if (replaces.length && merged.length !== replaces.length) return reply.code(400).send({error: tr("Some replacement IDs do not exist.", "replaces 里有不存在的规则编号")});
    const scopes = [...new Set(merged.map((r: any) => r.scope))];
-   if (scopes.length > 1) return reply.code(400).send({error: '只能合并范围相同的规则'});
+   if (scopes.length > 1) return reply.code(400).send({error: tr("Merge rules only within the same scope.", "只能合并范围相同的规则")});
    const left = rules.filter((r: any) => !replaces.includes(r.id));
    // Full: say so instead of dropping the oldest rule unseen.
-   if (left.length >= OWNER_RULES_KEPT) return reply.code(409).send({error: `长期规则已满 ${OWNER_RULES_KEPT} 条：先合并（replaces）或删除旧的`});
+   if (left.length >= OWNER_RULES_KEPT) return reply.code(409).send({error: tr("Limit of {OWNER_RULES_KEPT} persistent rules reached. Merge with replaces or remove old rules.", "长期规则已满 {OWNER_RULES_KEPT} 条：先合并（replaces）或删除旧的", {OWNER_RULES_KEPT})});
    const r = {id: randomBytes(3).toString('hex'), scope: scopes[0] || scopeOf(String(b.scope || 'company')), text, created: now(), task: w.task_id};
    left.push(r);
    setSetting('ownerRules', left);
-   event('auth', `本人${replaces.length ? `合并 ${replaces.length} 条为` : '新增'}长期规则（${r.scope}）：${text.slice(0,120)}`, space, w.task_id);
+   event('auth', tr("Owner {first} a persistent rule ({scope}): {third}", "本人{first}长期规则（{scope}）：{third}", {first: replaces.length ? tr('merged {n} rules into','合并 {n} 条为',{n:replaces.length}) : tr('added','新增'), scope: r.scope, third: text.slice(0,120)}), space, w.task_id);
    const told = tellRunning(r, w.task_id);
    return {ok: true, rule: r, replaced: replaces.length, toldRunning: told};
   }
@@ -163,7 +168,7 @@ export function toolsRoutes(broker: FastifyInstance) {
   if (b.action === 'approve') {
    const idPrefix = String(b.taskId || '').slice(0, 36) + '%';
    const t: any = db.prepare("SELECT * FROM tasks WHERE id LIKE ? AND status='awaiting_approval'").get(idPrefix);
-   if (!t) return reply.code(404).send({error: '没有这个待批准任务'});
+   if (!t) return reply.code(404).send({error: tr("No such pending task.", "没有这个待批准任务")});
    decide(t, b.approve !== false);
    return {ok: true, task: t.id.slice(0, 8), approved: b.approve !== false};
   }
@@ -183,7 +188,7 @@ export function toolsRoutes(broker: FastifyInstance) {
    }
   }
   const actions = ['rule_add', 'rule_remove', 'list', 'approve', ...DESK_ACTIONS, ...ownerActionList().map(a => a.name)];
-  return reply.code(400).send({error: 'action 只能是 ' + actions.join(' / ')});
+  return reply.code(400).send({error: tr("Allowed actions: ", "action 只能是 ") + actions.join(' / ')});
  });
 
  broker.post('/usage', async (req: any, reply) => {
@@ -198,12 +203,12 @@ export function toolsRoutes(broker: FastifyInstance) {
 
  broker.post('/shell', async (req: any, reply) => {
   const w = worker(req);
-  if (!harnessOf(w.task.executor)) return reply.code(403).send({error: '该执行器不可调用此接口'});
+  if (!harnessOf(w.task.executor)) return reply.code(403).send({error: tr("This harness cannot call the endpoint.", "该执行器不可调用此接口")});
   const {command, timeoutSeconds = 120} = req.body || {};
   // A NUL byte would end the script early (the wrapper reads it up to NUL), so such a command is refused.
   const badCommand = typeof command !== 'string' || !command || command.length > SHELL_MAX_COMMAND_CHARS || command.includes('\0');
   if (badCommand || !Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > SHELL_MAX_SECONDS) {
-   return reply.code(400).send({error: '命令参数无效'});
+   return reply.code(400).send({error: tr("Invalid command arguments.", "命令参数无效")});
   }
   const executor = String(w.task?.executor || 'claude-code');
   saveCheckpoint(w.task_id, executor, 'tool/call', command);
@@ -221,6 +226,7 @@ export function toolsRoutes(broker: FastifyInstance) {
  broker.get('/tools', async (req: any) => {
   const t = worker(req).task;
   const m = toolManifest(t);
+  if (fromHook(taskOrigin(t))) return {...m,coreTools:hookCoreTools};
   return {...m, tools: [...m.tools, ...ownToolList(t)], coreTools: guestCoreTools(t)};
  });
  broker.post('/tool', async (req: any) => {
@@ -264,10 +270,10 @@ export function toolsRoutes(broker: FastifyInstance) {
  // Executors without a hosted web search: the first extension with a webSearch provider serves it.
  broker.post('/web-search', async (req: any, reply) => {
   const w = worker(req), search = searchProvider();
-  if (!search) return reply.code(404).send({error: '没有配置联网搜索；可以用 curl 直接读已知网址'});
+  if (!search) return reply.code(404).send({error: tr("Web search is unavailable. Use curl to read known URLs.", "没有配置联网搜索；可以用 curl 直接读已知网址")});
   const query = String(req.body?.query || '').trim().slice(0, 400);
   const num = Math.max(1, Math.min(10, Math.floor(Number(req.body?.num)) || 8));
-  if (!query) return reply.code(400).send({error: 'query 为空'});
+  if (!query) return reply.code(400).send({error: tr("A query is required.", "query 为空")});
   return search(w, {query, num});
  });
 }

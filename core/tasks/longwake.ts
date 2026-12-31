@@ -1,3 +1,4 @@
+import {t as tr} from '../i18n/server.ts';
 // Long-term wakes go through Cryochamber (github.com/GiggleLiu/cryochamber, the cryo daemon), short ones through the
 // in-process scheduler. Division of labour:
 // - in-process: anything that should run now or within 30 minutes (messages, short follow-ups);
@@ -62,7 +63,7 @@ export function cryoOwned(t: any) {
 export function inProcessMayStart(t: any) {
  if (!cryoOwned(t) || cryoWoken.has(t.id) || !daemonAlive()) return true;
  if (Date.now() < Date.parse(t.next_wake) + GRACE_MS) return false;
- if (!warned.has(t.id)) { warned.add(t.id); event('error', `Cryochamber 没有按时唤醒长期任务（应在 ${t.next_wake}），由内置调度器补上`, t.space_id, t.id); }
+ if (!warned.has(t.id)) { warned.add(t.id); event('error', tr("Cryochamber missed the wake scheduled for {next_wake}. The built-in scheduler took over.", "Cryochamber 没有按时唤醒长期任务（应在 {next_wake}），由内置调度器补上", {next_wake: t.next_wake}), t.space_id, t.id); }
  return true;
 }
 
@@ -76,7 +77,7 @@ export function longWakeSync() {
  const woken: string[] = [], upcoming: any[] = [], t0 = Date.now();
  for (const t of rows) {
   const at = Date.parse(t.next_wake);
-  if (at <= t0 + 30000) { cryoWoken.add(t.id); woken.push(t.id); event('progress', 'Cryochamber 按时唤醒了这个长期任务', t.space_id, t.id); }
+  if (at <= t0 + 30000) { cryoWoken.add(t.id); woken.push(t.id); event('progress', tr("Cryochamber woke the task on time.", "Cryochamber 按时唤醒了这个长期任务"), t.space_id, t.id); }
   else upcoming.push({id: t.id, title: String(t.title || '').replace(/\s+/g, ' ').slice(0, 60), at: localMinute(at)});
  }
  setSetting('cryoHealth', {at: now(), woken: woken.length, upcoming: upcoming.length});

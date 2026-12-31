@@ -5,6 +5,7 @@
 import {db} from '../store.ts';
 import {taskVisibility, type Actor} from '../auth/guard.ts';
 import {AGENT, localTime} from '../profile.mjs';
+import {getLocale, t} from '../i18n/server.ts';
 import {allHarnesses} from '../harness.ts';
 import {cacheHitRate, cacheReadOf, cacheWriteOf, realAnthropicCostUsd} from '../usage-model.ts';
 
@@ -12,7 +13,13 @@ export const SCENES:[string,string][]=[
  ['group','群友请求'],['owner-group','本人在群里'],['owner-dm','本人私聊（含命令行）'],['agent','其他 agent 呼叫'],['listen',`旁听（提到 ${AGENT}/本人）`],
  ['ambient','合并旁听（没人提到）'],['handoff','补交转交'],['cli','朋友命令行'],['dashboard','看板'],['distill','知识整理'],['test','测试'],['dm','他人私聊'],
 ];
-const LABEL=Object.fromEntries(SCENES);
+const zhLabels = Object.fromEntries(SCENES);
+const enLabels: Record<string, string> = {
+ group: 'Group requests', 'owner-group': 'Owner in groups', 'owner-dm': 'Owner messages and CLI',
+ agent: 'Other agents', listen: `Mentions of ${AGENT} or the owner`, ambient: 'Background group activity',
+ handoff: 'Handoffs', cli: 'Friend CLI', dashboard: 'Dashboard', distill: 'Knowledge distillation',
+ test: 'Tests', dm: 'Other direct messages',
+};
 
 export function sceneOf(t:{mode:string,prompt?:string,origin:any}){
  const o=t.origin||{};
@@ -43,8 +50,10 @@ const usageCache = new Map<string, {expires: number, value: any}>();
 // executors: only these harnesses count (byExecutor always lists all, so the page can offer every one).
 export function usageByScene(days:number,executors:string[],actor:Actor){
  const visible = taskVisibility(actor);
+ const locale = getLocale();
+ const labels = locale === 'en' ? enLabels : zhLabels;
  // Rankings include task titles. Never share a cached view across visibility scopes.
- const cacheKey = JSON.stringify([days, [...executors].sort(), visible.sql, visible.params]);
+ const cacheKey = JSON.stringify([locale, days, [...executors].sort(), visible.sql, visible.params]);
  const hit=usageCache.get(cacheKey);
  if(hit&&hit.expires>Date.now())return hit.value;
  const since=new Date(Date.now()-days*864e5).toISOString();
@@ -70,7 +79,9 @@ export function usageByScene(days:number,executors:string[],actor:Actor){
   const exec=r.executor||'claude-code';add(byExecutor[exec]??=acc(),n);if(executors?.length&&!executors.includes(exec))continue;
   const scene=sceneOf({mode:r.mode,prompt:r.prompt,origin:o});
   add(scenes[scene]??=acc(),n);add(bySpace[r.space_id]??=acc(),n);
-  const chat=o.cli?`命令行 · ${o.cliName||o.cliUser||'朋友'}`:o.platform==='dashboard'?'看板':scene==='distill'?'知识整理':o.chatId?(chats.get(o.chatId)||(o.isPrivate?'私聊':o.chatId)):'其他';
+  const chat = o.cli ? t('CLI · {user}', '命令行 · {user}', {user: o.cliName || o.cliUser || t('Friend','朋友')})
+   : o.platform === 'dashboard' ? labels.dashboard : scene === 'distill' ? labels.distill
+   : o.chatId ? chats.get(o.chatId) || (o.isPrivate ? t('Direct message','私聊') : o.chatId) : t('Other','其他');
   const c=byChat[chat]??={...acc(),scene:{}};add(c,n);c.scene[scene]=(c.scene[scene]||0)+n.tokens;
   const day=localTime(r.updated,10);(byDay[day]??={})[scene]=((byDay[day]??={})[scene]||0)+n.tokens;
   top.push({id:r.id,title:String(r.title||'').replace(/<at[^>]*>([^<]*)<\/at>/g,'@$1').replace(/\s+/g,' ').slice(0,80),scene,space:r.space_id,chat,executor:r.executor,tokens:n.tokens,fresh:n.fresh+n.output,output:n.output,usd:cents(n.usd),billed:roundBilled(n.billed),created:r.created});
@@ -79,13 +90,13 @@ export function usageByScene(days:number,executors:string[],actor:Actor){
  const total=acc();for(const v of Object.values(scenes))add(total,v);
  const result = {
   // Each executor's display name, from the registry (the dashboard has no list of its own).
-  harnessLabels:{...Object.fromEntries(allHarnesses().map(h=>[h.id,h.label])),direct:'直连'},
+  harnessLabels:{...Object.fromEntries(allHarnesses().map(h=>[h.id,h.label])),direct:t('Direct','直连')},
   days,since,executors:executors?.length?executors:null,total:{...total,cacheHitRate:cacheHitRate(total.fresh,0,total.cacheRead),usd:cents(total.usd),billed:roundBilled(total.billed)},
-  scenes:list(scenes,k=>LABEL[k]||k),bySpace:list(bySpace),byExecutor:list(byExecutor),
-  byChat:list(byChat).slice(0,12).map(c=>({...c,mainScene:LABEL[Object.entries((byChat[c.key] as any).scene).sort((a:any,b:any)=>b[1]-a[1])[0]?.[0] as string]||''})),
+  scenes:list(scenes,k=>labels[k]||k),bySpace:list(bySpace),byExecutor:list(byExecutor),
+  byChat:list(byChat).slice(0,12).map(c=>({...c,mainScene:labels[Object.entries((byChat[c.key] as any).scene).sort((a:any,b:any)=>b[1]-a[1])[0]?.[0] as string]||''})),
   byDay:Object.entries(byDay).sort(([a],[b])=>a<b?-1:1).map(([day,v])=>({day,...v})),
-  top:top.sort((a,b)=>b.tokens-a.tokens).slice(0,15).map(t=>({...t,sceneLabel:LABEL[t.scene]||t.scene})),
-  labels:LABEL,
+  top:top.sort((a,b)=>b.tokens-a.tokens).slice(0,15).map(t=>({...t,sceneLabel:labels[t.scene]||t.scene})),
+  labels,
  };
  if (usageCache.size >= 64) {
   for (const [k,v] of usageCache) if (v.expires <= Date.now()) usageCache.delete(k);

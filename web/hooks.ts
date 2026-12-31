@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useLocale } from './i18n';
 import { api } from './api';
 import type { AppState } from './types';
 
@@ -43,6 +44,7 @@ export function useAppState(enabled: boolean) {
   const again = useRef(false);
   const stale = useRef(false);
 
+  const locale = useLocale();
   const load = useCallback(async () => {
     if (inFlight.current) {
       again.current = true;
@@ -62,6 +64,12 @@ export function useAppState(enabled: boolean) {
       }
     }
   }, []);
+
+  const previousLocale=useRef(locale);
+  useEffect(()=>{
+    if (enabled && previousLocale.current !== locale) void load();
+    previousLocale.current=locale;
+  },[locale,enabled,load]);
 
   const schedule = useCallback(() => {
     if (document.hidden) {
@@ -117,6 +125,7 @@ export function useAppState(enabled: boolean) {
 // ---------------------------------------------------------------- async data for lazy views
 
 export function useAsync<T>(fn: () => Promise<T>, deps: unknown[]) {
+  const locale=useLocale();
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -137,7 +146,7 @@ export function useAsync<T>(fn: () => Promise<T>, deps: unknown[]) {
       current = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [...deps, tick]);
+  }, [...deps, tick, locale]);
   const reload = useCallback(() => setTick(t => t + 1), []);
   return { data, setData, error, loading, reload };
 }

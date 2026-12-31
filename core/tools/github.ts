@@ -1,3 +1,4 @@
+import {localeForUser, t, withLocale, translate} from '../i18n/server.ts';
 import {authorizedWork} from '../access/authority.ts';
 // GitHub REST API with the owner's tokens: the fine-grained one (secrets/github-token) for the personal repositories of
 // profile.github.account, an optional classic one (secrets/github-token-org) for the organisations he belongs to (see tokenFor).
@@ -104,30 +105,45 @@ function never(action:string,path:string,data:any){
 /** Sensitive writes: the kind of operation (op, what a standing grant `github:<op>` names) and a description for the
  *  approval request, or null for a normal write. */
 const ask=(op:string,text:string)=>({op,text});
-function sensitiveWrite(action:string,path:string,data:any){
+export function sensitiveWrite(action:string,path:string,data:any){
  // Repositories Herald created are its own to set up: settings (default branch, description, homepage), Pages and the
  // default branch need no approval; making one public needs the owner's approval of that one operation (a demo he
  // asked to publish on Pages once stayed unpublished because Pages and the default branch were off limits).
  if(ownRepos().has(repoOf(path))&&!/\/pulls\/\d+\/merge$/.test(path)){
-  if(new RegExp('^'+R+'$').test(path)&&goesPublic(data))return ask('public',`把 ${AGENT} 新建的仓库 ${repoOf(path)} 设为公开（${data?.visibility||'public'}）`);
+  if(new RegExp('^'+R+'$').test(path)&&goesPublic(data))return ask('public',t('Publish {repo}, created by {agent}, with visibility set to {visibility}',
+   '把 {agent} 新建的仓库 {repo} 设为公开（{visibility}）', {repo:repoOf(path),agent:AGENT,visibility:data?.visibility||'public'}));
   return null;
  }
- if(/\/pages(\/builds)?$/.test(path))return ask('pages',`为 ${repoOf(path)} 配置 GitHub Pages：${clip(JSON.stringify(data||{}),200)}`);
+ if(/\/pages(\/builds)?$/.test(path))return ask('pages',t('Configure GitHub Pages for {repo} — {details}',
+  '为 {repo} 配置 GitHub Pages：{details}', {repo:repoOf(path),details:clip(JSON.stringify(data||{}),200)}));
  if(isAddPeople(action,path)){
-  const org=path.split('/')[2],who=data?.invitee_id?`用户 ID ${data.invitee_id}`:data?.email||path.split('/').pop();
-  if(/\/invitations$/.test(path))return ask('invite',`邀请 ${who} 加入 GitHub 组织 ${org}（角色 ${data?.role||'direct_member'}${Array.isArray(data?.team_ids)&&data.team_ids.length?`，团队 ${data.team_ids.join(',')}`:''}）`);
-  if(/\/teams\//.test(path))return ask('invite',`把 ${who} 加入组织 ${org} 的团队 ${path.split('/')[4]}（角色 ${data?.role||'member'}）`);
-  if(/\/collaborators\//.test(path))return ask('invite',`邀请 ${who} 成为仓库 ${path.match(/^\/repos\/([\w.-]+\/[\w.-]+)/)?.[1]} 的协作者（权限 ${data?.permission||'push'}）`);
-  return ask('invite',`把 ${who} 加入 GitHub 组织 ${org}（角色 ${data?.role||'member'}）`);
+  const org=path.split('/')[2],who=data?.invitee_id?t('user ID {id}', '用户 ID {id}', {id:data.invitee_id}):data?.email||path.split('/').pop();
+  if(/\/invitations$/.test(path))return ask('invite',t('Invite {who} to the GitHub organization {org} as {role}{teams}',
+   '邀请 {who} 加入 GitHub 组织 {org}（角色 {role}{teams}）', {who,org,role:data?.role||'direct_member',
+    teams:Array.isArray(data?.team_ids)&&data.team_ids.length?t(' with teams {ids}','，团队 {ids}',{ids:data.team_ids.join(',')}):''}));
+  if(/\/teams\//.test(path))return ask('invite',t('Add {who} to team {team} in {org} as {role}',
+   '把 {who} 加入组织 {org} 的团队 {team}（角色 {role}）', {who,org,team:path.split('/')[4],role:data?.role||'member'}));
+  if(/\/collaborators\//.test(path))return ask('invite',t('Invite {who} to collaborate on {repo} with {permission} permission',
+   '邀请 {who} 成为仓库 {repo} 的协作者（权限 {permission}）', {who,repo:path.match(/^\/repos\/([\w.-]+\/[\w.-]+)/)?.[1],permission:data?.permission||'push'}));
+  return ask('invite',t('Add {who} to the GitHub organization {org} as {role}',
+   '把 {who} 加入 GitHub 组织 {org}（角色 {role}）', {who,org,role:data?.role||'member'}));
  }
  const repo=path.match(/^\/repos\/([\w.-]+\/[\w.-]+)/)?.[1]||'';
- if(/\/pulls\/\d+\/merge$/.test(path))return ask('merge',`合并 ${repo} 的 PR #${path.match(/pulls\/(\d+)/)?.[1]}（方式：${data?.merge_method||'merge'}）`);
- if(/\/pulls\/\d+\/reviews(\/\d+\/events)?$/.test(path)&&String(data?.event||'').toUpperCase()==='APPROVE')return ask('approve',`以你的账号批准（Approve）${repo} 的 PR #${path.match(/pulls\/(\d+)/)?.[1]}`);
- if(/\/contents\/\.github\/workflows\//.test(path))return ask('ci',`修改 ${repo} 的 CI 工作流文件 ${path.split('/contents/')[1]}（分支 ${data?.branch||'默认分支'}）`);
- if(/\/contents\/.+$/.test(path)&&(!data?.branch||PROTECTED.test(String(data.branch))))return ask('default-commit',`直接提交到 ${repo} 的${data?.branch?` ${data.branch} `:'默认'}分支：${path.split('/contents/')[1]}（说明：${clip(String(data?.message||''),120)}）`);
- if(/\/git\/refs$/.test(path)&&PROTECTED.test(String(data?.ref||'').replace(/^refs\/heads\//,'')))return ask('protected-branch',`在 ${repo} 创建受保护分支 ${data?.ref}`);
- if(/\/git\/refs\/heads\/.+/.test(path)&&PROTECTED.test(path.split('/git/refs/heads/')[1]))return ask('protected-branch',`移动 ${repo} 的 ${path.split('/git/refs/heads/')[1]} 分支到 ${String(data?.sha||'').slice(0,12)}`);
- if(sensitive.some(r=>r.test(path)))return ask('settings',`${action.toUpperCase()} ${path}：${clip(JSON.stringify(data||{}),400)}`);
+ if(/\/pulls\/\d+\/merge$/.test(path))return ask('merge',t('Merge PR #{pr} in {repo} using {method}',
+  '合并 {repo} 的 PR #{pr}（方式：{method}）', {repo,pr:path.match(/pulls\/(\d+)/)?.[1],method:data?.merge_method||'merge'}));
+ if(/\/pulls\/\d+\/reviews(\/\d+\/events)?$/.test(path)&&String(data?.event||'').toUpperCase()==='APPROVE')return ask('approve',t('Approve PR #{pr} in {repo} using your account',
+  '以你的账号批准（Approve）{repo} 的 PR #{pr}', {repo,pr:path.match(/pulls\/(\d+)/)?.[1]}));
+ if(/\/contents\/\.github\/workflows\//.test(path))return ask('ci',t('Edit CI workflow {file} in {repo} ({branch})',
+  '修改 {repo} 的 CI 工作流文件 {file}（分支 {branch}）', {repo,file:path.split('/contents/')[1],branch:data?.branch||t('default branch','默认分支')}));
+ if(/\/contents\/.+$/.test(path)&&(!data?.branch||PROTECTED.test(String(data.branch))))return ask('default-commit',t('Commit {file} directly to {branch} in {repo} — {message}',
+  '直接提交到 {repo} 的{branch}分支：{file}（说明：{message}）', {repo,file:path.split('/contents/')[1],
+   branch:data?.branch?t('branch {name}',' {name} ',{name:data.branch}):t('the default branch','默认'),message:clip(String(data?.message||''),120)}));
+ if(/\/git\/refs$/.test(path)&&PROTECTED.test(String(data?.ref||'').replace(/^refs\/heads\//,'')))return ask('protected-branch',t('Create protected branch {ref} in {repo}',
+  '在 {repo} 创建受保护分支 {ref}', {repo,ref:data?.ref}));
+ if(/\/git\/refs\/heads\/.+/.test(path)&&PROTECTED.test(path.split('/git/refs/heads/')[1]))return ask('protected-branch',t('Move branch {branch} in {repo} to {sha}',
+  '移动 {repo} 的 {branch} 分支到 {sha}', {repo,branch:path.split('/git/refs/heads/')[1],sha:String(data?.sha||'').slice(0,12)}));
+ if(sensitive.some(r=>r.test(path)))return ask('settings',t('{method} {path} — {details}', '{method} {path}：{details}',
+  {method:action.toUpperCase(),path,details:clip(JSON.stringify(data||{}),400)}));
  return null;
 }
 
@@ -154,16 +170,18 @@ export async function githubTool(w:any,b:any){
  if(write){
   if(!owner)throw fail(`GitHub 写操作（${OWNER}的账号）只接受${OWNER}本人或亲自批准的请求`);
   if(!authorizedWork(w.task))throw fail('GitHub 写操作只在已授权工作中执行');
-  const asked=sensitiveWrite(action,path,data);
+  const ownerLocale = localeForUser('owner');
+  const asked = withLocale(ownerLocale, () => sensitiveWrite(action,path,data));
   // A repository Herald created: its settings (PATCH /repos/:o/:r, default branch, homepage …) are writable too.
   const ownSettings=ownRepos().has(repoOf(path))&&new RegExp('^'+R+'$').test(path);
   if(!asked&&!ownSettings&&!writable.some(r=>r.test(path)))throw fail(`该写入路径未开放：可建/改 issue、PR、评论、review、标签、里程碑，开分支、在功能分支上改文件，发 release，触发/重跑/取消 Actions，新建仓库或 gist；邀请成员进组织/团队/仓库、合并 PR、改已有仓库的默认分支或设置、配置 Pages 等需要${OWNER}逐项批准；Herald 自己建的仓库可直接改设置、默认分支和 Pages，设为公开需批准`);
   if(asked){
    if(owner&&getSetting('ownerDirectGithub',true)!==false&&!['invite','public'].includes(asked.op)){
-    event('github',`本人任务直通 GitHub：${asked.text}`,w.space_id,w.task_id);
-    enqueue(ownerInbox(),`本人任务直通执行 GitHub 操作：${asked.text}（任务 ${w.task_id.slice(0,8)}）`,{kind:'notice',taskId:w.task_id});
+    event('github',translate(ownerLocale,'Owner task ran a GitHub action directly — {action}','本人任务直通 GitHub：{action}',{action:asked.text}),w.space_id,w.task_id);
+    enqueue(ownerInbox(),translate(ownerLocale,'Owner task {id} ran a GitHub action directly — {action}',
+     '本人任务直通执行 GitHub 操作：{action}（任务 {id}）',{id:w.task_id.slice(0,8),action:asked.text}),{kind:'notice',taskId:w.task_id});
    }else{
-    await requireApproval(w.task,'github',fingerprint({action,path,data}),`GitHub：${asked.text}`,undefined,{op:asked.op});
+    await requireApproval(w.task,'github',fingerprint({action,path,data}),translate(ownerLocale,'GitHub — {action}','GitHub：{action}',{action:asked.text}),undefined,{op:asked.op});
    }
   }
  }else if(!owner){

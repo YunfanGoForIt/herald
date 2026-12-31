@@ -6,6 +6,7 @@ export type SpaceKind = 'private' | 'shared' | 'company';
 export type Platform = 'feishu' | 'qq' | null;
 
 export interface Space {
+  locale?: import('./i18n').Locale | null;
   webAdmission?: 'review' | 'delegated';
   id: string;
   name: string;
@@ -173,6 +174,7 @@ export interface Supervisor {
 }
 
 export interface AppState {
+  locale?: import('./i18n').Locale;
   actor?: { userId: string; role: 'owner' | 'admin' | 'member' | 'guest'; adminView?: boolean; writableSpaces: string[] };
   /** Chat platforms a company scene can be built on (loaded channels with scenes.primary). */
   platforms?: { id: string; label: string; description?: string }[];

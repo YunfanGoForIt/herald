@@ -1,3 +1,4 @@
+import {localeForOrigin, localeForTask, t as tr, translate} from '../i18n/server.ts';
 // Task lifecycle around the runs: create a task (taskCreate), prepare a scene (spaceInit), stop a run (stopTask), clear
 // leftovers, and after a restart adopt live executors or requeue/block the rest (recoverTasks, adopt, adoptContainer).
 // Part of the scheduler facade (scheduler.ts).
@@ -32,14 +33,14 @@ export const brokerURL=instance.brokerURL;
 export let maintenance=false;
 export const hasActiveWorkers=()=>running.size>0;
 export async function quiescent<T>(fn:()=>Promise<T>):Promise<T>{
- if(maintenance||hasActiveWorkers())throw Object.assign(new Error('执行或上下文整理仍在进行，请稍后备份'),{statusCode:409});
+ if(maintenance||hasActiveWorkers())throw Object.assign(new Error(tr("Execution or context compaction is in progress. Back up later.", "执行或上下文整理仍在进行，请稍后备份")),{statusCode:409});
  maintenance=true;
  try{return await fn();}finally{maintenance=false;}
 }
 
 const SQL_INSERT_TASK='INSERT INTO tasks(id,space_id,title,prompt,status,mode,origin,created,updated,approved,session_key,executor) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)';
 function insertTask(space:string,title:string,prompt:string,mode:string,origin:any,approved:boolean,sessionKey?:string|null,operation?:{id:string;task_id:string}){
- if(origin.cliUser&&!activeCliTier(origin.cliUser))throw Object.assign(new Error('命令行账号已停用'),{statusCode:403});
+ if(origin.cliUser&&!activeCliTier(origin.cliUser))throw Object.assign(new Error(tr("CLI account disabled.", "命令行账号已停用")),{statusCode:403});
  const id=randomUUID();
  if(origin.sharedThread&&!origin.sharedTurnId)origin={...origin,sharedTurnId:id};
  if(operation)origin={...origin,approvedOperation:{id:operation.id,task_id:operation.task_id,continuation:id}};
@@ -51,7 +52,7 @@ function insertTask(space:string,title:string,prompt:string,mode:string,origin:a
 }
 
 async function publishTask(space:string,id:string,approved:boolean){
- event('task',approved?'任务已加入队列':'新请求等待本人批准',space,id);
+ event('task',approved?tr("Task queued.", "任务已加入队列"):tr("New request awaiting owner approval.", "新请求等待本人批准"),space,id);
  if(approved)await spaceInit(space);
  return id;
 }
@@ -79,13 +80,13 @@ export async function createAnswerTurn(outboxId:string,answer:string){
  const {ownerAnswerNext,ownerAnswerTurn,...context}=prior;
  const origin={...context,ownerAnswerId:questionId,ownerAnswerSource:parent.id,hideFromMainChat:privateChat?prior.hideFromMainChat:true};
  const session=privateChat&&currentChatBranch(parent)?parent.session_key:'owner-answer-'+outboxId;
- const prompt=`本人已答复，请继续原任务「${parent.title}」。\n${parent.prompt.slice(0,4000)}`;
+ const prompt=translate(localeForOrigin({isOwner:true, isPrivate:true}), "The owner replied. Continue “{title}”.\n{second}", "本人已答复，请继续原任务「{title}」。\n{second}", {title: parent.title, second: parent.prompt.slice(0,4000)});
  let id:string;
  db.exec('SAVEPOINT owner_answer');
  try{
   db.prepare('INSERT INTO questions(id,task_id,body,answer,created) VALUES(?,?,?,?,?)')
    .run(questionId,parent.id,parent.question,answer,now());
-  id=insertTask(parent.space_id,'本人回复：'+parent.title.slice(0,60),prompt,parent.mode,origin,true,session);
+  id=insertTask(parent.space_id,translate(localeForOrigin({isOwner:true, isPrivate:true}), "Owner reply: ", "本人回复：")+parent.title.slice(0,60),prompt,parent.mode,origin,true,session);
   db.prepare("UPDATE tasks SET origin=json_set(origin,'$.ownerAnswerTurn',id) WHERE id=?").run(id);
   db.prepare('UPDATE tasks SET origin=? WHERE id=?')
    .run(JSON.stringify({...prior,ownerAnswerNext:id}),parent.id);
@@ -230,8 +231,8 @@ export async function recoverTasks(){
  sweepLeftovers();
  retireCryo();
  void ensureChamber()
-  .then(ok=>{if(!ok)event('error','Cryochamber 长期唤醒舱没有启动，长期任务暂由内置调度器负责');})
-  .catch(e=>event('error','Cryochamber 长期唤醒舱启动失败：'+String(e?.message||e).slice(0,200)+'；长期任务暂由内置调度器负责'));
+  .then(ok=>{if(!ok)event('error',tr("Cryochamber did not start. The built-in scheduler will handle long-term tasks.", "Cryochamber 长期唤醒舱没有启动，长期任务暂由内置调度器负责"));})
+  .catch(e=>event('error',tr("Could not start Cryochamber: ", "Cryochamber 长期唤醒舱启动失败：")+String(e?.message||e).slice(0,200)+tr(". The built-in scheduler will handle long-term tasks.", "；长期任务暂由内置调度器负责")));
  await recoverRunningTasks();
  sweepSkillRuns();
  startPatrol();
@@ -253,14 +254,14 @@ export async function recoverRunningTasks(){
   if(action==='adopt-host'||action==='adopt-container'){
    if(action==='adopt-host')adopt(t);
    else adoptContainer(t);
-   event('recovery','服务重启，任务继续执行（未中断）',t.space_id,t.id);
+   event('recovery',translate(localeForTask(t), "The service restarted. The task continued without interruption.", "服务重启，任务继续执行（未中断）"),t.space_id,t.id);
    continue;
   }
   await stopTask(t.id);
   const moved=db.prepare("UPDATE tasks SET status=?,error=?,updated=? WHERE id=? AND status='running'")
-   .run(uncertain?'blocked':'queued',uncertain?'外部操作结果未确认，请核对后继续。':'',now(),t.id);
+   .run(uncertain?'blocked':'queued',uncertain?translate(localeForTask(t), "Verify the result of the external operation before continuing.", "外部操作结果未确认，请核对后继续。"):'',now(),t.id);
   if(!moved.changes)continue;
   publishTaskState(t.id);
-  event('recovery',uncertain?'外部操作待核对，已阻止重复执行':'已恢复原会话任务，继续前会检查已有产物',t.space_id,t.id);
+  event('recovery',uncertain?translate(localeForTask(t), "An external action needs verification. Duplicate execution blocked.", "外部操作待核对，已阻止重复执行"):translate(localeForTask(t), "Session recovered. Existing work will be checked before continuing.", "已恢复原会话任务，继续前会检查已有产物"),t.space_id,t.id);
  }
 }

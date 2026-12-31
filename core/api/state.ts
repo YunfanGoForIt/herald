@@ -1,3 +1,4 @@
+import {profile} from '../profile.mjs';
 // Dashboard API: Live updates (SSE) and the dashboard state: scenes, connections, tasks, events, documents, settings.
 import {readdirSync, existsSync} from 'node:fs';
 import {execFile} from 'node:child_process';
@@ -17,6 +18,9 @@ import {sseClientConnected, sseClientDisconnected} from './presence.ts';
 import type {FastifyInstance} from 'fastify';
 
 import {TASK_CATEGORY, TASK_FIELDS, taskHistory} from '../team/tasks.ts';
+import {workspaceLanguages} from './languages.ts';
+import {getLocale,t} from '../i18n/context.ts';
+import {systemMessage} from '../i18n/errors.ts';
 import {webAdmissions} from '../team/policy.ts';
 
 const startedAt = now();
@@ -27,9 +31,9 @@ try {
  }).on('error', () => { larkVersion = null; });
 } catch { larkVersion = null; }
 const META_CACHE_TTL_MS = 10000;
-let metaCache: {at: number, key: string, value: any} | null = null;
+const metadata = new Map<string, {at:number; key:string; value:any}>();
 const invalidateMeta = (kind: string) => {
- if (kind === 'config' || kind === 'system' || kind === 'connection') metaCache = null;
+ if (kind === 'config' || kind === 'system' || kind === 'connection') metadata.clear();
 };
 
 export function stateRoutes(app: FastifyInstance) {
@@ -88,26 +92,26 @@ function connectionSummary(spaces: ReturnType<typeof listSpaces>) {
   const ch = channelOf(connector);
   if (ch) {
    const c = credential(space, ch.id), message: string | undefined = live[`${space}:${connector}`]?.message, k = ch.card(c, message);
-   if (!k.configured) return {configured: false, enabled: false, status: 'off', detail: k.unconfigured || '未配置'};
+   if (!k.configured) return {configured: false, enabled: false, status: 'off', detail: k.unconfigured || t('Not configured','未配置')};
    // start() threw (core/conversation/connectors.ts): the connection is down until a start succeeds.
    if (c.enabled && live[`${space}:${connector}`]?.down) return {configured: true, enabled: true, updated: updated.get(`${space}:${connector}`), status: 'needs_action',
-    detail: message || '连接启动失败', checked: live[`${space}:${connector}`]?.updated, appId: c.appId, supervisor: isSupervisor(space, connector, c.appId)};
+    detail: message || t('Connection failed to start','连接启动失败'), checked: live[`${space}:${connector}`]?.updated, appId: c.appId, supervisor: isSupervisor(space, connector, c.appId)};
    return {configured: true, enabled: !!c.enabled, updated: updated.get(`${space}:${connector}`), status: !c.enabled ? 'off' : k.problem ? 'needs_action' : 'ok',
-    detail: !c.enabled ? '已停用' : k.problem || message || k.idle || '已启用', checked: live[`${space}:${connector}`]?.updated, appId: c.appId, supervisor: isSupervisor(space, connector, c.appId)};
+    detail: !c.enabled ? t('Disabled','已停用') : k.problem || message || k.idle || t('Enabled','已启用'), checked: live[`${space}:${connector}`]?.updated, appId: c.appId, supervisor: isSupervisor(space, connector, c.appId)};
   }
   switch (connector) {
    case 'gitlab': {
     const c = credential(space, 'gitlab');
-    if (!c) return {configured: false, enabled: false, status: 'off', detail: '未配置'};
+    if (!c) return {configured: false, enabled: false, status: 'off', detail: t('Not configured','未配置')};
     let host = c.baseUrl;
     try { host = new URL(c.baseUrl).host; } catch {}
     return {configured: true, enabled: !!c.enabled, updated: updated.get(`${space}:gitlab`), status: c.enabled ? 'ok' : 'off',
-     detail: c.enabled ? `${host}${c.proxy ? ' · 经代理' : ''}` : '已停用'};
+     detail: c.enabled ? `${host}${c.proxy ? t(' · via proxy',' · 经代理') : ''}` : t('Disabled','已停用')};
    }
    default: {
     // An extension's or a harness's card: its own status ({configured, enabled, status, detail, …}) plus the label to show.
     const x = connectorOf(connector);
-    if (!x) return {configured: false, enabled: false, status: 'off', detail: '未加载'};
+    if (!x) return {configured: false, enabled: false, status: 'off', detail: t('Not loaded','未加载')};
     return {configured: false, enabled: false, status: 'off', ...x.status(space), label: x.label};
    }
   }
@@ -118,7 +122,7 @@ function connectionSummary(spaces: ReturnType<typeof listSpaces>) {
   out[s.id] = {};
   for (const connector of s.connectors) {
    try { out[s.id][connector] = summarize(s.id, connector); }
-   catch { out[s.id][connector] = {configured: true, enabled: false, status: 'needs_action', detail: '凭据无法读取'}; }
+   catch { out[s.id][connector] = {configured: true, enabled: false, status: 'needs_action', detail: t('Unable to read credentials','凭据无法读取')}; }
   }
  }
  return out;
@@ -202,16 +206,21 @@ app.get('/api/state', async (req: any) => {
    FROM ranked r JOIN documents d ON d.id=r.id
    WHERE r.n<=500 OR r.ns<=100 ORDER BY d.updated DESC,d.id DESC`).all(...allowed) : [];
  const admissions = webAdmissions(spaces);
+ const languages = workspaceLanguages();
  const common = {
+  locale:getLocale(),
   actor: {userId: actor.userId, role: actor.role, adminView: !restricted, writableSpaces: writableSpaces(actor)},
   spaces: spaces.map(({id, name, kind, platform, position, connectors}) =>
-   ({id, name, kind, platform, position, connectors: restricted ? [] : connectors, webAdmission: admissions.get(id)})),
-  tasks, questions, events, documents,
+   ({id, name, kind, platform, position, connectors: restricted ? [] : connectors, webAdmission: admissions.get(id), locale:languages.get(id) || profile.team?.spaces?.[id]?.locale || null})),
+  tasks: tasks.map(row=>row.error ? {...row,error:systemMessage(String(row.error))} : row),
+  questions, events:events.map(row=>({...row,message:systemMessage(String(row.message||''))})), documents,
   extensions: extensionState({...actor, spaces: allowed}, restricted),
  };
  if (restricted) return common;
  const summary = claudeTokens();
- const metaKey = spaces.map(s => s.id).join(',');
+ const metaKey = JSON.stringify(spaces.map(s => s.id));
+ const locale = getLocale();
+ let metaCache = metadata.get(locale);
  if (!metaCache || metaCache.key !== metaKey || Date.now() - metaCache.at > META_CACHE_TTL_MS) {
   const {harnesses, provider, fallback} = harnessDashboard();
   metaCache = {
@@ -226,6 +235,7 @@ app.get('/api/state', async (req: any) => {
     snapshots: readdirSync(join(root, 'snapshots')).filter(f => f.endsWith('.sqlite')).sort().reverse(),
    },
   };
+  metadata.set(locale,metaCache);
  }
  const meta = metaCache.value;
  return {

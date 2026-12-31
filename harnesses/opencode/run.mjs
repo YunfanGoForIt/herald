@@ -211,7 +211,7 @@ export async function runMain({worker = '/opt/worker', session = '/session', tmp
    body: body ? JSON.stringify(body) : undefined,
   });
   const d = await r.json();
-  if (!r.ok) throw new Error(d.error || '控制服务请求失败');
+  if (!r.ok) throw new Error(d.error || (task.locale === 'en' ? `Control service request failed` : '控制服务请求失败'));
   return d;
  };
  const checkpoint = (kind, text) => call('/checkpoint', {executor: 'opencode', kind, text}).catch(() => {});
@@ -229,7 +229,7 @@ export async function runMain({worker = '/opt/worker', session = '/session', tmp
   continuity: `${session}/continuity.json`, guides: task.guides, knowledge: task.knowledge,
  }, null, 2));
  writeFileSync(`${session}/continuity.json`, JSON.stringify(task.continuity || {}, null, 2));
- if (!existsSync(`${session}/notes.md`)) writeFileSync(`${session}/notes.md`, '# 会话笔记\n\n');
+ if (!existsSync(`${session}/notes.md`)) writeFileSync(`${session}/notes.md`, (task.locale === 'en' ? `# Session notes\n\n` : '# 会话笔记\n\n'));
 
  // Contains this run's broker token and remote MCP headers. Keep it on the container tmpfs.
  const configPath = `${tmp}/opencode.json`;
@@ -307,7 +307,7 @@ export async function runMain({worker = '/opt/worker', session = '/session', tmp
    void client.close();
   });
   try {
-   await client.initialize({name: 'herald', version: '0.2.1'});
+   await client.initialize({name: 'herald', version: '0.2.2'});
    if (savedSession) {
     try {
      await client.loadSession({sessionId: savedSession, cwd: workspace, mcpServers});
@@ -326,8 +326,8 @@ export async function runMain({worker = '/opt/worker', session = '/session', tmp
    const text = (buffered || lastMessage || result?.text || '').trim();
    if (stopping) { process.exitCode = 1; return; }
    if (!text) {
-    const tail = redact(stderr || '没有输出').slice(-1200);
-    await call('/failure', {error: `OpenCode ACP 未返回答复：${tail}`});
+    const tail = redact(stderr || (task.locale === 'en' ? `No output` : '没有输出')).slice(-1200);
+    await call('/failure', {error: (task.locale === 'en' ? `OpenCode ACP returned no reply: ${tail}` : `OpenCode ACP 未返回答复：${tail}`)});
     process.exitCode = 1;
     return;
    }
@@ -375,8 +375,8 @@ export async function runMain({worker = '/opt/worker', session = '/session', tmp
   if (stopping) {
    process.exitCode = 1;
   } else if (code !== 0 || collector.error || !text) {
-   const tail = redact(collector.error || stderr || '没有输出').slice(-1200);
-   await call('/failure', {error: `OpenCode 未完成本轮（退出码 ${code}，事件 ${events}）：${tail}`});
+   const tail = redact(collector.error || stderr || (task.locale === 'en' ? `No output` : '没有输出')).slice(-1200);
+   await call('/failure', {error: (task.locale === 'en' ? `OpenCode did not finish (exit ${code}, ${events} events): ${tail}` : `OpenCode 未完成本轮（退出码 ${code}，事件 ${events}）：${tail}`)});
    process.exitCode = 1;
   } else {
    saveSessionId(sessionFile, collector.sessionId);
@@ -384,7 +384,7 @@ export async function runMain({worker = '/opt/worker', session = '/session', tmp
    await call('/result', {executor: 'opencode', text, schedule});
   }
  } catch (e) {
-  const reason = e?.code === 'ENOENT' ? '未找到 OpenCode 命令，请更新 worker 镜像' : e?.message || e;
+  const reason = e?.code === 'ENOENT' ? (task.locale === 'en' ? `OpenCode command missing. Update the worker image.` : '未找到 OpenCode 命令，请更新 worker 镜像') : e?.message || e;
   await call('/failure', {error: redact(reason).slice(0, 1500)}).catch(() => {});
   process.exitCode = 1;
  }

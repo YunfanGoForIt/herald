@@ -1,3 +1,4 @@
+import {t as tr} from '../i18n/server.ts';
 // A recorded write is keyed by its task and arguments. While its initial approval gate is waiting,
 // the broker knows the write has not started. Once granted, a crash leaves the outcome uncertain.
 import {AsyncLocalStorage} from 'node:async_hooks';
@@ -53,7 +54,7 @@ export async function recorded(w: any, b: any, run: (operationId: string) => Pro
  }
  if (old) {
   if (old.status === 'done') return JSON.parse(old.result);
-  const message = old.status === 'awaiting_approval' ? '同一操作正在等待批准，请稍后查看' : '上次同一操作的结果未确认，已阻止重复执行；请先核对远端结果';
+  const message = old.status === 'awaiting_approval' ? tr("This operation is awaiting approval. Check again later.", "同一操作正在等待批准，请稍后查看") : tr("The previous result is unconfirmed. Check the external system before retrying this operation.", "上次同一操作的结果未确认，已阻止重复执行；请先核对远端结果");
   throw Object.assign(new Error(message), {statusCode: 409});
  }
  db.prepare('INSERT INTO operations VALUES(?,?,?,?,?,?)').run(id, w.task_id, b.tool, 'pending', null, now());

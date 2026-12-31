@@ -1,3 +1,4 @@
+import {t as msg} from '../../core/i18n/server.ts';
 // CLI keys and accounts: issuing keys, who a request is from (cliUser, ownerOnly), each user's workspace and disk caps,
 // and request limits per tier. Part of the CLI server (server.ts).
 import {randomBytes, createHash} from 'node:crypto';
@@ -44,22 +45,22 @@ export function issueKey(userId: string, label: string) {
 const VISITOR_API = /^\/api\/cli\/(me|client|ask|ask\/prepare|upload|tasks(\/(:id|[\w-]+)(\/cancel)?)?)$/;
 export function cliUser(req: any) {
  const key = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
- if (!/^[a-z]{2,8}_[A-Za-z0-9_-]{16,}$/.test(key)) throw fail('Not signed in: run herald login', 401);
+ if (!/^[a-z]{2,8}_[A-Za-z0-9_-]{16,}$/.test(key)) throw fail(msg('Not signed in: run herald login',"尚未登录，请运行 herald login"), 401);
  const row: any = db.prepare('SELECT u.*, k.hash khash, k.prefix keyPrefix FROM cli_keys k JOIN cli_users u ON u.id=k.user_id WHERE k.hash=?').get(hash(key));
- if (!row) throw fail('Invalid or revoked key; run herald login again', 401);
+ if (!row) throw fail(msg('Invalid or revoked key; run herald login again',"密钥无效或已被撤销，请重新运行 herald login"), 401);
  setWho(req, 'cli:' + row.id);
  if (row.status !== 'active') {
-  throw fail(row.status === 'pending' ? 'Your account is awaiting approval' : 'Your account is disabled', 403);
+  throw fail(row.status === 'pending' ? msg('Your account is awaiting approval',"你的账号正在等待审批") : msg('Your account is disabled',"你的账号已停用"), 403);
  }
  // Visitors reach only their questions (ask, status, cancel, attachments) and whoami; this covers extension routes too.
  const path = req.routeOptions?.url || String(req.url || '').split('?')[0];
  if (tierOf(row) === 'visitor' && !VISITOR_API.test(path)) {
-  throw fail('Not available for visitor accounts: visitors can ask questions only (the owner can upgrade you to friend)', 403);
+  throw fail(msg('Not available for visitor accounts: visitors can ask questions only (the owner can upgrade you to friend)',"访客账号仅能提问。如需该功能，请联系所有者升级为朋友账号"), 403);
  }
  db.prepare('UPDATE cli_keys SET last_used=? WHERE hash=?').run(now(), row.khash);
  return row;
 }
-export const ownerOnly = (u: any) => { if (u.role !== 'owner') throw fail('Only the owner can use this command', 403); };
+export const ownerOnly = (u: any) => { if (u.role !== 'owner') throw fail(msg('Only the owner can use this command',"只有所有者能使用该命令"), 403); };
 
 const workspaceRoot = (u: any) => u.role === 'owner'
  ? join(root, 'spaces', 'private', 'workspace')
@@ -73,8 +74,8 @@ export function ensureWorkspace(u: any) {
 // A CLI attachment must use the same directory that workspaceOf mounts for this request.
 export function attachmentWorkspace(u: any, space?: string) {
  if (!space) return ownWorkspace(u);
- if (u.role !== 'owner') throw fail('Only the owner can choose a scene', 403);
- if (!db.prepare("SELECT 1 FROM spaces WHERE id=? AND kind!='shared'").get(space)) throw fail('Unknown scene', 400);
+ if (u.role !== 'owner') throw fail(msg('Only the owner can choose a scene',"只有所有者能选择空间"), 403);
+ if (!db.prepare("SELECT 1 FROM spaces WHERE id=? AND kind!='shared'").get(space)) throw fail(msg('Unknown scene',"找不到该空间"), 400);
  const dir = join(root, 'spaces', space, 'workspace', space === 'guest' ? u.id : '');
  mkdirSync(dir, {recursive: true, mode: 0o770});
  return dir;
@@ -90,10 +91,9 @@ export const capOf = (u: any) => tierOf(u) === 'visitor' ? VISITOR_CAP : GUEST_C
 // Friends keep only small files on the Herald server; big data (weights, datasets) belongs on their own SSH server,
 // behind a direct link, or pushed to an extension's upload target.
 export const GUEST_FILE_CAP = 500 * MB;
-export const bigFileHint = () => [`Files over 500 MB (model weights, datasets) do not go to the ${AGENT} server. `
- + `Best: keep them on your own SSH server, or give ${AGENT} a direct download link.`, ...uploadTargetHints()].join(' ');
+export const bigFileHint = () => [msg('Files over 500 MB (model weights, datasets) do not go to the {agent} server. Keep them on your own SSH server or give {agent} a direct download link.', '请将超过 500 MB 的文件（如权重、数据集）保留在自己的 SSH 服务器上，或向 {agent} 提供直链。', {agent:AGENT}), ...uploadTargetHints()].join(' ');
 export function checkFileSize(u: any, bytes: number, external = false) {
- if (tierOf(u) === 'visitor' && bytes > VISITOR_FILE_CAP) throw fail('Visitor attachments are limited to 50 MB per file', 413);
+ if (tierOf(u) === 'visitor' && bytes > VISITOR_FILE_CAP) throw fail(msg('Visitor attachments are limited to 50 MB per file',"访客每个附件最多 50 MB"), 413);
  if (!external && u.role !== 'owner' && bytes > GUEST_FILE_CAP) throw fail(bigFileHint(), 413);
 }
 
@@ -114,7 +114,7 @@ export const duBytes = (dir: string, timeout = 30000, fresh = false) => {
   execFile('du', [darwin ? '-skA' : '-sb', dir], {timeout}, (err, out) => {
    const bytes = Number(String(out).trim().split(/\s/)[0]) * (darwin ? 1024 : 1);
    if (err || !String(out).trim() || !Number.isSafeInteger(bytes) || bytes < 0) {
-    if (fresh) reject(fail('Could not measure workspace usage. Retry the upload or request.', 503));
+    if (fresh) reject(fail(msg('Could not measure workspace usage. Retry the upload or request.',"无法统计工作区用量，请重试上传或请求。"), 503));
     else res(0);
     return;
    }
@@ -134,15 +134,15 @@ export const duBytes = (dir: string, timeout = 30000, fresh = false) => {
 export function inWorkspace(u: any, rel: string, mustExist = false, space?: string): {base: string, abs: string, rel: string} {
  const base = attachmentWorkspace(u, space);
  const raw = String(rel || '');
- if (raw.includes('\0') || raw.includes('\\')) throw fail('Invalid path (no null or backslash)', 400);
+ if (raw.includes('\0') || raw.includes('\\')) throw fail(msg('Invalid path (no null or backslash)',"路径不能包含空字符或反斜杠"), 400);
  const clean = raw.replace(/^\/?(workspace\/?)?/, '').replace(/\/+$/, '');
  const badPart = (p: string) => !p || p === '.' || p === '..' || p.startsWith('.');
  const parts = clean ? clean.split('/') : [];
- if (!parts.length || parts.some(badPart)) throw fail('Invalid path (no empty, .., or hidden components)', 400);
+ if (!parts.length || parts.some(badPart)) throw fail(msg('Invalid path (no empty, .., or hidden components)',"路径中不能有空名称、.. 或隐藏项"), 400);
  const abs = resolve(base, clean);
- if (!abs.startsWith(base + '/')) throw fail('Path outside your workspace', 403);
+ if (!abs.startsWith(base + '/')) throw fail(msg('Path outside your workspace',"路径超出你的工作区范围"), 403);
  let realBase: string;
- try { realBase = realpathSync(base); } catch { throw fail('Workspace unavailable', 500); }
+ try { realBase = realpathSync(base); } catch { throw fail(msg('Workspace unavailable',"工作区不可用"), 500); }
  // Walk every existing component from base down and reject any symlink.
  let cur = base;
  let deepestExisting = base;
@@ -151,18 +151,18 @@ export function inWorkspace(u: any, rel: string, mustExist = false, space?: stri
   let st;
   try { st = lstatSync(cur); } catch (e: any) {
    if (e?.code === 'ENOENT') {
-    if (mustExist) throw fail('File not found', 404);
+    if (mustExist) throw fail(msg('File not found',"找不到文件"), 404);
     break;
    }
    throw e;
   }
-  if (st.isSymbolicLink()) throw fail('Symlinks are not allowed in workspace paths', 403);
+  if (st.isSymbolicLink()) throw fail(msg('Symlinks are not allowed in workspace paths',"工作区路径不能包含符号链接"), 403);
   deepestExisting = cur;
  }
  let realParent: string;
- try { realParent = realpathSync(deepestExisting); } catch { throw fail('Path outside your workspace', 403); }
+ try { realParent = realpathSync(deepestExisting); } catch { throw fail(msg('Path outside your workspace',"路径超出你的工作区范围"), 403); }
  if (realParent !== realBase && !realParent.startsWith(realBase + '/')) {
-  throw fail('Path outside your workspace', 403);
+  throw fail(msg('Path outside your workspace',"路径超出你的工作区范围"), 403);
  }
  return {base, abs, rel: clean};
 }
@@ -190,10 +190,10 @@ export const requestsActive = (u: any): number => (db.prepare(
 export const maxActiveOf = (u: any) => tierOf(u) === 'visitor' ? 1 : 3;
 
 export function checkRequestLimits(u: any) {
- if (requestsToday(u) >= u.daily) throw fail(`Daily request limit reached (${u.daily})`, 429);
+ if (requestsToday(u) >= u.daily) throw fail(msg('Daily request limit reached ({n})','已达到每日请求上限（{n} 次）',{n:u.daily}), 429);
  const maxActive = maxActiveOf(u);
  if (u.role !== 'owner' && requestsActive(u) >= maxActive) {
   const plural = maxActive > 1;
-  throw fail(`You already have ${maxActive} request${plural ? 's' : ''} in progress; wait for ${plural ? 'one' : 'it'} to finish`, 429);
+  throw fail(msg(`You already have ${maxActive} request${plural ? 's' : ''} in progress; wait for ${plural ? 'one' : 'it'} to finish`,`已有 ${maxActive} 个请求在进行，请等待其中一个完成。`), 429);
  }
 }

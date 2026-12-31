@@ -15,6 +15,7 @@ import Fastify from 'fastify';
 const dataDir = mkdtempSync(join(tmpdir(), 'herald-five-fixes-'));
 const keyFile = join(dataDir, 'master.key');
 writeFileSync(keyFile, randomBytes(32));
+process.env.HERALD_PROFILE = JSON.stringify({defaultLocale:'zh-CN'});
 process.env.HERALD_DATA = dataDir;
 process.env.HERALD_KEY = keyFile;
 process.env.TZ = 'UTC';

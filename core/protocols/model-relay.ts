@@ -1,3 +1,4 @@
+import {t as tr} from '../i18n/context.ts';
 // Universal Model Relay Engine ("everything is a relay"):
 // - Multi-protocol adapters: OpenAI (/v1/responses, /v1/chat/completions), Anthropic (/v1/messages), Gemini streaming
 // - Key Ring & 24h cooldown failover (primary apiKey + fallbackKeys)
@@ -453,11 +454,11 @@ export function createModelRelay(opts: ModelRelayOptions, onUsage?: (event: Exec
 
  const handle = async (req: any, reply: any, w: any, subPath: string, recheck?: () => void) => {
   if (!allowed.has(w?.task?.executor)) {
-   return reply.code(403).send({error: `当前执行器不允许使用 ${label} 接口`});
+   return reply.code(403).send({error: tr("This harness cannot use the {label} endpoint.", "当前执行器不允许使用 {label} 接口", {label})});
   }
   const config = opts.getConfig(w.space_id);
   if (!config?.apiKey || !config?.endpoint) {
-   return reply.code(409).send({error: `缺少 ${label} 模型配置`});
+   return reply.code(409).send({error: tr("Missing {label} model configuration.", "缺少 {label} 模型配置", {label})});
   }
   const protocol = detectProtocol(subPath, config.provider === 'anthropic' ? 'messages' : (opts.defaultProtocol || 'chat_completions'));
   let url: string;
@@ -470,7 +471,7 @@ export function createModelRelay(opts: ModelRelayOptions, onUsage?: (event: Exec
   if (recentlyRefused(w.task_id)) {
    return reply.code(429)
     .header('retry-after', String(giveUpRetryAfterS))
-    .send({error: {type: 'rate_limit_error', message: 'concurrency_limit_exceeded（模型服务持续拒绝并发，本轮交给其他执行器）'}});
+    .send({error: {type: 'rate_limit_error', message: tr("concurrency_limit_exceeded (the service keeps rejecting concurrent requests, switching harnesses)", "concurrency_limit_exceeded（模型服务持续拒绝并发，本轮交给其他执行器）")}});
   }
 
   const body = req.body && typeof req.body === 'object' ? {...req.body} : {};
@@ -481,7 +482,7 @@ export function createModelRelay(opts: ModelRelayOptions, onUsage?: (event: Exec
   const id = randomUUID();
 
   if (!reserveRow(id, w, currency, jsonBody, body, config, protocol)) {
-   return reply.code(402).send({error: `${label} 月度预算不足，包含在途预留费用`});
+   return reply.code(402).send({error: tr("{label} monthly budget exceeded, including in-flight reservations.", "{label} 月度预算不足，包含在途预留费用", {label})});
   }
 
   const started = nowMs();
@@ -601,7 +602,7 @@ export function createModelRelay(opts: ModelRelayOptions, onUsage?: (event: Exec
       free();
       opts.db.prepare("UPDATE usage SET reserved=0,status='rejected' WHERE id=?").run(id);
       report({status:'rejected'});
-      return reply.code(403).send({error:'执行授权或连接已变更'});
+      return reply.code(403).send({error:tr("The execution grant or connection has changed.", "执行授权或连接已变更")});
      }
     }
     try {
@@ -617,7 +618,7 @@ export function createModelRelay(opts: ModelRelayOptions, onUsage?: (event: Exec
      free();
      settleUnknown();
      if (closedEarly || reply?.raw?.destroyed) return;
-     return reply.code(502).send({error: {message: '模型服务连接失败'}});
+     return reply.code(502).send({error: {message: tr("Could not connect to the model service.", "模型服务连接失败")}});
     }
     if (upstream.status !== 429) break;
     refusedText = await upstream.text().catch(() => '');
@@ -641,7 +642,7 @@ export function createModelRelay(opts: ModelRelayOptions, onUsage?: (event: Exec
     markKeyCooldown(curKey);
     const curIdx = ring.indexOf(curKey);
     const nextIdx = ring.indexOf(candidates[ci + 1]);
-    opts.event?.('system', `${label} Key #${curIdx + 1} 不可用或额度耗尽（HTTP ${upstream.status}），已切换至备用 Key #${nextIdx + 1}`, w.space_id, w.task_id);
+    opts.event?.('system', tr("{label} key #{second} is unavailable or out of quota (HTTP {status}). Switched to key #{fourth}.", "{label} Key #{second} 不可用或额度耗尽（HTTP {status}），已切换至备用 Key #{fourth}", {label, second: curIdx + 1, status: upstream.status, fourth: nextIdx + 1}), w.space_id, w.task_id);
     continue;
    }
    break;
@@ -655,9 +656,9 @@ export function createModelRelay(opts: ModelRelayOptions, onUsage?: (event: Exec
    opts.keyRefused(opts.id, upstream.status, lastErrorText, w.space_id, w.task_id);
    report({status:'rejected'});
    const publicError = opts.hideUpstreamErrors
-    ? JSON.stringify({error: {message: `模型服务返回 HTTP ${upstream.status}`}})
+    ? JSON.stringify({error: {message: tr("Model service returned HTTP {status}.", "模型服务返回 HTTP {status}", {status: upstream.status})}})
     : lastErrorText;
-   opts.event?.('error', `${label} 模型服务返回 ${upstream.status}：${publicError.slice(0, 200)}`, w.space_id, w.task_id);
+   opts.event?.('error', tr("{label} model service returned {status}: {third}", "{label} 模型服务返回 {status}：{third}", {label, status: upstream.status, third: publicError.slice(0, 200)}), w.space_id, w.task_id);
    if (upstream.status === 429 && isConcurrencyLimit(lastErrorText)) {
     noteConcurrencyRefused(w.task_id);
     return reply.code(429)
@@ -681,7 +682,7 @@ export function createModelRelay(opts: ModelRelayOptions, onUsage?: (event: Exec
     free();
     settleUnknown();
     if (closedEarly || reply?.raw?.destroyed) return;
-    return reply.code(502).send({error: {message: '模型服务响应中断'}});
+    return reply.code(502).send({error: {message: tr("The model service response was interrupted.", "模型服务响应中断")}});
    }
    finished = true;
    cleanupListeners();
@@ -772,7 +773,7 @@ export function createModelRelay(opts: ModelRelayOptions, onUsage?: (event: Exec
     const current = worker(req);
     if (current.task_id !== w.task_id || current.space_id !== w.space_id ||
         current.task.attempts !== w.task.attempts || current.task.status !== w.task.status ||
-        current.task.execution_binding !== w.task.execution_binding) throw new Error('执行授权已更新');
+        current.task.execution_binding !== w.task.execution_binding) throw new Error(tr("Execution grant updated.", "执行授权已更新"));
    });
   });
  };

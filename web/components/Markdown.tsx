@@ -1,15 +1,11 @@
 // Dependency-free Markdown React renderer. Zero dangerouslySetInnerHTML.
 import { Fragment, useMemo, useState, type ReactNode } from 'react';
 import { Check, Copy, ExternalLink } from 'lucide-react';
-import { parseMarkdown, type BlockNode, type CalloutKind, type InlineNode } from '../lib/markdown';
+import { parseMarkdown, type BlockNode, type InlineNode } from '../lib/markdown';
+import { createTranslator } from '../i18n';
+import catalog from '../locales/work';
 
-const CALLOUT_LABELS: Record<CalloutKind, string> = {
-  note: '说明',
-  tip: '提示',
-  important: '重要',
-  warning: '注意',
-  caution: '警告',
-};
+const tr = createTranslator(catalog);
 
 function renderInline(nodes: InlineNode[]): ReactNode[] {
   return nodes.map((n, idx) => {
@@ -68,9 +64,9 @@ function CodeBlock({ lang, value }: { lang: string; value: string }) {
   return (
     <div className="md-code-wrap">
       <div className="md-code-bar">
-        <span className="md-code-lang">{lang || 'text'}</span>
-        <button type="button" className="md-copy-btn" onClick={copy} aria-label="复制代码">
-          {copied ? <><Check size={12} />已复制</> : <><Copy size={12} />复制</>}
+        <span className="md-code-lang">{lang || tr('plainText')}</span>
+        <button type="button" className="md-copy-btn" onClick={copy} aria-label={tr('copyCode')}>
+          {copied ? <><Check size={12} />{tr('copied')}</> : <><Copy size={12} />{tr('copy')}</>}
         </button>
       </div>
       <pre className="md-code"><code>{value}</code></pre>
@@ -105,7 +101,7 @@ function renderBlocks(blocks: BlockNode[]): ReactNode[] {
       case 'blockquote':
         return (
           <blockquote key={idx} className={b.callout ? `md-quote md-callout md-callout-${b.callout}` : 'md-quote'}>
-            {b.callout && <div className="md-callout-title">{CALLOUT_LABELS[b.callout]}</div>}
+            {b.callout && <div className="md-callout-title">{tr(b.callout)}</div>}
             {renderBlocks(b.children)}
           </blockquote>
         );
@@ -124,7 +120,7 @@ function renderBlocks(blocks: BlockNode[]): ReactNode[] {
                   <span
                     className={it.checked ? 'md-checkbox is-checked' : 'md-checkbox'}
                     role="img"
-                    aria-label={it.checked ? '已完成' : '未完成'}
+                    aria-label={it.checked ? tr('completed') : tr('incomplete')}
                   >
                     {it.checked && <Check size={11} strokeWidth={2.8} />}
                   </span>

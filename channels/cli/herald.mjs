@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Herald CLI: send short requests to Herald, fetch results and load this account's extension commands;
-// and admin commands. Needs Node.js 18+, no dependencies. Config lives in ~/.config/herald/config.json (mode 600).
+// and admin commands. Needs Node.js 26.15.1+, no dependencies. Config lives in ~/.config/herald/config.json (mode 600).
 // Versioning: bump the last number by one for every release (0.0.1, 0.0.2, ...) and set RELEASED to the release
 // date in the deployment's time zone (VERSION_LABEL names its offset); every place that shows the version shows the date with it.
 import {readFileSync, writeFileSync, mkdirSync, existsSync, statSync, createWriteStream, createReadStream, realpathSync, renameSync, chmodSync, unlinkSync, openSync, readSync, closeSync, readdirSync} from 'node:fs';
@@ -11,10 +11,33 @@ import {spawn} from 'node:child_process';
 import {Readable} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
 
-const VERSION = '0.2.1', RELEASED = '2026-12-30';
+const VERSION = '0.2.2', RELEASED = '2026-12-31';
 // The release date's time zone: the server writes its own offset here when it serves this file (cliText).
 const RELEASE_ZONE = 'UTC+8';
-const VERSION_LABEL = `${VERSION} (released ${RELEASED}, ${RELEASE_ZONE})`;
+const defaultLocale = /* default-locale */ 'en';
+function localeOf(input) {
+ const lang = String(input || '').trim().split(/[-_.@]/)[0].toLowerCase();
+ return lang === 'zh' ? 'zh-CN' : lang === 'en' ? 'en' : undefined;
+}
+const argv = [];
+let override;
+for (let i = 2; i < process.argv.length; i++) {
+ const arg = process.argv[i];
+ if (arg === '--') { argv.push(...process.argv.slice(i)); break; }
+ if (arg === '--lang' || arg.startsWith('--lang=')) {
+  const value = arg === '--lang' ? process.argv[++i] : arg.slice('--lang='.length);
+  override = localeOf(value);
+  if (!override) {
+   console.error('Invalid --lang. Use en or zh-CN. / 语言选项请使用 en 或 zh-CN。');
+   process.exit(2);
+  }
+ } else argv.push(arg);
+}
+const locale = override || localeOf(process.env.HERALD_LANG)
+ || localeOf(process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG) || defaultLocale;
+const cliT = (en, zh) => locale === 'zh-CN' ? zh : en;
+const versionLabel = (number, date) => cliT(`${number} (released ${date}, ${RELEASE_ZONE})`, `${number} （发布于 ${date}，${RELEASE_ZONE}）`);
+const VERSION_LABEL = versionLabel(VERSION, RELEASED);
 const CONFIG_DIR = join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'herald');
 const CONFIG = join(CONFIG_DIR, 'config.json');
 const CLIENT_CACHE = join(CONFIG_DIR, 'client-cache.json');
@@ -27,12 +50,12 @@ function baseUrl(value) {
  const u = new URL(value);
  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname);
  if (u.username || u.password || u.search || u.hash || (u.protocol !== 'https:' && !(loopback && u.protocol === 'http:'))) {
-  throw new Error('A Herald server needs HTTPS (or HTTP on localhost) and no embedded credentials, query or fragment.');
+  throw new Error(cliT('A Herald server needs HTTPS (or HTTP on localhost) and no embedded credentials, query or fragment.', "服务地址须使用 HTTPS（本机可用 HTTP），不能包含凭据、查询参数或片段。"));
  }
  return u.href.replace(/\/+$/, '');
 }
 const releaseServer = baseUrl(RELEASE_SERVER);
-const [cmd, ...rest] = process.argv.slice(2);
+const [cmd, ...rest] = argv;
 const serverArg = cmd === 'login' ? rest.indexOf('--server') : -1;
 const selected = baseUrl((serverArg >= 0 && rest[serverArg + 1]) || process.env.HERALD_SERVER || cfg.server || releaseServer);
 const server = () => selected;
@@ -53,17 +76,21 @@ if (cfg.key && baseUrl(cfg.keyServer || cfg.server || releaseServer) !== selecte
 const TIERS = ['visitor', 'friend', 'owner'];
 const tierOf = role => role === 'owner' ? 'owner' : role === 'friend' || role === 'guest' ? 'friend' : role === 'visitor' ? 'visitor' : null;
 const rank = t => TIERS.indexOf(t || 'visitor');
-const TIER_NAME = {owner: 'owner', friend: 'friend', visitor: 'visitor'};
-const tierCan = (tier, ask = 'questions') => tier === 'owner' ? 'everything' : tier === 'friend' ? [ask, ...cliExtras.friendCan, 'files'].join(', ') : 'questions only';
+const accountStatus = value => locale === 'zh-CN' ? ({pending:'待审批', revoked:'已停用', active:'已启用'}[value] || value) : value;
+const TIER_NAME = cliT({owner: 'owner', friend: 'friend', visitor: 'visitor'}, {owner: '所有者', friend: '朋友', visitor: '访客'});
+const tierCan = (tier, ask = 'questions') => tier === 'owner' ? cliT('everything', '全部权限') : tier === 'friend'
+ ? [cliT(ask,'提问'), ...cliExtras.friendCan, cliT('files','文件管理')].join(cliT(', ', '、')) : cliT('questions only','仅限提问');
 /** Help for the capabilities available after a visitor is upgraded. */
-const visitorNote = () => { const l = [...cliExtras.friendCan, 'file storage']; return `${l.length > 1 ? l.slice(0, -1).join(', ') + ' and ' + l.at(-1) : l[0]} need a friend account: ask the owner.`; };
+const visitorNote = () => {
+ if (locale === 'zh-CN') return `如需${[...cliExtras.friendCan, '文件存储'].join('、')}，请联系所有者升级为朋友账号。`;
+ const l = [...cliExtras.friendCan, 'file storage']; return `${l.length > 1 ? l.slice(0, -1).join(', ') + ' and ' + l.at(-1) : l[0]} need a friend account: ask the owner.`; };
 const commandTier = c => c.tier || (c.owner ? 'owner' : 'friend');
 
 // Help works like a command index: herald help lists every command this account may use, one line
 // each, grouped; herald help <command> (or herald <command> --help) has the details and examples. Each command
 // carries {group, summary, detail?(tier)}; detail returns lines and may hide lines with at(tier, minTier, line).
 // Topics (helpTopics) are extra pages such as "results"; extensions add commands and topics the same way.
-const CORE_GROUPS = [['ask', 'Ask Herald'], ['files', 'Results and files'], ['account', 'Account'], ['more', 'More']];
+const CORE_GROUPS = [['ask', cliT('Ask Herald', "向 Herald 提问")], ['files', cliT('Results and files', "结果和文件")], ['account', cliT('Account', "账号")], ['more', cliT('More', "更多")]];
 // Authenticated extensions add to the core commands: help groups placed after a
 // core one, what a friend account can do, help examples and tagline, extra lines in the help of ask / cancel / files,
 // upload targets for herald put ({key, names, usage, help, defaultDir}), and admin options ({key, names, usage, help,
@@ -91,17 +118,18 @@ function helpText(role) {
   .map(([title, l]) => `${title.toUpperCase()}\n${l.map(([k, c]) => `  ${k.padEnd(w)}${summaryOf(c)}`).join('\n')}`).join('\n\n');
  const topics = Object.entries(helpTopics).filter(([, t]) => rank(tier) >= rank(t.tier || 'visitor'));
  const ex = rank(tier) >= 1 ? [
-  'herald ask "Explain this error and suggest a fix" -f error.log',
-  ...cliExtras.examples] : ['herald ask "Explain this error and suggest a fix" -f error.log', 'herald ask -c "Go into more detail"', 'herald status'];
+  cliT('herald ask "Explain this error and suggest a fix" -f error.log', "herald ask \"解释这个报错并给出修复建议\" -f error.log"),
+  ...cliExtras.examples] : [cliT('herald ask "Explain this error and suggest a fix" -f error.log', "herald ask \"解释这个报错并给出修复建议\" -f error.log"), cliT('herald ask -c "Go into more detail"', "herald ask -c \"详细说明一下\""), 'herald status'];
  return [
-  `herald ${VERSION_LABEL} — ask Herald${rank(tier) >= 1 ? cliExtras.taglines.map(x => ', ' + x).join('') : ' questions'}`,
-  signedIn ? `Account: ${cfg.name ? cfg.name + ' · ' : ''}${TIER_NAME[tier]} (${tierCan(tier)}) — details: herald whoami` : 'Not signed in: run herald login. Signed-in accounts see every command they can use.',
-  '', 'Usage:', '  herald <command> [arguments]', '  herald help <command>        details and examples (same as herald <command> --help)',
-  '', 'Examples:', ...ex.map(x => '  ' + x), '', groups, '',
+  cliT(`herald ${VERSION_LABEL} — ask Herald${rank(tier) >= 1 ? cliExtras.taglines.map(x => ', ' + x).join('') : ' questions'}`, `herald ${VERSION_LABEL} — 向 Herald 提问${rank(tier)>=1 ? cliExtras.taglines.map(x=>'，'+x).join('') : ''}`),
+  signedIn ? cliT(`Account: ${cfg.name ? cfg.name + ' · ' : ''}${TIER_NAME[tier]} (${tierCan(tier)}) — details: herald whoami`, `当前账号  ${cfg.name ? cfg.name+' · ':''}${TIER_NAME[tier]}（${tierCan(tier)}） — 详情见 herald whoami`) : cliT('Not signed in: run herald login. Signed-in accounts see every command they can use.', "尚未登录。运行 herald login 后可以看到当前账号可用的全部命令。"),
+  '', cliT('Usage:', '用法'), cliT('  herald [--lang en|zh-CN] <command> [arguments]', '  herald [--lang en|zh-CN] <命令> [参数]'),
+  cliT('  --lang en|zh-CN              set language for this command (or set HERALD_LANG)', '  --lang en|zh-CN              设置本次命令的语言，也可设置 HERALD_LANG'), cliT('  herald help <command>        details and examples (same as herald <command> --help)', "  herald help <命令>           查看用法与示例，也可以用 herald <命令> --help"),
+  '', cliT('Examples:', "示例"), ...ex.map(x => '  ' + x), '', groups, '',
   // One topic a line, aligned like the command groups (a single long line wraps badly).
-  ...(topics.length ? ['GUIDES', ...topics.map(([k, t]) => `  ${('help ' + k).padEnd(14)}${t.summary}`), ''] : []),
+  ...(topics.length ? [cliT('GUIDES', "使用指南"), ...topics.map(([k, t]) => `  ${('help ' + k).padEnd(14)}${t.summary}`), ''] : []),
   ...(tier === 'visitor' && signedIn ? [visitorNote()] : []),
-  'The CLI checks for updates automatically.', ''].join('\n');
+  cliT('The CLI checks for updates automatically.', "CLI 会自动检查更新。"), ''].join('\n');
 }
 function commandHelp(name, role) {
  const tier = tierOf(role) || 'visitor';
@@ -109,10 +137,10 @@ function commandHelp(name, role) {
  if (topic && rank(tier) >= rank(topic.tier || 'visitor')) return topic.detail(tier).join('\n') + '\n';
  const c = Object.hasOwn(commands, name) && commands[name];
  if (!c) return null;
- if (!visible(c, tier)) return `herald ${name}: ${summaryOf(c)}\nNeeds a${commandTier(c) === 'owner' ? 'n owner' : ' friend'} account; yours is ${tierOf(role) ? TIER_NAME[tier] : 'not signed in'}.\n`;
+ if (!visible(c, tier)) return cliT(`herald ${name}: ${summaryOf(c)}\nNeeds a${commandTier(c) === 'owner' ? 'n owner' : ' friend'} account; yours is ${tierOf(role) ? TIER_NAME[tier] : 'not signed in'}.\n`, `herald ${name} — ${summaryOf(c)}\n需要${TIER_NAME[commandTier(c)]}账号，当前${tierOf(role) ? '为'+TIER_NAME[tier] : '未登录'}。\n`);
  if (c.see && c.see !== name) return commandHelp(c.see, role);
  const [h0, ...hr] = String(c.help || name).split('\n'), [, use, note] = h0.match(/^(.*?)(?:\s{2,}(.*))?$/);
- const lines = c.detail ? c.detail(tier) : [`Usage: herald ${use}`, '', summaryOf(c), ...(note && note !== summaryOf(c) ? [note] : []), ...hr.map(x => x.trim())];
+ const lines = c.detail ? c.detail(tier) : [cliT(`Usage: herald ${use}`, `用法  herald ${use}`), '', summaryOf(c), ...(note && note !== summaryOf(c) ? [note] : []), ...hr.map(x => x.trim())];
  return lines.join('\n') + '\n';
 }
 function suggest(word) {
@@ -128,12 +156,12 @@ function suggest(word) {
 
 async function api(path, {method = 'GET', body, raw = false, auth = true, tries: retries, throws = false, headers: extraHeaders, allow304 = false, returnMeta = false, timeoutMs, deadline = Infinity} = {}) {
  const bail = throws ? (m, code, fromHerald = false) => { throw Object.assign(new Error(m), {code, fromHerald}); } : die;
- const headers = {'accept-language': 'en', ...extraHeaders};
- if (auth) { if (!cfg.key) die('Not signed in: run herald login'); headers.authorization = `Bearer ${cfg.key}`; }
+ const headers = {'accept-language': locale, ...extraHeaders};
+ if (auth) { if (!cfg.key) die(cliT('Not signed in: run herald login', "尚未登录，请运行 herald login")); headers.authorization = `Bearer ${cfg.key}`; }
  if (body !== undefined) headers['content-type'] = 'application/json';
  const defaultTimeout = raw ? 0 : /^\/api\/cli\/(compute|ask)/.test(path) ? 180000 : 60000;
  const effectiveTimeout = timeoutMs ?? defaultTimeout;
- const expired = () => { throw Object.assign(new Error('Request timed out'), {code: 124}); };
+ const expired = () => { throw Object.assign(new Error(cliT('Request timed out', "请求超时")), {code: 124}); };
  let r, signal;
  // Brief network hiccups (and service restarts) are retried; POSTs (ask) are tried once unless caller passes tries.
  const tries = retries || (method === 'POST' ? 1 : 5);
@@ -152,7 +180,7 @@ async function api(path, {method = 'GET', body, raw = false, auth = true, tries:
    }
   } catch (e) {
    if (deadline !== Infinity && (Date.now() >= deadline || (signal?.aborted && remaining <= effectiveTimeout))) expired();
-   if (i >= tries) bail(`Cannot reach Herald (${server()}): ${e.cause?.code || e.name || e.message}`);
+   if (i >= tries) bail(cliT(`Cannot reach Herald (${server()}): ${e.cause?.code || e.name || e.message}`, `无法访问 Herald（${server()}），${e.cause?.code || e.name || e.message}`));
   }
   await sleep(Math.max(0, Math.min(retryWait, deadline - Date.now())));
  }
@@ -160,11 +188,11 @@ async function api(path, {method = 'GET', body, raw = false, auth = true, tries:
  if (raw && r.ok) return r;
  const text = await r.text().catch(e => {
   if (deadline !== Infinity && signal?.aborted) expired();
-  bail('Could not read the response: ' + e.message);
+  bail(cliT('Could not read the response: ', "无法读取响应：") + e.message);
  });
  // A non-JSON body is a page from the gateway in front of Herald (Cloudflare), not Herald's answer: say so instead of
  // printing HTML, and warn that a submit may still have gone through.
- let data, json = true; try { data = JSON.parse(text); } catch { json = false; data = {error: /^\s*</.test(text) ? `HTTP ${r.status} from the gateway in front of Herald (no answer from Herald itself)${method === 'POST' ? '. The request may still have gone through: check herald status before sending it again' : ''}` : text.slice(0, 300)}; }
+ let data, json = true; try { data = JSON.parse(text); } catch { json = false; data = {error: /^\s*</.test(text) ? cliT(`HTTP ${r.status} from the gateway in front of Herald (no answer from Herald itself)${method === 'POST' ? '. The request may still have gone through: check herald status before sending it again' : ''}`, `网关返回 HTTP ${r.status}，Herald 尚未答复。${method === 'POST' ? '请求可能已送达，请先运行 herald status 检查。' : ''}`) : text.slice(0, 300)}; }
  if (!r.ok) bail(`Herald: ${data.error || r.status}`, throws ? r.status : r.status === 401 ? 3 : 1, json);
  return returnMeta ? {status: r.status, data, etag: r.headers?.get?.('etag') || null} : data;
 }
@@ -181,7 +209,7 @@ function parse(argv, flags = {}, opts = {}) {
   const name = Object.keys(flags).find(k => flags[k].names.includes(key));
   if (!name) {
    if (opts.strict && a.startsWith('-') && a !== '-') {
-    die(`Unknown option: ${key}${opts.hint ? `. Run herald help ${opts.hint} for valid options.` : ''}`, 2);
+    die(cliT(`Unknown option: ${key}${opts.hint ? `. Run herald help ${opts.hint} for valid options.` : ''}`, `未知选项 ${key}${opts.hint ? '。运行 herald help '+opts.hint+' 查看可用选项。' : ''}`), 2);
    }
    out._.push(a); continue;
   }
@@ -193,7 +221,7 @@ function parse(argv, flags = {}, opts = {}) {
    else out[name] = true;
   } else {
    const val = eq > 0 ? a.slice(eq + 1) : argv[++i];
-   if (val === undefined) die(`Missing value for ${key}`, 2);
+   if (val === undefined) die(cliT(`Missing value for ${key}`, `请为 ${key} 提供参数`), 2);
    if (f.multi) (out[name] ||= []).push(val);
    else out[name] = val;
   }
@@ -222,8 +250,8 @@ async function upload(local, remote, target, {quiet = false, space} = {}) {
  // Small single-chunk files skip the preflight GET and fall back to partial lookup only on 409.
  const resumeOffset = async () => {
   const {partial} = await api(`/api/cli/upload?${q}`);
-  if (!Number.isSafeInteger(partial) || partial < 0) die('Invalid resume offset from the server');
-  if (partial > size) die(`The unfinished upload for ${remote} is larger than the local file. Choose a new destination or remove the stale partial file first.`);
+  if (!Number.isSafeInteger(partial) || partial < 0) die(cliT('Invalid resume offset from the server', "服务器返回的续传偏移量无效"));
+  if (partial > size) die(cliT(`The unfinished upload for ${remote} is larger than the local file. Choose a new destination or remove the stale partial file first.`, `服务器上 ${remote} 的未完成文件大于本地文件，请更换目标路径或先删除未完成的文件。`));
   return partial;
  };
  let partial = size > CHUNK ? await resumeOffset() : 0;
@@ -233,18 +261,18 @@ async function upload(local, remote, target, {quiet = false, space} = {}) {
  try {
   do {
    const n = readSync(fd, buf, 0, Math.min(CHUNK, size - offset), offset);
-   if (!n && offset < size) die(`File changed while uploading: ${local}. Retry with a stable file.`);
+   if (!n && offset < size) die(cliT(`File changed while uploading: ${local}. Retry with a stable file.`, `上传期间文件 ${local} 有变化，请等待文件稳定后重试。`));
    const slice = buf.subarray(0, n);
    let fellBack = false;
    for (let i = 1; ; i++) {
     let r, d;
-    try { r = await fetch(`${server()}/api/cli/upload?${q}&offset=${offset}&total=${size}`, {method: 'PUT', redirect: 'error', headers: {authorization: `Bearer ${cfg.key}`, 'content-type': 'application/octet-stream'}, body: slice}); d = await r.json().catch(() => ({})); }
-    catch (e) { if (i >= 6) die(`Upload interrupted (${e.cause?.code || e.message}); run the same command again to resume`); await sleep(2000 * i); continue; }
+    try { r = await fetch(`${server()}/api/cli/upload?${q}&offset=${offset}&total=${size}`, {method: 'PUT', redirect: 'error', headers: {'accept-language': locale, authorization: `Bearer ${cfg.key}`, 'content-type': 'application/octet-stream'}, body: slice}); d = await r.json().catch(() => ({})); }
+    catch (e) { if (i >= 6) die(cliT(`Upload interrupted (${e.cause?.code || e.message}); run the same command again to resume`, `上传中断（${e.cause?.code || e.message}），重新运行相同命令即可续传`)); await sleep(2000 * i); continue; }
     if (r.ok) { result = d; break; }
     if (r.status === 409) {
      offset = await resumeOffset();
      if (offset > highWater) { highWater = offset; conflicts = 0; }
-     else if (++conflicts >= 3) die(`Upload made no progress for ${remote}. Stop other uploads to this path and retry.`);
+     else if (++conflicts >= 3) die(cliT(`Upload made no progress for ${remote}. Stop other uploads to this path and retry.`, `上传 ${remote} 时没有进展，请停止向同一路径上传的其他任务后重试。`));
      partial = offset;
      hash = null;
      fellBack = true;
@@ -257,7 +285,7 @@ async function upload(local, remote, target, {quiet = false, space} = {}) {
    if (hash) hash.update(slice);
    if (result?.sha256) offset = size;
    else {
-    if (!n || result?.partial !== offset + n) die(`Invalid upload acknowledgement for ${remote}. Retry to resume.`);
+    if (!n || result?.partial !== offset + n) die(cliT(`Invalid upload acknowledgement for ${remote}. Retry to resume.`, `服务器对 ${remote} 的上传确认无效，请重试续传。`));
     offset = result.partial;
     if (offset > highWater) { highWater = offset; conflicts = 0; }
    }
@@ -266,7 +294,7 @@ async function upload(local, remote, target, {quiet = false, space} = {}) {
   } while (!result?.sha256);
  } finally { closeSync(fd); if (tty) process.stderr.write('\r\x1b[K'); }
  const local256 = hash ? hash.digest('hex') : await sha256Of(local);
- if (result?.sha256 !== local256) die(`Checksum mismatch for ${local} (local ${local256}, server ${result?.sha256}); run again to re-upload`);
+ if (result?.sha256 !== local256) die(cliT(`Checksum mismatch for ${local} (local ${local256}, server ${result?.sha256}); run again to re-upload`, `文件 ${local} 校验不一致（本地 ${local256}，服务器 ${result?.sha256}），请重新上传`));
  return {path: result.path, size, sha256: local256, resumed: partial > 0};
 }
 /** Local files and folders → [local, remote] pairs (folders recursively, hidden entries skipped). */
@@ -277,18 +305,18 @@ function expand(list, dir, limit = Infinity) {
   if (st.isDirectory()) {
    for (const e of readdirSync(p)) if (!e.startsWith('.')) walk(join(p, e), `${rel}/${e}`);
   } else if (st.isFile()) {
-   if (out.length >= limit) die(`At most ${limit} attachments per request. Split them or send an archive.`);
+   if (out.length >= limit) die(cliT(`At most ${limit} attachments per request. Split them or send an archive.`, `每条请求最多 ${limit} 个附件，请分批上传或打包。`));
    const dest = `${dir}/${rel}`.replace(/\/+/g, '/');
-   if (destinations.has(dest)) die(`Duplicate upload destination: ${rel}. Rename one file or attach its parent folder.`);
+   if (destinations.has(dest)) die(cliT(`Duplicate upload destination: ${rel}. Rename one file or attach its parent folder.`, `目标路径 ${rel} 重复，请先重命名文件或上传其上级目录。`));
    destinations.add(dest);
    out.push([p, dest]);
   }
  };
  for (const p of list) {
-  if (!existsSync(p)) die(`Not found: ${p}`);
+  if (!existsSync(p)) die(cliT(`Not found: ${p}`, `找不到 ${p}`));
   const before = out.length;
   walk(p, basename(realpathSync(p)));
-  if (out.length === before) die(`No uploadable files in ${p}`);
+  if (out.length === before) die(cliT(`No uploadable files in ${p}`, `在 ${p} 中没有找到可以上传的文件`));
  }
  return out;
 }
@@ -296,14 +324,14 @@ const open = url => { const cmd = process.platform === 'darwin' ? 'open' : proce
  try { spawn(cmd, process.platform === 'win32' ? ['/c', 'start', '', url] : [url], {stdio: 'ignore', detached: true}).unref(); } catch {} };
 const short = id => String(id).slice(0, 8);
 const when = iso => { const d = new Date(iso), p = n => String(n).padStart(2, '0'); return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; };
-const STATUS = {queued: 'queued', scheduled: 'scheduled', running: 'running', complete: 'done', blocked: 'failed', cancelled: 'cancelled', awaiting_approval: 'awaiting approval', paused: 'paused'};
+const STATUS = locale === 'zh-CN' ? {queued:'排队中',scheduled:'已调度',running:'运行中',complete:'已完成',blocked:'受阻',cancelled:'已取消',awaiting_approval:'待审批',paused:'已暂停'} : {queued: 'queued', scheduled: 'scheduled', running: 'running', complete: 'done', blocked: 'failed', cancelled: 'cancelled', awaiting_approval: 'awaiting approval', paused: 'paused'};
 
 const FOLLOW_STEPS = [1500, 2500, 4000, 6000];
 async function follow(id, {quiet = false, timeoutMs = 0, json = false} = {}) {
  const started = Date.now();
  let last = '', dots = 0, step = 0;
  const tty = process.stderr.isTTY;
- process.on('SIGINT', () => { if (tty) process.stderr.write('\n'); console.error(`Request ${short(id)} is still running on the server. Check later with herald status ${short(id)}, or stop it with herald cancel ${short(id)}`); process.exit(130); });
+ process.on('SIGINT', () => { if (tty) process.stderr.write('\n'); console.error(cliT(`Request ${short(id)} is still running on the server. Check later with herald status ${short(id)}, or stop it with herald cancel ${short(id)}`, `请求 ${short(id)} 仍在运行，稍后用 herald status ${short(id)} 查看，或用 herald cancel ${short(id)} 停止`)); process.exit(130); });
  const deadline = timeoutMs > 0 ? started + timeoutMs : Infinity;
  let seen = 0, t;
  for (;;) {
@@ -312,7 +340,7 @@ async function follow(id, {quiet = false, timeoutMs = 0, json = false} = {}) {
   } catch (err) {
    if (err.code !== 124) throw err;
    if (json) console.log(JSON.stringify({...(t || {id, status: 'unknown'}), timedOut: true}, null, 2));
-   else console.error(`Timed out waiting for ${id}. Check later: herald status ${id}`);
+   else console.error(cliT(`Timed out waiting for ${id}. Check later: herald status ${id}`, `等待 ${id} 超时，请稍后运行 herald status ${id} 查看`));
    return 124;
   }
   const finished = ['complete', 'blocked', 'cancelled', 'paused'].includes(t.status);
@@ -332,14 +360,14 @@ async function follow(id, {quiet = false, timeoutMs = 0, json = false} = {}) {
   }
   if (finished) {
    if (tty && !quiet) process.stderr.write('\r\x1b[K');
-   if (t.status === 'complete') console.log(t.result || '(Herald returned no content)');
-   else if (t.status === 'paused') console.log(`[paused] Check later: herald status ${t.id} or stop it: herald cancel ${t.id}`);
-   else console.log(`[${STATUS[t.status]}] ${t.error || ''}`.trim() + (t.status === 'blocked' ? `\nTo try again with the same context: herald ask -c ${t.id} "<what to do>"` : ''));
+   if (t.status === 'complete') console.log(t.result || cliT('(Herald returned no content)', "（Herald 未返回内容）"));
+   else if (t.status === 'paused') console.log(cliT(`[paused] Check later: herald status ${t.id} or stop it: herald cancel ${t.id}`, `[已暂停] 稍后用 herald status ${t.id} 查看，或用 herald cancel ${t.id} 停止`));
+   else console.log(`[${STATUS[t.status]}] ${t.error || ''}`.trim() + (t.status === 'blocked' ? cliT(`\nTo try again with the same context: herald ask -c ${t.id} "<what to do>"`, `\n沿用原上下文重试：herald ask -c ${t.id} "<请求>"`) : ''));
    return t.status === 'complete' ? 0 : 1;
   }
   const remaining = Math.max(0, deadline - Date.now());
   if (tty && !quiet) {
-   const s = `${STATUS[t.status] || t.status}${t.nextWake ? ` (waiting for a job; checks again by ${when(t.nextWake)})` : ''} ${Math.round((Date.now() - started) / 1000)}s ${'.'.repeat(dots++ % 4)}`;
+   const s = `${STATUS[t.status] || t.status}${t.nextWake ? cliT(` (waiting for a job; checks again by ${when(t.nextWake)})`, `（等待作业，最晚 ${when(t.nextWake)} 再次检查）`) : ''} ${Math.round((Date.now() - started) / 1000)}s ${'.'.repeat(dots++ % 4)}`;
    if (s !== last) process.stderr.write('\r\x1b[K' + s); last = s;
   }
   if (gotMessage) step = 0;
@@ -358,8 +386,8 @@ const STAMP = join(CONFIG_DIR, 'update-stamp.json');
 /** The changelog as text: since a version, 'latest' (the last few), or everything (''). */
 async function changelogText(since) {
  const q = since === 'latest' ? '?latest=5' : since ? `?since=${encodeURIComponent(since)}` : '';
- const r = await fetch(`${releaseServer}/cli/changelog${q}`, {headers: {accept: 'text/plain'}, redirect: 'error'});
- if (!r.ok) throw new Error(`changelog: HTTP ${r.status}`);
+ const r = await fetch(`${releaseServer}/cli/changelog${q}`, {headers: {accept: 'text/plain', 'accept-language': locale}, redirect: 'error'});
+ if (!r.ok) throw new Error(cliT(`changelog: HTTP ${r.status}`,`无法读取更新记录，HTTP ${r.status}`));
  return await r.text();
 }
 async function ensureLatest() {
@@ -369,20 +397,21 @@ async function ensureLatest() {
  if (stamp?.source === releaseServer && stamp.sha === sha && Date.parse(stamp.expires) > Date.now()) return;
  let info;
  try { const r = await fetch(`${releaseServer}/cli/version?sha=${sha}`, {redirect: 'error'}); if (!r.ok) throw new Error(`HTTP ${r.status}`); info = await r.json(); }
- catch (e) { die(`Herald CLI update check failed (${e.cause?.code || e.message}); check your network and try again.`); }
+ catch (e) { die(cliT(`Herald CLI update check failed (${e.cause?.code || e.message}); check your network and try again.`, `Herald CLI 更新检查失败（${e.cause?.code || e.message}），请检查网络后重试。`)); }
  if (info.latest) {
   mkdirSync(CONFIG_DIR, {recursive: true, mode: 0o700});
   writeFileSync(STAMP, JSON.stringify({...info.stamp, source: releaseServer}, null, 2), {mode: 0o600});
   return;
  }
- if (process.env.HERALD_JUST_UPDATED === sha) die(`Herald CLI still differs from the latest after updating; reinstall: curl -fsSL ${releaseServer}/cli/install.sh | sh`);
- console.error(`Updating Herald CLI to ${info.version ? info.version + (info.released ? ` (released ${info.released}, ${RELEASE_ZONE})` : '') : 'the latest version'}…`);
+ if (process.env.HERALD_JUST_UPDATED === sha) die(cliT(`Herald CLI still differs from the latest after updating; reinstall: curl -fsSL ${releaseServer}/cli/install.sh | sh`, `Herald CLI 更新后仍然版本不符，请重新安装：curl -fsSL ${releaseServer}/cli/install.sh | sh`));
+ const nextVersion = info.version && info.released ? versionLabel(info.version, info.released) : info.version || cliT('the latest version','最新版本');
+ console.error(cliT(`Updating Herald CLI to ${nextVersion}…`,`正在更新 Herald CLI 至 ${nextVersion}…`));
  const r = await fetch(`${releaseServer}/cli/herald`, {redirect: 'error'});
  const code = Buffer.from(await r.arrayBuffer());
- if (!r.ok || createHash('sha256').update(code).digest('hex') !== info.sha) die('The downloaded update failed verification; try again later');
+ if (!r.ok || createHash('sha256').update(code).digest('hex') !== info.sha) die(cliT('The downloaded update failed verification; try again later', "下载的更新未通过校验，请稍后重试"));
  const tmp = `${self}.new-${process.pid}`;
  try { writeFileSync(tmp, code, {flag: 'wx', mode: 0o755}); chmodSync(tmp, 0o755); renameSync(tmp, self); }
- catch (e) { try { unlinkSync(tmp); } catch {} die(`Cannot write ${self} (${e.code || e.message}); reinstall: curl -fsSL ${releaseServer}/cli/install.sh | sh`); }
+ catch (e) { try { unlinkSync(tmp); } catch {} die(cliT(`Cannot write ${self} (${e.code || e.message}); reinstall: curl -fsSL ${releaseServer}/cli/install.sh | sh`, `无法写入 ${self}（${e.code || e.message}），请重新安装：curl -fsSL ${releaseServer}/cli/install.sh | sh`)); }
  // Re-run the same command with the new version (which fetches its own stamp).
  const child = spawn(process.execPath, [self, ...process.argv.slice(2)], {stdio: 'inherit', env: {...process.env, HERALD_JUST_UPDATED: info.sha}});
  child.on('exit', (c, sig) => process.exit(sig ? 1 : c ?? 1));
@@ -402,10 +431,10 @@ if (cmd !== 'logout' && !HELP_DUMP) await ensureLatest();
 // may use it ('visitor' | 'friend' | 'owner'; default friend, owner: true = 'owner').
 const commands = {};
 
-commands.login = {tier: 'visitor', group: 'account', summary: 'Sign in with Feishu, or with a key the owner gave you', detail: () => [
- 'Usage: herald login [--key <key>]', '',
- '  herald login                 sign in with Feishu in your browser (a new account waits for the owner\'s approval)',
- '  herald login --key <key>     sign in with a key the owner gave you'], run: async rest => {
+commands.login = {tier: 'visitor', group: 'account', summary: cliT('Sign in with Feishu, or with a key the owner gave you', "使用飞书或所有者提供的密钥登录"), detail: () => [
+ cliT('Usage: herald login [--key <key>]', "用法  herald login [--key <密钥>]"), '',
+ cliT('  herald login                 sign in with Feishu in your browser (a new account waits for the owner\'s approval)', "  herald login                 在浏览器中使用飞书登录，新账号需等待所有者批准"),
+ cliT('  herald login --key <key>     sign in with a key the owner gave you', "  herald login --key <密钥>    使用所有者提供的密钥登录")], run: async rest => {
  const o = parse(rest, {key: {names: ['--key', '-k']}, server: {names: ['--server']}});
  async function signIn(key) {
   forgetAccount();
@@ -413,64 +442,64 @@ commands.login = {tier: 'visitor', group: 'account', summary: 'Sign in with Feis
   const me = await api('/api/cli/me');
   Object.assign(cfg, {server: selected, keyServer: selected, id: me.id, name: me.name, role: me.role});
   save(cfg);
-  console.log(`Signed in as ${me.name}`);
+  console.log(cliT(`Signed in as ${me.name}`, `已登录为 ${me.name}`));
  }
  if (o.key) return signIn(o.key);
  const s = await api('/api/cli/login/start', {method: 'POST', auth: false, body: {}});
- console.log(`Sign in with Feishu in your browser (opening it now):\n${s.url}\n`);
+ console.log(cliT(`Sign in with Feishu in your browser (opening it now):\n${s.url}\n`, `正在打开浏览器，请用飞书登录。\n${s.url}\n`));
  open(s.url);
  for (let i = 0; i < 200; i++) {
   await sleep(3000);
   const p = await api(`/api/cli/login/poll?code=${encodeURIComponent(s.code)}${s.pollSecret ? `&poll=${encodeURIComponent(s.pollSecret)}` : ''}`, {auth: false});
   if (p.status === 'done') return signIn(p.key);
   if (p.status === 'waiting') die(`${p.name}: ${p.message}`, 2);
-  if (p.status === 'denied' || p.status === 'expired') die(p.message || 'Sign-in expired; try again');
+  if (p.status === 'denied' || p.status === 'expired') die(p.message || cliT('Sign-in expired; try again', "登录已过期，请重试"));
  }
- die('Timed out waiting for sign-in; try again');
+ die(cliT('Timed out waiting for sign-in; try again', "等待登录超时，请重试"));
 }};
-commands.logout = {tier: 'visitor', group: 'account', summary: 'Sign out on this computer', run: async () => { forgetAccount(); save(cfg); console.log('Signed out'); }};
+commands.logout = {tier: 'visitor', group: 'account', summary: cliT('Sign out on this computer', "退出本机账号"), run: async () => { forgetAccount(); save(cfg); console.log(cliT('Signed out', "已退出登录")); }};
 // Extensions add whoami lines: whoamiParts.push(async (me, tier) => [[label, value], ...]); they may also add fields to
 // the --json output by returning [[null, {field: value}]].
 const whoamiParts = [];
-commands.whoami = {tier: 'visitor', group: 'account', summary: 'Your account: tier, limits, usage today', detail: () => [
- 'Usage: herald whoami [--json]', '', 'Who you are signed in as, what your tier can use, and how much of your limits is used.',
- '  --json   the same as JSON (for scripts and agents)'], run: async rest => {
+commands.whoami = {tier: 'visitor', group: 'account', summary: cliT('Your account: tier, limits, usage today', "查看账号级别、额度与今日用量"), detail: () => [
+ cliT('Usage: herald whoami [--json]', "用法  herald whoami [--json]"), '', cliT('Who you are signed in as, what your tier can use, and how much of your limits is used.', "显示当前账号、可用功能和额度使用情况。"),
+ cliT('  --json   the same as JSON (for scripts and agents)', "  --json   输出 JSON，供脚本和智能体读取")], run: async rest => {
  const json = rest.includes('--json') || rest.includes('-j');
  const me = await api('/api/cli/me');
  if (me.role !== cfg.role || me.name !== cfg.name) { cfg.role = me.role; cfg.name = me.name; save(cfg); }
  const tier = tierOf(me.role) || 'visitor';
  const rows = [
-  ['Tier', `${TIER_NAME[tier]} — ${tierCan(tier)}`],
-  ['Sign-in', [me.feishu ? 'Feishu' : null, me.keyPrefix ? `key ${me.keyPrefix}…` : null].filter(Boolean).join(' · ') || '-'],
-  ['Requests', `${me.usedToday} of ${me.daily} today${me.active != null ? ` · ${me.active}${me.maxActive ? ` of ${me.maxActive}` : ''} in progress` : ''}`]];
+  [cliT('Tier', "账号级别"), `${TIER_NAME[tier]} — ${tierCan(tier)}`],
+  [cliT('Sign-in', "登录方式"), [me.feishu ? cliT('Feishu', "飞书") : null, me.keyPrefix ? cliT(`key ${me.keyPrefix}…`, `密钥 ${me.keyPrefix}…`) : null].filter(Boolean).join(' · ') || '-'],
+  [cliT('Requests', "请求"), cliT(`${me.usedToday} of ${me.daily} today${me.active != null ? ` · ${me.active}${me.maxActive ? ` of ${me.maxActive}` : ''} in progress` : ''}`, `今日 ${me.usedToday} / ${me.daily} 次${me.active != null ? ' · 运行中 '+me.active+(me.maxActive?' / '+me.maxActive:'') : ''}`)]];
  const extra = {};
  const partResults = await Promise.all(whoamiParts.map(async f => { try { return await f(me, tier); } catch { return []; } }));
  for (const list of partResults) for (const [k, v] of list) { if (k === null) Object.assign(extra, v); else rows.push([k, v]); }
- if (me.workspace) rows.push([tier === 'visitor' ? 'Attachments' : 'Workspace', `${human(me.workspace.used)} of ${human(me.workspace.cap)}${me.workspace.fileCap ? ` (up to ${human(me.workspace.fileCap)} per file)` : ''}`]);
- rows.push(['Server', server()], ['CLI', VERSION_LABEL]);
+ if (me.workspace) rows.push([tier === 'visitor' ? cliT('Attachments', "附件") : cliT('Workspace', "工作区"), cliT(`${human(me.workspace.used)} of ${human(me.workspace.cap)}${me.workspace.fileCap ? ` (up to ${human(me.workspace.fileCap)} per file)` : ''}`, `已用 ${human(me.workspace.used)} / ${human(me.workspace.cap)}${me.workspace.fileCap ? '（单文件最多 '+human(me.workspace.fileCap)+'）' : ''}`)]);
+ rows.push([cliT('Server', "服务器"), server()], ['CLI', VERSION_LABEL]);
  if (json) { console.log(JSON.stringify({...me, tier, ...extra, server: server(), cli: VERSION, cliReleased: RELEASED}, null, 2)); return; }
  console.log(`${me.name} (${me.id})`);
  for (const [k, v] of rows) console.log(`  ${k.padEnd(13)}${v}`);
  if (tier === 'visitor') console.log('\n' + visitorNote());
 }};
 
-commands.ask = {tier: 'visitor', group: 'ask', summary: 'Send a request and wait for the answer', detail: t => [
- 'Usage: herald ask "<request>" [-f file|folder]... [options]', '',
- 'Sends one request and waits for the answer. Herald answers it once and does not keep tracking it.',
- 'The request can also come from stdin, or add - to append stdin to it.', '',
- 'Options:',
- '  -f, --file <path>       attach files or folders (50 files total, unique destination paths)',
- ...only(t, 'visitor', '                          up to 50 MB per file and 1 GB in total'),
- ...at(t, 'friend', '                          small files only; for big data give a download link or a path on your server'),
- '  -c, --continue [id]     continue your previous request (or the given task id)',
- '  -t, --timeout <sec>     stop waiting after <sec> seconds and print the task id (exit 124; task keeps running)',
- '  --no-wait               return at once; read the answer later with herald status <id>',
+commands.ask = {tier: 'visitor', group: 'ask', summary: cliT('Send a request and wait for the answer', "提交请求并等待答复"), detail: t => [
+ cliT('Usage: herald ask "<request>" [-f file|folder]... [options]', "用法  herald ask \"<请求>\" [-f 文件|目录]... [选项]"), '',
+ cliT('Sends one request and waits for the answer. Herald answers it once and does not keep tracking it.', "提交一条请求并等待答复。Herald 会在本轮处理，不会持续跟踪。"),
+ cliT('The request can also come from stdin, or add - to append stdin to it.', "可从标准输入读取请求，也可用 - 将标准输入追加到请求末尾。"), '',
+ cliT('Options:', "选项"),
+ cliT('  -f, --file <path>       attach files or folders (50 files total, unique destination paths)', "  -f, --file <路径>       添加文件或目录，最多 50 个文件，目标路径不能重复"),
+ ...only(t, 'visitor', cliT('                          up to 50 MB per file and 1 GB in total', "                          每个文件最多 50 MB，合计最多 1 GB")),
+ ...at(t, 'friend', cliT('                          small files only; for big data give a download link or a path on your server', "                          仅限小文件，大文件请提供下载链接或服务器路径")),
+ cliT('  -c, --continue [id]     continue your previous request (or the given task id)', "  -c, --continue [编号]   继续上一次请求或指定编号的任务"),
+ cliT('  -t, --timeout <sec>     stop waiting after <sec> seconds and print the task id (exit 124; task keeps running)', "  -t, --timeout <秒>      超时后显示任务编号，退出码为 124，任务继续运行"),
+ cliT('  --no-wait               return at once; read the answer later with herald status <id>', "  --no-wait               提交后立即返回，稍后用 herald status <编号> 查看答复"),
  // --note: kept with the request; an extension that reads it says when to give one.
- ...(cliExtras.askHelp.length ? cliExtras.askHelp.flatMap(f => f(t)) : at(t, 'friend', '  --note "<task note>"    a short note describing the task (kept with the request)')),
- ...at(t, 'owner', '  --space <scene>         run it in another scene (default: private)',
-  '  --executor <name>       run it on that executor (its id, e.g. claude-code) instead of the main one',
-  '  --test                  a test: runs normally, but nothing from it goes into the knowledge library'),
- '', 'Examples:', '  herald ask "Summarize the method in this paper" -f paper.pdf', '  herald ask -c "Go into more detail"', '  git diff | herald ask "Review this change" -'], run: async rest => {
+ ...(cliExtras.askHelp.length ? cliExtras.askHelp.flatMap(f => f(t)) : at(t, 'friend', cliT('  --note "<task note>"    a short note describing the task (kept with the request)', "  --note \"<任务说明>\"     随请求保存一条简短说明"))),
+ ...at(t, 'owner', cliT('  --space <scene>         run it in another scene (default: private)', "  --space <空间>          选择执行空间，默认为 private"),
+  cliT('  --executor <name>       run it on that executor (its id, e.g. claude-code) instead of the main one', "  --executor <名称>       指定执行器 ID，例如 claude-code"),
+  cliT('  --test                  a test: runs normally, but nothing from it goes into the knowledge library', "  --test                  作为测试任务执行，内容不会写入知识库")),
+ '', cliT('Examples:', "示例"), cliT('  herald ask "Summarize the method in this paper" -f paper.pdf', "  herald ask \"总结这篇论文的方法\" -f paper.pdf"), cliT('  herald ask -c "Go into more detail"', "  herald ask -c \"再详细说明一下\""), cliT('  git diff | herald ask "Review this change" -', "  git diff | herald ask \"审查这次修改\" -")], run: async rest => {
  const isTaskId = v => (/^[0-9a-f]{6,36}$/i.test(v) && /[0-9]/.test(v)) || /^[0-9a-f]{8}$|^[0-9a-f]{8}-[0-9a-f-]{4,27}$/i.test(v);
  const o = parse(rest, {
   file: {names: ['-f', '--file'], multi: true},
@@ -485,15 +514,15 @@ commands.ask = {tier: 'visitor', group: 'ask', summary: 'Send a request and wait
  // stdin is read only when no question was given (or '-' asks for it): agents often leave stdin open.
  let prompt = o._.filter(x => x !== '-').join(' ').trim();
  if (!prompt || o._.includes('-')) { const stdin = await readStdin(); if (stdin.trim()) prompt = prompt ? `${prompt}\n\n${stdin}` : stdin; }
- if (!prompt) die('Usage: herald ask "<question>" [-f file]...');
+ if (!prompt) die(cliT('Usage: herald ask "<question>" [-f file]...', "用法  herald ask \"<问题>\" [-f 文件]..."));
  let timeoutMs = 0;
  if (o.timeout !== undefined) {
   const secs = Number(o.timeout);
-  if (!Number.isFinite(secs) || secs <= 0) die('Invalid --timeout: give a positive number of seconds', 2);
+  if (!Number.isFinite(secs) || secs <= 0) die(cliT('Invalid --timeout: give a positive number of seconds', "--timeout 需要填写大于零的秒数"), 2);
   timeoutMs = secs * 1000;
  }
  const contId = typeof o.cont === 'string' ? o.cont : o.cont ? cfg.lastTask : undefined;
- if (o.cont && !contId) die('No previous request to continue (or pass -c <task id>)');
+ if (o.cont && !contId) die(cliT('No previous request to continue (or pass -c <task id>)', "没有可继续的请求，可用 -c <任务编号> 指定任务"));
  const tag = new Date().toISOString().replace(/\D/g, '').slice(2, 12) + '-' + Math.random().toString(16).slice(2, 6);
  const pairs = expand(o.file || [], `inbox/${tag}`, 50);
  let uploadSpace, previous = contId;
@@ -504,26 +533,26 @@ commands.ask = {tier: 'visitor', group: 'ask', summary: 'Send a request and wait
  }
  const uploaded = await runPool(pairs, 4, async ([local, remote]) => {
   const u = await upload(local, remote, null, {quiet: pairs.length > 1, space: uploadSpace});
-  console.error(`Uploaded ${u.path} (${human(u.size)}, sha256 ${u.sha256.slice(0, 12)}…)`);
+  console.error(cliT(`Uploaded ${u.path} (${human(u.size)}, sha256 ${u.sha256.slice(0, 12)}…)`, `已上传 ${u.path}（${human(u.size)}，SHA-256 ${u.sha256.slice(0, 12)}…）`));
   return u.path;
  });
  const r = await api('/api/cli/ask', {method: 'POST', body: {prompt, uploaded, uploadSpace, continue: previous, space: o.space, executor: o.executor, note: o.note, test: o.test || undefined}});
  cfg.lastTask = r.id; save(cfg);
- if (o.nowait) { console.log(`Submitted: ${short(r.id)} (check with herald status ${short(r.id)})`); return; }
+ if (o.nowait) { console.log(cliT(`Submitted: ${short(r.id)} (check with herald status ${short(r.id)})`, `已提交 ${short(r.id)}，用 herald status ${short(r.id)} 查看`)); return; }
  process.exitCode = await follow(r.id, {timeoutMs});
 }};
-commands.status = {tier: 'visitor', group: 'ask', summary: 'Your recent requests, or the answer to one', detail: () => [
- 'Usage: herald status [id] [--json] [-t <sec>]', '', '  herald status        your recent requests with their state',
- '  herald status <id>   wait for and print the answer to one request',
- '  --json               print one JSON snapshot of the list or a single request, including its progress',
- '  --json -t <sec>      with an id, wait up to <sec> seconds for completion',
- '                       on timeout, print the latest snapshot with timedOut: true and exit 124',
- '                       the request keeps running on the server'], run: async rest => {
+commands.status = {tier: 'visitor', group: 'ask', summary: cliT('Your recent requests, or the answer to one', "查看最近请求或某项任务的答复"), detail: () => [
+ cliT('Usage: herald status [id] [--json] [-t <sec>]', "用法  herald status [编号] [--json] [-t <秒>]"), '', cliT('  herald status        your recent requests with their state', "  herald status        查看最近的请求及状态"),
+ cliT('  herald status <id>   wait for and print the answer to one request', "  herald status <编号> 等待并显示指定任务的答复"),
+ cliT('  --json               print one JSON snapshot of the list or a single request, including its progress', "  --json               输出列表或单条请求的 JSON 快照，包含进度"),
+ cliT('  --json -t <sec>      with an id, wait up to <sec> seconds for completion', "  --json -t <秒>       指定任务编号后，最多等待给定的秒数"),
+ cliT('                       on timeout, print the latest snapshot with timedOut: true and exit 124', "                       超时后输出带 timedOut: true 的最新快照，退出码为 124"),
+ cliT('                       the request keeps running on the server', "                       任务会在服务器上继续运行")], run: async rest => {
  const o = parse(rest, {timeout: {names: ['-t', '--timeout']}, json: {names: ['--json'], bool: true}}, {strict: true, hint: 'status'});
  let timeoutMs = 0;
  if (o.timeout !== undefined) {
   const secs = Number(o.timeout);
-  if (!Number.isFinite(secs) || secs <= 0) die('Invalid --timeout: give a positive number of seconds', 2);
+  if (!Number.isFinite(secs) || secs <= 0) die(cliT('Invalid --timeout: give a positive number of seconds', "--timeout 需要填写大于零的秒数"), 2);
   timeoutMs = secs * 1000;
  }
  if (o._[0]) {
@@ -532,34 +561,34 @@ commands.status = {tier: 'visitor', group: 'ask', summary: 'Your recent requests
  }
  const list = await api('/api/cli/tasks');
  if (o.json) { console.log(JSON.stringify(list, null, 2)); return; }
- if (!list.length) { console.log('No requests yet'); return; }
- for (const t of list) console.log(`${short(t.id)}  ${when(t.created)}  ${(STATUS[t.status] || t.status).padEnd(9)}  ${t.title.replace(/^命令行：/, '').slice(0, 60)}`);
+ if (!list.length) { console.log(cliT('No requests yet', "暂无请求")); return; }
+ for (const t of list) console.log(`${short(t.id)}  ${when(t.created)}  ${(STATUS[t.status] || t.status).padEnd(9)}  ${t.title.replace(/^(?:命令行：|CLI: )/, '').slice(0, 60)}`);
  return;
 }};
-commands.cancel = {tier: 'visitor', group: 'ask', summary: 'Stop a request you no longer need', detail: t => [
- 'Usage: herald cancel <id>', '', 'Stops the request.', ...cliExtras.cancelHelp.flatMap(f => f(t))], run: async rest => { if (!rest[0]) die('Usage: herald cancel <id>'); const r = await api(`/api/cli/tasks/${encodeURIComponent(rest[0])}/cancel`, {method: 'POST', body: {}}); console.log(STATUS[r.status] || r.status); }};
+commands.cancel = {tier: 'visitor', group: 'ask', summary: cliT('Stop a request you no longer need', "停止不再需要的任务"), detail: t => [
+ cliT('Usage: herald cancel <id>', "用法  herald cancel <编号>"), '', cliT('Stops the request.', "停止指定请求。"), ...cliExtras.cancelHelp.flatMap(f => f(t))], run: async rest => { if (!rest[0]) die(cliT('Usage: herald cancel <id>', "用法  herald cancel <编号>")); const r = await api(`/api/cli/tasks/${encodeURIComponent(rest[0])}/cancel`, {method: 'POST', body: {}}); console.log(STATUS[r.status] || r.status); }};
 
 const FILES_HELP = t => [
- 'Usage: herald files | put | get | rm ...', '',
- 'Your workspace on the Herald server: uploads, and results Herald left for you. For small files only.', '',
- '  herald files [dir] [--json]                  list (default: the top)',
- '  herald put <file|folder>... [-d dir] [-j N]  upload (default dir: uploads; up to 500 MB per file); resumable, SHA-256 checked',
+ cliT('Usage: herald files | put | get | rm ...', "用法  herald files | put | get | rm ..."), '',
+ cliT('Your workspace on the Herald server: uploads, and results Herald left for you. For small files only.', "服务器工作区保存你上传的文件和 Herald 的结果，仅适合存放小文件。"), '',
+ cliT('  herald files [dir] [--json]                  list (default: the top)', "  herald files [目录] [--json]                  列出文件，默认列出顶层目录"),
+ cliT('  herald put <file|folder>... [-d dir] [-j N]  upload (default dir: uploads; up to 500 MB per file); resumable, SHA-256 checked', "  herald put <文件或目录>... [-d 目录] [-j N]  上传到 uploads 或指定目录，单文件最多 500 MB，可续传并校验 SHA-256"),
  ...cliExtras.putTargets.map(p => p.help),
- '  herald get <path> [-o local-file] [--sha256] download (resumable: rerun to continue; --sha256 prints checksum)',
- '  herald rm [-r] <path>...                     delete files or folders [destructive]', '',
- ...(cliExtras.filesHelp.length ? cliExtras.filesHelp : ['Big data (weights, datasets): keep it on your own server or behind a direct download link.'])];
-commands.files = {group: 'files', summary: 'List your workspace (uploads, results from Herald)', detail: FILES_HELP, run: async rest => {
+ cliT('  herald get <path> [-o local-file] [--sha256] download (resumable: rerun to continue; --sha256 prints checksum)', "  herald get <路径> [-o 本地文件] [--sha256]   下载，重复运行可续传，加 --sha256 显示校验值"),
+ cliT('  herald rm [-r] <path>...                     delete files or folders [destructive]', "  herald rm [-r] <路径>...                     删除文件或目录，无法撤销"), '',
+ ...(cliExtras.filesHelp.length ? cliExtras.filesHelp : [cliT('Big data (weights, datasets): keep it on your own server or behind a direct download link.', "权重、数据集等大文件请保留在自己的服务器上，或提供直链。")])];
+commands.files = {group: 'files', summary: cliT('List your workspace (uploads, results from Herald)', "列出工作区中的上传文件和结果"), detail: FILES_HELP, run: async rest => {
  const o = parse(rest, {json: {names: ['--json'], bool: true}}, {strict: true, hint: 'files'});
  const list = await api(`/api/cli/files?path=${encodeURIComponent(o._[0] || '')}`);
- if (!Array.isArray(list)) die('That is a file; download it with herald get');
+ if (!Array.isArray(list)) die(cliT('That is a file; download it with herald get', "这是文件，请用 herald get 下载"));
  if (o.json) { console.log(JSON.stringify(list, null, 2)); return; }
- if (!list.length) console.log('(empty)');
+ if (!list.length) console.log(cliT('(empty)', "（空）"));
  for (const f of list) console.log(`${when(f.modified)}  ${f.size == null ? '       -' : String(f.size).padStart(8)}  ${f.name}`);
  return;
 }};
-commands.put = {group: 'files', summary: 'Upload files to your workspace', see: 'files', run: async rest => {
+commands.put = {group: 'files', summary: cliT('Upload files to your workspace', "上传文件到工作区"), see: 'files', run: async rest => {
  const o = parse(rest, {dir: {names: ['-d', '--dir']}, jobs: {names: ['-j', '--jobs']}, ...Object.fromEntries(cliExtras.putTargets.map(p => [p.key, {names: p.names}]))}, {strict: true, hint: 'files'});
- if (!o._.length) die(`Usage: herald put <file-or-folder>... [-d dir] [-j N]${cliExtras.putTargets.map(p => ' ' + p.usage).join('')}`);
+ if (!o._.length) die(cliT(`Usage: herald put <file-or-folder>... [-d dir] [-j N]${cliExtras.putTargets.map(p => ' ' + p.usage).join('')}`, `用法  herald put <文件或目录>... [-d 目录] [-j N]${cliExtras.putTargets.map(p=>' '+p.usage).join('')}`));
  // An extension's upload target: the destination is an absolute path there.
  const target = cliExtras.putTargets.find(p => o[p.key]);
  const dir = target ? '/' + (o.dir || target.defaultDir).replace(/^\/+|\/+$/g, '') : (o.dir || 'uploads').replace(/^\/?(workspace\/?)?/, '').replace(/\/+$/, '');
@@ -568,103 +597,103 @@ commands.put = {group: 'files', summary: 'Upload files to your workspace', see: 
  const results = pairs.length > 1
   ? await runPool(pairs, jobs, ([local, remote]) => upload(local, remote, target ? {key: target.key, id: o[target.key]} : null, {quiet: true}))
   : await Promise.all(pairs.map(([local, remote]) => upload(local, remote, target ? {key: target.key, id: o[target.key]} : null)));
- for (const u of results) console.log(`${u.path}  ${human(u.size)}  sha256 ${u.sha256}${u.resumed ? '  (resumed)' : ''}`);
+ for (const u of results) console.log(`${u.path}  ${human(u.size)}  sha256 ${u.sha256}${u.resumed ? cliT('  (resumed)', "  （已续传）") : ''}`);
  return;
 }};
-commands.rm = {group: 'files', summary: 'Delete workspace files [destructive]', see: 'files', run: async rest => {
+commands.rm = {group: 'files', summary: cliT('Delete workspace files [destructive]', "删除工作区文件，无法撤销"), see: 'files', run: async rest => {
  const o = parse(rest, {rec: {names: ['-r', '-rf', '--recursive'], bool: true}}, {strict: true, hint: 'files'});
- if (!o._.length) die('Usage: herald rm [-r] <path>...');
- for (const p of o._) { const r = await api(`/api/cli/files?path=${encodeURIComponent(p)}${o.rec ? '&recursive=1' : ''}`, {method: 'DELETE'}); console.log(`Removed ${r.removed}`); }
+ if (!o._.length) die(cliT('Usage: herald rm [-r] <path>...', "用法  herald rm [-r] <路径>..."));
+ for (const p of o._) { const r = await api(`/api/cli/files?path=${encodeURIComponent(p)}${o.rec ? '&recursive=1' : ''}`, {method: 'DELETE'}); console.log(cliT(`Removed ${r.removed}`, `已删除 ${r.removed}`)); }
  return;
 }};
-commands.get = {group: 'files', summary: 'Download a workspace file (resumable)', see: 'files', run: async rest => {
+commands.get = {group: 'files', summary: cliT('Download a workspace file (resumable)', "下载工作区文件，支持续传"), see: 'files', run: async rest => {
  const o = parse(rest, {out: {names: ['-o', '--output']}, sha: {names: ['--sha256'], bool: true}}, {strict: true, hint: 'files'});
- if (!o._[0]) die('Usage: herald get <path> [-o local-file] [--sha256]');
+ if (!o._[0]) die(cliT('Usage: herald get <path> [-o local-file] [--sha256]', "用法  herald get <路径> [-o 本地文件] [--sha256]"));
  const out = o.out || basename(o._[0]), part = out + '.part';
  const have = existsSync(part) ? statSync(part).size : 0;
- const headers = {authorization: `Bearer ${cfg.key}`, ...(have ? {range: `bytes=${have}-`} : {})};
- let r; for (let i = 1; ; i++) { try { r = await fetch(`${server()}/api/cli/files?path=${encodeURIComponent(o._[0])}`, {headers, redirect: 'error'}); break; } catch (e) { if (i >= 5) die(`Cannot reach Herald: ${e.cause?.code || e.message}`); await sleep(2000 * i); } }
+ const headers = {'accept-language': locale, authorization: `Bearer ${cfg.key}`, ...(have ? {range: `bytes=${have}-`} : {})};
+ let r; for (let i = 1; ; i++) { try { r = await fetch(`${server()}/api/cli/files?path=${encodeURIComponent(o._[0])}`, {headers, redirect: 'error'}); break; } catch (e) { if (i >= 5) die(cliT(`Cannot reach Herald: ${e.cause?.code || e.message}`, `无法访问 Herald，${e.cause?.code || e.message}`)); await sleep(2000 * i); } }
  if (!r.ok) { const d = await r.json().catch(() => ({})); die(`Herald: ${d.error || r.status}`); }
- if ((r.headers.get('content-type') || '').includes('json')) die('That is a directory; list it with herald files');
+ if ((r.headers.get('content-type') || '').includes('json')) die(cliT('That is a directory; list it with herald files', "这是目录，请用 herald files 列出内容"));
  const resumed = r.status === 206, total = Number(r.headers.get('content-length') || 0) + (resumed ? have : 0);
  let got = resumed ? have : 0; const tty = process.stderr.isTTY, body = Readable.fromWeb(r.body);
  body.on('data', d => { got += d.length; if (tty) process.stderr.write(`\r\x1b[K${basename(out)}  ${human(got)} / ${human(total)}`); });
  try { await pipeline(body, createWriteStream(part, {flags: resumed ? 'a' : 'w'})); }
- catch (e) { if (tty) process.stderr.write('\n'); die(`Download interrupted (${e.code || e.message}); run the same command again to resume`); }
+ catch (e) { if (tty) process.stderr.write('\n'); die(cliT(`Download interrupted (${e.code || e.message}); run the same command again to resume`, `下载中断（${e.code || e.message}），重新运行相同命令即可续传`)); }
  if (tty) process.stderr.write('\r\x1b[K');
  renameSync(part, out);
  const digest = o.sha ? `  sha256 ${await sha256Of(out)}` : '';
- console.log(`Saved: ${out} (${human(statSync(out).size)}${resumed ? ', resumed' : ''})${digest}`);
+ console.log(cliT(`Saved: ${out} (${human(statSync(out).size)}${resumed ? ', resumed' : ''})${digest}`, `已保存 ${out}（${human(statSync(out).size)}${resumed?'，已续传':''}）${digest}`));
  return;
 }};
 
 /** Usage flags contributed by account-management extensions. */
 const adminUsage = () => cliExtras.adminOptions.map(a => ' ' + a.usage).join('');
-commands.admin = {owner: true, group: 'account', summary: 'Accounts, tiers and keys', detail: () => [
- 'Usage: herald admin <users|add|approve|set|revoke|key|unkey> ...', '',
- `Tiers: owner (everything) · friend (${tierCan('friend', 'asks')}) · visitor (asks only, small attachments)`, '',
- '  herald admin users                                   every account with its tier, status and limits',
- `  herald admin add <name> [--role friend|visitor]${adminUsage()} [--daily N]   new account and key (default: friend)`,
- `  herald admin approve <user> [--role ...]${adminUsage()} [--daily N]           Feishu sign-ups wait as visitors`,
- `  herald admin set <user> [--role ...]${adminUsage()} [--daily N] [--note text]`,
- '  herald admin revoke <user>                           disable the account and all its keys [destructive]',
- '  herald admin key <user> [--label label]  |  herald admin unkey <key-prefix>', '',
+commands.admin = {owner: true, group: 'account', summary: cliT('Accounts, tiers and keys', "管理账号、级别和密钥"), detail: () => [
+ cliT('Usage: herald admin <users|add|approve|set|revoke|key|unkey> ...', '用法  herald admin <users|add|approve|set|revoke|key|unkey> ...'), '',
+ cliT(`Tiers: owner (everything) · friend (${tierCan('friend', 'asks')}) · visitor (asks only, small attachments)`, `级别  所有者（全部权限） · 朋友（${tierCan('friend')}） · 访客（仅限提问和小文件附件）`), '',
+ cliT('  herald admin users                                   every account with its tier, status and limits', "  herald admin users                                   查看账号、级别、状态与额度"),
+ cliT(`  herald admin add <name> [--role friend|visitor]${adminUsage()} [--daily N]   new account and key (default: friend)`, `  herald admin add <名称> [--role friend|visitor]${adminUsage()} [--daily N]   创建账号和密钥，默认为朋友`),
+ cliT(`  herald admin approve <user> [--role ...]${adminUsage()} [--daily N]           Feishu sign-ups wait as visitors`, `  herald admin approve <用户> [--role ...]${adminUsage()} [--daily N]           批准飞书注册申请，默认为访客`),
+ cliT(`  herald admin set <user> [--role ...]${adminUsage()} [--daily N] [--note text]`,`  herald admin set <用户> [--role ...]${adminUsage()} [--daily N] [--note 说明]`),
+ cliT('  herald admin revoke <user>                           disable the account and all its keys [destructive]', "  herald admin revoke <用户>                           停用账号及全部密钥，无法撤销"),
+ cliT('  herald admin key <user> [--label label]  |  herald admin unkey <key-prefix>', '  herald admin key <用户> [--label 标签]  |  herald admin unkey <密钥前缀>'), '',
  ...cliExtras.adminOptions.map(a => a.help),
- '  --daily N   requests per day (default 100 for friends, 20 for visitors)'], run: async rest => {
+ cliT('  --daily N   requests per day (default 100 for friends, 20 for visitors)', "  --daily N   每日请求上限，朋友默认 100 次，访客默认 20 次")], run: async rest => {
  const [sub, ...args] = rest;
  const num = v => v === undefined ? undefined : Number(v);
  const o = parse(args, {...Object.fromEntries(cliExtras.adminOptions.map(a => [a.key, {names: a.names}])), daily: {names: ['--daily']}, note: {names: ['--note']}, label: {names: ['--label']}, role: {names: ['--role']}});
  const extra = () => Object.fromEntries(cliExtras.adminOptions.map(a => [a.key, num(o[a.key])]));
- if (o.role !== undefined && !['friend', 'visitor'].includes(o.role)) die('--role is friend or visitor');
+ if (o.role !== undefined && !['friend', 'visitor'].includes(o.role)) die(cliT('--role is friend or visitor', "--role 只能是 friend 或 visitor"));
  const user = o._[0];
  if (sub === 'users') {
   const list = await api('/api/cli/admin/users');
-  for (const u of list) console.log(`${u.id.padEnd(10)} ${u.name.padEnd(12)} ${(TIER_NAME[tierOf(u.role)] || u.role).padEnd(7)} ${u.role === 'owner' ? 'active ' : u.status.padEnd(7)}${cliExtras.adminOptions.map(a => '  ' + a.column(u)).join('')}  ${u.daily}/day  ${u.feishu ? 'feishu' : 'key'}  keys: ${u.keys.map(k => k.prefix).join(',') || '-'}${u.note ? '  ' + u.note : ''}`);
+  for (const u of list) console.log(`${u.id.padEnd(10)} ${u.name.padEnd(12)} ${(TIER_NAME[tierOf(u.role)] || u.role).padEnd(7)} ${accountStatus(u.role === 'owner' ? 'active' : u.status).padEnd(7)}${cliExtras.adminOptions.map(a => '  ' + a.column(u)).join('')}  ${u.daily}${cliT('/day',' 次/天')}  ${u.feishu ? cliT('feishu','飞书') : cliT('key','密钥')}  ${cliT('keys','密钥前缀')}: ${u.keys.map(k => k.prefix).join(',') || '-'}${u.note ? '  ' + u.note : ''}`);
  } else if (sub === 'add') {
-  if (!user) die(`Usage: herald admin add <name> [--role friend|visitor]${adminUsage()} [--daily requests/day]`);
+  if (!user) die(cliT(`Usage: herald admin add <name> [--role friend|visitor]${adminUsage()} [--daily requests/day]`, `用法  herald admin add <名称> [--role friend|visitor]${adminUsage()} [--daily 次数]`));
   const r = await api('/api/cli/admin/users', {method: 'POST', body: {name: user, role: o.role, ...extra(), daily: num(o.daily), note: o.note}});
-  console.log(`Created ${r.name} (${r.id}, ${o.role || 'friend'}). Send them these two lines (the key is shown only once):\n\ncurl -fsSL ${server()}/cli/install.sh | sh\nherald login --key ${r.key}`);
+  console.log(cliT(`Created ${r.name} (${r.id}, ${o.role || 'friend'}). Send them these two lines (the key is shown only once):\n\ncurl -fsSL ${server()}/cli/install.sh | sh\nherald login --key ${r.key}`, `已创建 ${r.name}（${r.id}，${TIER_NAME[o.role || 'friend']}），请将下列两行发给对方，密钥仅显示一次。\n\ncurl -fsSL ${server()}/cli/install.sh | sh\nherald login --key ${r.key}`));
  } else if (sub === 'approve' || sub === 'set') {
-  if (!user) die(`Usage: herald admin ${sub} <user> [--role friend|visitor]${adminUsage()} [--daily N]`);
+  if (!user) die(cliT(`Usage: herald admin ${sub} <user> [--role friend|visitor]${adminUsage()} [--daily N]`, `用法  herald admin ${sub} <用户> [--role friend|visitor]${adminUsage()} [--daily N]`));
   const r = await api(`/api/cli/admin/users/${encodeURIComponent(user)}`, {method: 'PATCH', body: {status: sub === 'approve' ? 'active' : undefined, role: o.role, ...extra(), daily: num(o.daily), note: o.note}});
-  console.log(`${r.id}: ${r.status}, ${r.role}${sub === 'approve' ? ' (they just run herald login again)' : ''}`);
+  console.log(`${r.id}: ${accountStatus(r.status)}, ${TIER_NAME[tierOf(r.role)] || r.role}${sub === 'approve' ? cliT(' (they just run herald login again)','（请对方重新运行 herald login）') : ''}`);
  } else if (sub === 'revoke') {
-  if (!user) die('Usage: herald admin revoke <user>');
+  if (!user) die(cliT('Usage: herald admin revoke <user>', '用法  herald admin revoke <用户>'));
   const r = await api(`/api/cli/admin/users/${encodeURIComponent(user)}`, {method: 'PATCH', body: {status: 'revoked'}});
-  console.log(`${r.id}: revoked, all keys invalidated`);
+  console.log(cliT(`${r.id}: revoked, all keys invalidated`, `账号 ${r.id} 已停用，所有密钥已作废`));
  } else if (sub === 'key') {
-  if (!user) die('Usage: herald admin key <user> [--label label]');
+  if (!user) die(cliT('Usage: herald admin key <user> [--label label]', '用法  herald admin key <用户> [--label 标签]'));
   const r = await api('/api/cli/admin/keys', {method: 'POST', body: {user, label: o.label}});
-  console.log(`New key for ${r.user} (shown only once): ${r.key}`);
+  console.log(cliT(`New key for ${r.user} (shown only once): ${r.key}`, `用户 ${r.user} 的新密钥（仅显示一次） ${r.key}`));
  } else if (sub === 'unkey') {
-  if (!user) die('Usage: herald admin unkey <key-prefix>');
+  if (!user) die(cliT('Usage: herald admin unkey <key-prefix>', '用法  herald admin unkey <密钥前缀>'));
   const r = await api(`/api/cli/admin/keys/${encodeURIComponent(user)}`, {method: 'DELETE'});
-  console.log(r.deleted ? 'Key invalidated' : 'No such key');
- } else die('Admin commands: users, add, approve, set, revoke, key, unkey');
+  console.log(r.deleted ? cliT('Key invalidated', "密钥已作废") : cliT('No such key', "找不到这把密钥"));
+ } else die(cliT('Admin commands: users, add, approve, set, revoke, key, unkey', "管理命令包含 users、add、approve、set、revoke、key、unkey"));
  return;
 }};
 
-commands.secret = {owner: true, group: 'account', summary: 'API keys Herald keeps (sealed) for its extensions', detail: () => [
- 'Usage: pbpaste | herald secret set <name> [field]   store or replace (value from stdin)', '       herald secret list                   names and fields', '       herald secret rm <name>'], run: async rest => {
+commands.secret = {owner: true, group: 'account', summary: cliT('API keys Herald keeps (sealed) for its extensions', "管理供扩展使用的加密 API 密钥"), detail: () => [
+ cliT('Usage: pbpaste | herald secret set <name> [field]   store or replace (value from stdin)', "用法  pbpaste | herald secret set <名称> [字段]  从标准输入保存或替换密钥"), cliT('       herald secret list                   names and fields', "      herald secret list                   查看密钥名称和字段"), cliT('       herald secret rm <name>', '      herald secret rm <名称>')], run: async rest => {
  const [sub = 'list', name, field] = rest;
- if (sub === 'list') { const l = await api('/api/cli/secrets'); for (const s of l) console.log(`${s.name.padEnd(20)} ${s.fields.map(f => `${f.key}${f.saved ? '' : ' (empty)'}`).join(', ')}`); if (!l.length) console.log('No secrets stored'); return; }
- if (!name || !['set', 'rm'].includes(sub)) die('Usage: pbpaste | herald secret set <name>  |  herald secret list  |  herald secret rm <name>');
- if (sub === 'rm') { await api(`/api/cli/secrets/${encodeURIComponent(name)}`, {method: 'DELETE'}); console.log(`Removed ${name}`); return; }
+ if (sub === 'list') { const l = await api('/api/cli/secrets'); for (const s of l) console.log(`${s.name.padEnd(20)} ${s.fields.map(f => `${f.key}${f.saved ? '' : cliT(' (empty)', " （空）")}`).join(', ')}`); if (!l.length) console.log(cliT('No secrets stored', "尚未保存密钥")); return; }
+ if (!name || !['set', 'rm'].includes(sub)) die(cliT('Usage: pbpaste | herald secret set <name>  |  herald secret list  |  herald secret rm <name>', '用法  pbpaste | herald secret set <名称>  |  herald secret list  |  herald secret rm <名称>'));
+ if (sub === 'rm') { await api(`/api/cli/secrets/${encodeURIComponent(name)}`, {method: 'DELETE'}); console.log(cliT(`Removed ${name}`, `已删除 ${name}`)); return; }
  const value = (await readStdin()).trim();
- if (!value) die('Nothing on stdin. Copy the key, then: pbpaste | herald secret set ' + name);
+ if (!value) die(cliT('Nothing on stdin. Copy the key, then: pbpaste | herald secret set ', "标准输入为空。复制密钥后运行 pbpaste | herald secret set ") + name);
  const r = await api('/api/cli/secrets', {method: 'POST', body: {name, field, value}});
- console.log(`Stored ${r.name}${r.missing.length ? ` (still empty: ${r.missing.join(', ')})` : ''}`);
+ console.log(cliT(`Stored ${r.name}${r.missing.length ? ` (still empty: ${r.missing.join(', ')})` : ''}`, `已保存 ${r.name}${r.missing.length?'（尚未填写 '+r.missing.join('、')+'）':''}`));
 }};
-commands.version = {tier: 'visitor', group: 'account', summary: 'CLI version and release date', run: async () => console.log(VERSION_LABEL)};
-commands.changelog = {tier: 'visitor', group: 'account', summary: 'What changed in each CLI release', detail: () => [
- 'Usage: herald changelog [--all]', '', 'The latest releases (all of them with --all). Also on the web: ' + releaseServer + '/cli'],
+commands.version = {tier: 'visitor', group: 'account', summary: cliT('CLI version and release date', "查看 CLI 版本与发布日期"), run: async () => console.log(VERSION_LABEL)};
+commands.changelog = {tier: 'visitor', group: 'account', summary: cliT('What changed in each CLI release', "查看各版本更新内容"), detail: () => [
+ cliT('Usage: herald changelog [--all]', "用法  herald changelog [--all]"), '', cliT('The latest releases (all of them with --all). Also on the web: ', "默认显示最近的版本，加 --all 查看完整记录。也可访问 ") + releaseServer + '/cli'],
  run: async rest => { console.log(await changelogText(rest.includes('--all') ? '' : 'latest')); }};
-commands.help = {tier: 'visitor', group: 'account', summary: 'This index; herald help <command> for one command', run: async rest => {
+commands.help = {tier: 'visitor', group: 'account', summary: cliT('This index; herald help <command> for one command', "显示帮助目录，用 herald help <命令> 查看详情"), run: async rest => {
  // Help shows what this account's tier can use; the owner may have changed the tier since sign-in, so ask again.
  if (!rest[0]) { console.log(helpText(cfg.role)); return; }
  const h = commandHelp(rest[0], cfg.role);
  if (h) { console.log(h); return; }
- const s = suggest(rest[0]); die(`No help for ${rest[0]}.${s ? ` Did you mean ${s}?` : ''} Run herald help for every command.`, 2);
+ const s = suggest(rest[0]); die(cliT(`No help for ${rest[0]}.${s ? ` Did you mean ${s}?` : ''} Run herald help for every command.`, `没有 ${rest[0]} 的帮助。${s ? '你要查的是 '+s+' 吗？' : ''}用 herald help 查看全部命令。`), 2);
 }};
 
 const ALIASES = {'--version': 'version', '-v': 'version', '--help': 'help', '-h': 'help'};
@@ -707,7 +736,7 @@ async function loadClient() {
   }
  } catch (error) {
   // Forget the key only when Herald itself says it is gone (a gateway page or a pending account keeps it).
-  if (error.fromHerald && (error.code === 401 || error.code === 403 && /disabled/i.test(error.message))) {
+  if (error.fromHerald && (error.code === 401 || error.code === 403 && /disabled|已停用/i.test(error.message))) {
    forgetAccount();
    save(cfg);
    if (chosen === 'help') return;
@@ -720,7 +749,7 @@ async function loadClient() {
   save(cfg);
  }
  if (!trusted || !me.scripts?.length) return;
- const context = {commands, helpTopics, cliExtras, whoamiParts, api, die, parse, human, sha256Of, upload, follow, server, cfg, sleep,
+ const context = {locale, cliT, commands, helpTopics, cliExtras, whoamiParts, api, die, parse, human, sha256Of, upload, follow, server, cfg, sleep,
   save, readStdin, short, when, at, only, join, basename, readFileSync, writeFileSync, existsSync, statSync, mkdirSync,
   createHash, spawn, unlinkSync, createWriteStream, renameSync, Readable, pipeline};
  // Approved deployment extensions run with the same local rights as the installed CLI, in memory for this command.
@@ -734,7 +763,7 @@ async function loadClient() {
 if (HELP_DUMP) {
  // The page shows a friend's view: their extension scripts, registered as loadClient would, then every help text.
  const scripts = JSON.parse(readFileSync(HELP_DUMP, 'utf8'));
- const context = {commands, helpTopics, cliExtras, whoamiParts, api, die, parse, human, sha256Of, upload, follow, server, cfg, sleep,
+ const context = {locale, cliT, commands, helpTopics, cliExtras, whoamiParts, api, die, parse, human, sha256Of, upload, follow, server, cfg, sleep,
   save, readStdin, short, when, at, only, join, basename, readFileSync, writeFileSync, existsSync, statSync, mkdirSync,
   createHash, spawn, unlinkSync, createWriteStream, renameSync, Readable, pipeline};
  for (const script of scripts) {
@@ -756,12 +785,12 @@ if (!['logout', 'changelog'].includes(chosen) && cfg.seenVersion !== VERSION) {
  if (from) { const t = await changelogText(from).catch(() => ''); if (t.trim()) console.error(t.trim() + '\n'); }
 }
 if (!Object.hasOwn(commands, chosen)) {
- if (cfg.key && selected !== releaseServer) die('Extension commands require a CLI installed from the selected server.', 2);
- const g = suggest(cmd); die(`Unknown command: ${cmd}${g ? `. Did you mean herald ${g}?` : ''}\nRun herald help for every command.`, 2); }
+ if (cfg.key && selected !== releaseServer) die(cliT('Extension commands require a CLI installed from the selected server.', "要使用扩展命令，请从当前服务器安装 CLI。"), 2);
+ const g = suggest(cmd); die(cliT(`Unknown command: ${cmd}${g ? `. Did you mean herald ${g}?` : ''}\nRun herald help for every command.`, `未知命令 ${cmd}。${g?'你要运行 herald '+g+' 吗？':''}\n用 herald help 查看全部命令。`), 2); }
 // herald <command> --help: the command's help page. (An extension command may still pass --help on to its server.)
 if (chosen !== 'help' && (rest[0] === '--help' || rest[0] === '-h')) { console.log(commandHelp(chosen, cfg.role)); process.exit(0); }
 const need = commandTier(commands[chosen]);
 if (cfg.key && rank(tierOf(cfg.role)) < rank(need)) {
- die(`herald ${chosen} needs a${need === 'owner' ? 'n owner' : ' friend'} account; yours is ${TIER_NAME[tierOf(cfg.role)] || 'unknown'}${need === 'friend' ? ' (ask the owner to upgrade it)' : ''}. See herald help.`, 2);
+ die(cliT(`herald ${chosen} needs a${need === 'owner' ? 'n owner' : ' friend'} account; yours is ${TIER_NAME[tierOf(cfg.role)] || 'unknown'}${need === 'friend' ? ' (ask the owner to upgrade it)' : ''}. See herald help.`, `herald ${chosen} 需要${TIER_NAME[need]}账号，你当前的级别是${TIER_NAME[tierOf(cfg.role)] || '未知'}。详情见 herald help。`), 2);
 }
 await commands[chosen].run(rest);

@@ -1,3 +1,4 @@
+import {t as text} from '../i18n/context.ts';
 import {teamContext} from '../team/context.ts';
 import {authorizedWork, requestSource, sourceOf, taskOrigin} from './authority.ts';
 export {authorizedWork, taskOrigin} from './authority.ts';
@@ -33,7 +34,7 @@ export const valueOnly = (b: any) => (b?.action === 'settings' && !['ownerAliase
 /** The same parts as words for prompts and refusals: "action=settings、limits 的数值、friend op=gpus/daily". */
 export function memberValueText() {
  const ext = memberValueLabels();
- return ['action=settings', ...ext.actions, `friend op=${[...ext.friendOps, 'daily'].join('/')}`].join('、');
+ return ['action=settings', ...ext.actions, `friend op=${[...ext.friendOps, 'daily'].join('/')}`].join(text(', ', '、'));
 }
 /** owner_config parts a request the owner approved may use: read, check, try and propose an extension. Putting one in
  *  still waits for his yes to the exact files (requireApproval), as for his own tasks. */
@@ -52,28 +53,46 @@ export const ownerApprovedConfig = (b: any) => b?.action === 'secret'
 /** capability → the reason it is refused for this task (string), or null when allowed. */
 export const CAPABILITIES: Record<string, Capability> = {
  // ---- Herald's own settings (owner_config)
- 'config.change': {who: '本人；主公司成员只能改数值；本人批准过的请求能提交扩展/管理凭据(define,list,save)/调扩展本人动作', check: (t, c) => !authorizedWork(t) ? '只有已授权工作可以修改设置' : ownerSpoke(t) || (ownerApproved(t) && ownerApprovedConfig(c.body)) || (memberConfig(t) && valueOnly(c.body)) ? null
+ 'config.change': {
+  get who() { return text('The owner. Members of the primary organization can change values only. Approved requests can propose extensions, manage credentials (define, list, save) and use extension owner actions.', '本人；主公司成员只能改数值；本人批准过的请求能提交扩展/管理凭据(define,list,save)/调扩展本人动作'); },
+  check: (t, c) => !authorizedWork(t) ? '只有已授权工作可以修改设置' : ownerSpoke(t) || (ownerApproved(t) && ownerApprovedConfig(c.body)) || (memberConfig(t) && valueOnly(c.body)) ? null
   : memberConfig(t) ? `主公司成员只能改设置数值（${memberValueText()}）；规则、批准、账号、凭据只有${OWNER}本人能改`
   : ownerApproved(t) && c.body?.action === 'extension' ? `${OWNER}批准过的请求只能用 extension 的 ${EXTENSION_PROPOSE.join(' / ')}；其余由他本人发起`
   : ownerApproved(t) && c.body?.action === 'secret' ? `${OWNER}批准过的请求只能用 secret 的 ${SECRET_APPROVED_OPS.join(' / ')}；删除仍由他本人发起`
   : `只有${OWNER}本人发起的任务能修改 ${AGENT} 的设置；别人转述的不算`},
  // ---- messages and wakes
- 'message.send': {who: '除知识整理轮以外的任务', check: t => t.mode === 'distill' ? '整理知识轮不发消息' : null},
- 'message.otherChat': {who: '本人授权的工作', check: t => ownerReleased(t) ? null : '只有本人授权的工作可以向其他群发消息'},
- 'message.disclose': {who: '目标聊天的受众能看到本任务读过的全部资料，或本人授权的工作', check: (t, c) => ownerSeat(c.target) || ownerReleased(t) || disclosable(t, c.target) ? null
+ 'message.send': {
+  get who() { return text('All tasks except knowledge distillation', '除知识整理轮以外的任务'); },
+  check: t => t.mode === 'distill' ? '整理知识轮不发消息' : null},
+ 'message.otherChat': {
+  get who() { return text('Work authorized by the owner', '本人授权的工作'); },
+  check: t => ownerReleased(t) ? null : '只有本人授权的工作可以向其他群发消息'},
+ 'message.disclose': {
+  get who() { return text('Recipients with access to everything the task read, or work authorized by the owner', '目标聊天的受众能看到本任务读过的全部资料，或本人授权的工作'); },
+  check: (t, c) => ownerSeat(c.target) || ownerReleased(t) || disclosable(t, c.target) ? null
   : '本任务读过该群受众以外的资料（其他公司或私人信息），不能发到这个群；可以发给本人（to=owner）'},
- 'wake.schedule': {who: '工作任务', check: t => authorizedWork(t) ? null : '只读问答不能安排后续唤醒；请对方提交工作请求'},
- 'usage.read': {who: '本人、全局群、看板、私人场景', check: t => { const o = origin(t); return requestSource(t) !== 'overheard' && (ownerSpoke(t) || o.globalGroup || (t.space_id === 'private' && o.platform !== 'web')) ? null : '用量统计只在本人发起或主公司群中提供'; }},
+ 'wake.schedule': {
+  get who() { return text('Work tasks', '工作任务'); },
+  check: t => authorizedWork(t) ? null : '只读问答不能安排后续唤醒；请对方提交工作请求'},
+ 'usage.read': {
+  get who() { return text('The owner, global groups, the dashboard and private spaces', '本人、全局群、看板、私人场景'); },
+  check: t => { const o = origin(t); return requestSource(t) !== 'overheard' && (ownerSpoke(t) || o.globalGroup || (t.space_id === 'private' && o.platform !== 'web')) ? null : '用量统计只在本人发起或主公司群中提供'; }},
  // ---- knowledge library
  // Q&A too: a correction given in a question round has to reach the library before the session rotates.
- 'knowledge.write': {who: '工作、问答和知识整理轮（旁听和测试除外）', check: t => !['work', 'distill', 'qa'].includes(t.mode) || requestSource(t) === 'overheard' ? '旁听轮不直接改知识库；要点写到 /session/notes.md，会话结束后会自动整理进知识库'
+ 'knowledge.write': {
+  get who() { return text('Work, questions and knowledge distillation, excluding listening and tests', '工作、问答和知识整理轮（旁听和测试除外）'); },
+  check: t => !['work', 'distill', 'qa'].includes(t.mode) || requestSource(t) === 'overheard' ? '旁听轮不直接改知识库；要点写到 /session/notes.md，会话结束后会自动整理进知识库'
   : origin(t).test || (t.mode === 'distill' && sessionContainsTest(t.session_key)) ? '此会话含功能测试，测试内容不写进知识库' : null},
- 'knowledge.delete': {who: '知识整理轮或本人授权的工作', check: t => t.mode === 'distill' || ownerReleased(t) ? null : '只有整理知识轮或本人授权的工作可以删除页面'},
+ 'knowledge.delete': {
+  get who() { return text('Knowledge distillation or work authorized by the owner', '知识整理轮或本人授权的工作'); },
+  check: t => t.mode === 'distill' || ownerReleased(t) ? null : '只有整理知识轮或本人授权的工作可以删除页面'},
  // ---- writes through tools (extension tools, git, GitLab, GitHub, Feishu)
  // Members' work where the owner turned it on (delegated) writes like work he approved: pushes,
  // GitHub/GitLab writes, dev servers. What is risky one by one (merges, default branches, deletions, paid compute,
  // contest submissions) still waits for his yes in approvals.ts or the extension's own check.
- 'tool.write': {who: '已授权的工作（含成员直接发起的日常工作）', check: t => authorizedWork(t) ? null : `写操作只在已授权工作中执行；用 request_work 提交给${OWNER}`},
+ 'tool.write': {
+  get who() { return text('Authorized work, including routine tasks requested directly by members', '已授权的工作（含成员直接发起的日常工作）'); },
+  check: t => authorizedWork(t) ? null : `写操作只在已授权工作中执行；用 request_work 提交给${OWNER}`},
 };
 
 /** Adds a channel's or an extension's own capabilities to the table (e.g. channels/feishu/capabilities.ts); a name

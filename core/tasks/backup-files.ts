@@ -1,3 +1,4 @@
+import {t as tr} from '../i18n/context.ts';
 import {lstatSync, readdirSync} from 'node:fs';
 import {join} from 'node:path';
 
@@ -16,7 +17,7 @@ const managed = new Set([
 export function checkBackupPath(entry: string) {
  if (typeof entry !== 'string' || entry.startsWith('-') || entry.includes('\0') ||
      entry.split('/').some(part => !part || part === '.' || part === '..')) {
-  throw new Error(`备份数据路径必须是数据目录内的相对路径：${entry}`);
+  throw new Error(tr("Backup paths must be relative to the data directory: {entry}", "备份数据路径必须是数据目录内的相对路径：{entry}", {entry}));
  }
 }
 /** Files to pass to tar without dereferencing links such as ext/core (the deployed SDK). */

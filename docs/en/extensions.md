@@ -103,7 +103,7 @@ pnpm start
 
 Open `/#/team-portal` in a development instance after signing in. The template adds a page, a protected `GET /api/team-portal/summary` endpoint and a versioned summary service. It counts only the spaces visible to the signed-in user. Import `@herald/sdk` on the server and `@herald/sdk/web` in the dashboard. The host resolves the modules to its own registry, database and React instance. Existing `#herald/sdk`, `@herald/web-sdk` and in-tree relative imports still work.
 
-The check command validates the manifest, compatibility, syntax and types without starting the plugin. For editor support, run `pnpm install` in the generated project. For an existing project, run `node scripts/sdk.mjs pack ../team-portal/vendor`, then install with `pnpm add -D ./vendor/herald-sdk-0.2.1.tgz`. The archive contains declarations and package metadata. The running host supplies the implementation. Rebuild the package when upgrading the host. Keep SDK imports and React external in your bundler.
+The check command validates the manifest, compatibility, syntax and types without starting the plugin. For editor support, run `pnpm install` in the generated project. For an existing project, run `node scripts/sdk.mjs pack ../team-portal/vendor`, then install with `pnpm add -D ./vendor/herald-sdk-0.2.2.tgz`. The archive contains declarations and package metadata. The running host supplies the implementation. Rebuild the package when upgrading the host. Keep SDK imports and React external in your bundler.
 
 Use the same `HERALD_EXTENSIONS` when building and starting. It accepts a single plugin or a parent directory containing trusted plugins. The server loads `index.ts`, `index.mjs` or `index.js` in that order. The web entry may be `web/index.tsx`, `.jsx`, `.mjs` or `.js`. Rebuild after changing dashboard code. Only install trusted code, since extensions run in the control process.
 
@@ -124,6 +124,45 @@ export function visibleCount(actor: Actor) {
 ```
 
 See `tests/external-sdk.test.mjs` for the complete external-project build and route checks and `tests/sdk-backend.test.mjs` for events, lifecycle, identity and rollback.
+
+### 2.5 Localizing an extension
+
+Add `"requiresSdk": ["i18n"]` to `extension.json`. Both `@herald/sdk` and `@herald/sdk/web` export the `Locale` type (`'en' | 'zh-CN'`), `getLocale()`, `t`, `translate` and `createTranslator`. Put English first and Simplified Chinese second. Keep the same named placeholders in both strings. Translate at the point of use so each request or render gets the current language.
+
+```ts
+import {createTranslator, localeForTask, withLocale} from '@herald/sdk';
+
+const tr = createTranslator({
+  ready: ['Report ready for {name}', '{name} 的报告已就绪'],
+} as const);
+
+export function reportNotice(task: Parameters<typeof localeForTask>[0], name: string) {
+  return withLocale(localeForTask(task), () => tr('ready', {name}));
+}
+```
+
+For a single message, call `t('Hello, {name}', '你好，{name}', {name})`. To choose a language explicitly, call `translate('en', 'Saved', '已保存')`. On the server, `withLocale(locale, fn)` scopes the language to a callback, including asynchronous work. Use `localeForUser(userId)`, `localeForSpace(spaceId)`, `localeForOrigin(origin, spaceId)` or `localeForTask(task)` according to the destination. To set a web thread’s reply preference after checking the caller, use `webChat.updateThread(actor, id, {replyLocale: 'en'})`. Pass `null` to restore inheritance.
+
+Both `defineExtension` and `defineWebExtension` accept a `locales` object. Register the messages in each entry point that needs them. Use `extensionText('team-portal', 'pending', {count: 3})` to look up a message by extension name. In React, `useLocale()` returns the current language and `useExtensionText(name)` updates translated text when the user changes it.
+
+```tsx
+import {defineWebExtension, useExtensionText} from '@herald/sdk/web';
+
+function Status() {
+  const text = useExtensionText('team-portal');
+  return <p>{text('pending', {count: 3})}</p>;
+}
+
+export default defineWebExtension({
+  locales: {
+    en: {pending: 'Pending reviews: {count}'},
+    'zh-CN': {pending: '待审核 {count} 项'},
+  },
+  sidebarWidgets: [Status],
+});
+```
+
+Use the extension’s manifest name for lookups. A missing Chinese translation falls back to English. A key absent from the English catalog displays as the key. Keep user content, identifiers and API values unchanged.
 
 ## 3. Folder layout
 
@@ -427,8 +466,17 @@ Call `requireApproval` **before the first `await` in `run`**. Only the synchrono
 
 - Read another scene's private data (another company's documents, the owner's private material)? Call `taint(w.task_id, [sceneId])`, or the kernel does not know the task touched it and may deliver its answer somewhere that must not see it.
 - Guest tasks may call only tools whose `audience` includes `'guest'`. Narrow further in `run` (only that user's jobs, only some commands): `w.task.space_id === 'guest'` and `cliUserOf(w.task)` tell you who it is.
-- Webhook tasks may call no extension tool at all ([permissions.md](permissions.md#the-webhook-fence-hookts)).
+- Webhook tasks may use only the receiving extension’s explicit `hookOnly` tools.
 - "Who may" decisions go through `can()` / `must()`, never through your own parsing of `origin`.
+
+
+### Tools for authenticated inbound events
+
+Require `hooks.tools` in the extension manifest. Set `hookOnly: true` on an extension tool to restrict it to running tasks from that extension's verified webhook. Pass a stable connection ID as the fourth argument to `hookOrigin` for multiple receivers. Verify the upstream signature, recipient, sender and event before creating a task.
+
+While a receiver is starting or stopped, webhook requests return HTTP 503 with a Retry-After header. The task tool list contains the permitted core tools and the receiver’s own event tools. Authorization is checked again at invocation.
+
+In the handler, look up the event using the task ID. Recheck its active binding and derive the reply destination on the server. Do not accept a caller-selected connection or recipient for a reply. The ordinary audience and write checks still apply. No other extension tools or routes are granted. See [MCP sources](mcp.md) for native servers and [pending decisions](decisions.md) for owner approvals.
 
 ### 7.6 `McpTool`
 
@@ -511,20 +559,52 @@ Declare `web.chat-aside` in `extension.json` under `requiresSdk` to require the 
 `threadId` and `spaceId` identify the chat and its workspace. Use `canWrite` to hide editing controls for read-only chats. Extension routes must check thread access for the authenticated caller. Calling `onClose()` more than once is safe. Closing the panel returns focus to the toggle.
 
 ```tsx
-import {defineWebExtension} from '@herald/sdk/web';
+import {defineWebExtension, t} from '@herald/sdk/web';
 
 export default defineWebExtension({
   slots: {
     chatAside: ({threadId, spaceId, canWrite, onClose}) => (
       <section>
         <p>{spaceId} / {threadId}</p>
-        {!canWrite && <p>Read only</p>}
-        <button type="button" onClick={onClose}>Done</button>
+        {!canWrite && <p>{t('Read only', '只读')}</p>}
+        <button type="button" onClick={onClose}>{t('Done', '完成')}</button>
       </section>
     ),
   },
 });
 ```
+
+### Conditional slots and lazy loading
+
+Declare `web.conditional-slots` in the manifest’s `requiresSdk` to use a component or a `{component, visible}` descriptor in any named slot. The host calls `visible(state, context)` synchronously with the current account’s `AppState` and the slot context. Omitting the predicate shows the slot. Returning false or throwing hides it. Keep predicates pure and use existing state. Put requests and React hooks inside the component. Server routes must authorize each request.
+
+| Slot | Context fields |
+|---|---|
+| `overview`, `topbarRight`, `sidebarFooter` | Empty object |
+| `sceneHeader`, `sceneBody` | `spaceId` |
+| `channelSetup` | `spaceId`, `channel` |
+| `chatAside` | `threadId`, `spaceId`, `shared`, `canWrite` |
+
+Put heavy views in separate modules and use React’s `lazy` to load them on demand. Each slot has its own loading and render-error boundary so the rest of the dashboard stays interactive. This example shows pending items in writable, non-shared chats for the owner.
+
+```tsx
+import {lazy} from 'react';
+import {defineWebExtension} from '@herald/sdk/web';
+
+export default defineWebExtension({
+  slots: {
+    chatAside: {
+      visible: (state, chat) => state.actor?.role === 'owner' && !chat.shared && chat.canWrite,
+      badge: (state, chat) => state.tasks.filter(task =>
+        task.space_id === chat.spaceId && task.status === 'awaiting_approval'
+      ).length,
+      component: lazy(() => import('./Pending')),
+    },
+  },
+});
+```
+
+The default export of `Pending.tsx` receives `ChatAsideProps`. While the panel is closed, the host sums positive integer counts from `badge(state, context)` for visible slots and displays `99+` above 99. Invalid counts and thrown errors are ignored. Both callbacks receive a `ChatAsideContext`. When all slots are hidden the panel and toggle disappear. Use `visible` for conditional display. A component returning null still occupies a slot.
 
 ## 10. CLI parts: `cli.mjs` and `cli.owner.mjs`
 
@@ -733,7 +813,7 @@ Components import only `../../core/sdk.ts`; code running in its own process (a h
 | `taskAudience` | `(task) => Audience` | `guest`, `owner` or `member`. |
 | `tierOf` | `(user) => CliTier` | `owner`, `friend` or `visitor`. |
 | `taskOrigin` | `(t) => any` | The parsed origin (`{}` when unreadable). |
-| `hookOrigin` / `fromHook` | `(extension, sender: {id, name?}, ref) => object` / `(origin) => boolean` | Origin for a webhook's task ([integrations.md](integrations.md)). |
+| `hookOrigin` / `fromHook` | `(extension, sender: {id, name?}, ref, connection?) => object` / `(origin) => boolean` | Origin for a webhook's task ([integrations.md](integrations.md)). |
 | `disclosable` | `(task, origin = task's own) => boolean` | The destination's audience may see everything the task read. |
 | `taint` | `(taskId, labels: (string \| null \| undefined)[]) => void` | Mark data the task read. |
 | `readableScopes` / `writableScopes` | `(space) => string[]` / `(t) => string[]` | Knowledge library scopes. |

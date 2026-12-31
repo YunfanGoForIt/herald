@@ -1,6 +1,7 @@
 // The owner's side of a chat: token and usage reports, trivial messages (greetings and acks get a reaction, not a
 // run), owner commands (/状态, /新会话, /批准 …) and deciding a waiting request (decide).
 // Part of the collab facade (collab.ts).
+import {t as tr, getLocale, translate, localeForOrigin} from '../i18n/server.ts';
 import {channelOf} from '../channel.ts';
 import {db, getSetting, event, now, collabSettings, rotateSession} from '../store.ts';
 import {allHarnesses, harnessDown, harnessOf, harnessOrder, limitedUntil, mainHarness} from '../harness.ts';
@@ -31,10 +32,10 @@ export function tokenStats(sinceIso:string){
  }
  return {runs,input,cacheWrite,cacheRead,output,total:input+cacheWrite+cacheRead+output,cacheHitRate:cacheHitRate(input,cacheWrite,cacheRead),apiEquivalentUsd:cents(usd),maxContext};
 }
-const USAGE_NOTES=[
- 'tokens 含缓存读取；cacheRead 按 API 价约为新输入的 1/10',
- 'apiEquivalentUsd 是按 API 价折算的参考值；Claude Code 走订阅，不按 token 计费',
- '订阅剩余额度无法在服务器读取，需在 claude.ai 设置 → 用量查看',
+const usageNotes=()=>[
+ tr('Token counts include cache reads. Cache reads cost roughly one tenth of fresh input at API rates.','tokens 含缓存读取；cacheRead 按 API 价约为新输入的 1/10'),
+ tr('apiEquivalentUsd estimates API costs. Claude Code uses a subscription.','apiEquivalentUsd 是按 API 价折算的参考值；Claude Code 走订阅，不按 token 计费'),
+ tr('Check Settings → Usage on claude.ai for your remaining subscription quota.','订阅剩余额度无法在服务器读取，需在 claude.ai 设置 → 用量查看'),
 ];
 // Detailed usage for the usage tool: totals, per day (local time) and per space/mode.
 export function usageReport(days:number){
@@ -47,7 +48,7 @@ export function usageReport(days:number){
    const u=JSON.parse(r.usage),t=u.total||{};
    const n=runTokens(t);
    const day=localTime(r.updated,10);
-   const kind=JSON.parse(r.origin||'{}').implicit?'旁听':r.mode;
+   const kind=JSON.parse(r.origin||'{}').implicit?tr('Listening','旁听'):r.mode;
    for(const [map,key] of [[byDay,day],[bySpace,`${r.space_id}/${kind}`]] as any){
     const b=map[key]??={runs:0,tokens:0,output:0,cacheRead:0,usd:0};
     b.runs++;
@@ -58,15 +59,15 @@ export function usageReport(days:number){
    }
   }catch{}
  }
- return {days,since,total,byDay,bySpace,notes:USAGE_NOTES};
+ return {days,since,total,byDay,bySpace,notes:usageNotes()};
 }
 
 // ---- Trivial messages ----
 
 // Greetings, thanks, praise and plain acknowledgements get a reaction, not a model run. trivialKind says which:
 // 'ack' (收到/好的/ok: Feishu reacts Get) or 'social' (greetings, thanks, praise: 红心眼), null when it needs a reply.
-const ACK='ok|okay|好的?|好嘞|好滴|行|可以|收到|了解|明白|知道了|嗯+|哦+|噢+|\\+1|get|gotit|roger|没问题';
-const SOCIAL=`你好|您好|hi|hello|hey|嗨|哈喽|在吗|在不在|在么|早|早上好|早安|午安|晚上好|晚安|谢谢|谢啦|多谢|感谢|辛苦了?|thanks|thankyou|thx|ty|哈+|赞|好赞|牛|牛逼|nb|厉害|666|太?棒了?|真棒|好棒|优秀|太强了?|绝了|爱了|nice|great|awesome|cool|啊|呀|啦|了|你|${esc(AGENT.toLowerCase())}`;
+const ACK='ok|okay|understood|noted|noproblem|好的?|好嘞|好滴|行|可以|收到|了解|明白|知道了|嗯+|哦+|噢+|\\+1|get|gotit|roger|没问题';
+const SOCIAL=`你好|您好|hi|hello|hey|goodmorning|goodafternoon|goodevening|goodnight|嗨|哈喽|在吗|在不在|在么|早|早上好|早安|午安|晚上好|晚安|谢谢|谢啦|多谢|感谢|辛苦了?|thanks|thankyou|thx|ty|哈+|赞|好赞|牛|牛逼|nb|厉害|666|太?棒了?|真棒|好棒|优秀|太强了?|绝了|爱了|nice|great|awesome|cool|啊|呀|啦|了|你|${esc(AGENT.toLowerCase())}`;
 const ACK_RX=new RegExp(`^(?:${ACK})+$`);
 const SOCIAL_RX=new RegExp(`^(?:${SOCIAL}|${ACK})+$`);
 // The last six SOCIAL entries (啊 呀 啦 了 你 and the agent's name) are fillers: a message of fillers alone is not social.
@@ -75,8 +76,8 @@ const SOCIAL_WORD=new RegExp(SOCIAL.split('|').slice(0,-6).join('|'));
 // asks nothing and brings no material (results, links, code, errors). Such lines from a bot @-ing Herald started costly
 // tasks that ended [静默]; they get the ack reaction instead. Anything with a question or something to look at still runs.
 const AGENT_ACK_START=/^(?:收到|好的|明白|了解|知悉|已收到|ok|okay|roger|got it)[。！!，,：:\s]/i;
-const AGENT_ASKS=/[？?]|吗|呢|是否|能否|可否|请|麻烦|帮(?:我|忙)|需要你|你来|你看|你现在|咱们|来[，,]/;
-const AGENT_MATERIAL=/https?:\/\/|```|`[^`]+`|\d+\/\d+|报错|失败|根因|原因是|结论[：:]|结果[：:]|发现|附件|更正|我定|决定|[一二三][、.]|①/;
+const AGENT_ASKS=/[？?]|吗|呢|是否|能否|可否|请|麻烦|帮(?:我|忙)|需要你|你来|你看|你现在|咱们|来[，,]|\b(?:please|could you|can you|would you|help me|need you)\b/i;
+const AGENT_MATERIAL=/https?:\/\/|```|`[^`]+`|\d+\/\d+|报错|失败|根因|原因是|结论[：:]|结果[：:]|发现|附件|更正|我定|决定|[一二三][、.]|①|\b(?:failed|error|failure|results?|findings?|attachment|correction|decided)\b/i;
 const AGENT_ACK_MAX=500;
 function agentStatusLine(text:string){
  const t=text.replace(/<at[^>]*>[^<]*<\/at>/g,'').replace(/^(?:\s*@\S+)+/,'').trim();
@@ -91,7 +92,7 @@ export function trivialKind(text:string,fromAgent=false):'ack'|'social'|null{
  const t=text
   // Ignore stickers and empty attachment placeholders.
   .replace(/<faceType=[^>]*>/g,'')
-  .replace(/\[(空消息|表情|动画表情|贴纸|sticker)\]/gi,'')
+  .replace(/\[(空消息|表情|动画表情|贴纸|sticker|empty message|emoji)\]/gi,'')
   .replace(/@\S+/g,'')
   .replace(names?new RegExp(names,'gi'):/$^/,'')
   .replace(/[\s，。！!？?~～、,.\u{1F300}-\u{1FAFF}☀-➿]/gu,'')
@@ -112,6 +113,10 @@ export function markHandled(rowId:string,how:string){
 // One harness in the /状态 line: its label, whether it is the main one, and why it is unavailable.
 function harnessLabel(id:string,main:string){
  const h=harnessOf(id)!,r=h.ready(),d=harnessDown(id),l=limitedUntil(id);
+ if(getLocale()==='en'){
+  const state=!r.ok?' ('+(r.reason||'not configured')+')':d?' (key rejected, disabled)':l?' (quota resets at '+localTime(l).slice(11,16)+')':'';
+  return h.label+(id===main?' (primary)':'')+state;
+ }
  const state=!r.ok?`（${r.reason||'未配置'}）`:d?'（key 被拒，已停用）':l?`（额度用完，${localTime(l).slice(11,16)} 恢复）`:'';
  return `${h.label}${id===main?'（主）':''}${state}`;
 }
@@ -127,6 +132,13 @@ function statusReport(){
  const extensionExtras=statusLines().map(l=>'\n- '+l).join('');
  const dashboard=String(getSetting('publicUrl',profile.publicUrl)).replace(/\/+$/,'');
  const waiting=(counts.blocked||0)+(counts.awaiting_approval||0);
+ if(getLocale()==='en')return [
+  AGENT+' status',
+  '- Executors: '+harnessLine,
+  '- Tasks: '+(counts.running||0)+' running, '+(counts.queued||0)+' queued, '+(counts.scheduled||0)+' scheduled, '+waiting+' pending. Created in the last 24 hours: '+today.n,
+  '- Unanswered requests in the last 24 hours: '+pending.n+harnessExtras+extensionExtras,
+  'Dashboard: '+dashboard,
+ ].join('\n');
  return [
   `${AGENT} 状态`,
   `- 执行器：${harnessLine}`,
@@ -135,22 +147,24 @@ function statusReport(){
   `看板：${dashboard}`,
  ].join('\n');
 }
-function decisionCommand(head:string,arg:string,space:string){
+function decisionCommand(approve:boolean,arg:string,space:string){
  const t=findPending(space,arg);
- if(!t)return arg?'没有找到对应的待批准请求。':'当前没有唯一的待批准请求，请附上任务 ID 前几位。';
- decide(t,head==='/批准');
- return head==='/批准'?`已批准：${t.title}`:`已拒绝：${t.title}`;
+ if(!t)return arg?tr('No matching request is awaiting approval.','没有找到对应的待批准请求。'):tr('Please include the first few characters of the task ID to identify a pending request.','当前没有唯一的待批准请求，请附上任务 ID 前几位。');
+ decide(t,approve);
+ if(getLocale()==='en')return (approve?'Approved: ':'Rejected: ')+t.title;
+ return approve?`已批准：${t.title}`:`已拒绝：${t.title}`;
 }
 // Owner commands answered by the control service itself, without spending model turns.
 export function ownerCommand(command:string,ctx:{space:string,origin:any,sessionBase:string}){
- const [head,...rest]=command.trim().split(/\s+/);
+ const [commandName,...rest]=command.trim().split(/\s+/);
+ const head=commandName.toLowerCase();
  const arg=rest.join(' ');
  if(['/状态','/用量','/usage','/status'].includes(head))return statusReport();
- if(head==='/新会话'||head==='/reset'){
+ if(head==='/新会话'||head==='/reset'||head==='/new'){
   rotateSession(ctx.sessionBase);
-  return '已为此会话开启新上下文；历史记录与资料保留，可按需检索。';
+  return tr('Started a fresh context. Your history and documents remain available.','已为此会话开启新上下文；历史记录与资料保留，可按需检索。');
  }
- if(head==='/批准'||head==='/拒绝')return decisionCommand(head,arg,ctx.space);
+ if(['/批准','/拒绝','/approve','/reject'].includes(head))return decisionCommand(head==='/批准'||head==='/approve',arg,ctx.space);
  return null;
 }
 function findPending(space:string,prefix:string){
@@ -170,21 +184,22 @@ export function approveRequest(id: string, approvedBy: string) {
   origin=json_set(origin,'$.ownerApproved',json('true'),'$.approvedBy',?,'$.delegated',json('false'))
   WHERE id=? AND (status='awaiting_approval' OR (status IN ('paused','blocked') AND approved IS NULL))`)
   .run(ts, ts, approvedBy, id);
- if (!changed.changes) throw Object.assign(new Error('任务不再等待批准'), {statusCode: 409});
+ if (!changed.changes) throw Object.assign(new Error(tr('This task is no longer awaiting approval.','任务不再等待批准')), {statusCode: 409});
 }
-export function decide(t:any,approve:boolean){
+export function decide(t:any,approve:boolean,approvedBy='owner'){
  if(approve){
-  approveRequest(t.id, 'owner');
-  event('approval','本人已批准任务',t.space_id,t.id);
+  approveRequest(t.id, approvedBy);
+  event('approval',tr('The owner approved the task.','本人已批准任务'),t.space_id,t.id);
   approvedHook?.();
  }else{
-  db.prepare("UPDATE tasks SET status='cancelled',updated=? WHERE id=?").run(now(),t.id);
-  event('task','本人已拒绝请求',t.space_id,t.id);
+  const changed = db.prepare("UPDATE tasks SET status='cancelled',updated=? WHERE id=? AND status='awaiting_approval'").run(now(),t.id);
+  if (!changed.changes) throw Object.assign(new Error(tr('This task is no longer awaiting approval.','任务不再等待批准')), {statusCode:409});
+  event('task',tr('The owner rejected the request.','本人已拒绝请求'),t.space_id,t.id);
  }
  const origin=JSON.parse(t.origin);
  // Announce approvals in the original chat. Keep refusals private.
  if(approve&&channelOf(origin.platform)&&!origin.isPrivate&&origin.chatId){
-  enqueue(origin,`${OWNER}已批准，开始处理。`,{taskId:null,kind:'notice'});
+  enqueue(origin,translate(localeForOrigin(origin,t.space_id),'{owner} approved this request. Work is starting.','{owner}已批准，开始处理。',{owner:OWNER}),{taskId:null,kind:'notice'});
  }
 }
 export const APPROVAL_CODE = /^(批准|同意|通过|ok|approve|approved|yes|拒绝|不同意|驳回|reject|rejected|deny|no)\s*#?([0-9a-f]{6})\s*[。.!！]?$/i;
@@ -195,7 +210,7 @@ export const DECIDE_TASK = /^(批准|同意|拒绝|驳回|approve|reject)\s*#?([
 export const decidesApproval=(text:string)=>{
  const t=text.trim();
  return [APPROVAL_CODE,APPROVAL_QUOTED,DECIDE_PLAIN,DECIDE_TASK,approvalWords,rejectWords].some(rx=>rx.test(t))
-  ||/^\s*(?:批准|同意|通过|拒绝|驳回|不同意|不批准|approve|reject|deny)/i.test(t)||/(?:^|[^0-9a-f])#?[0-9a-f]{6,8}(?:$|[^0-9a-f])/i.test(t);
+  ||/^\s*\/?(?:批准|同意|通过|拒绝|驳回|不同意|不批准|approve|reject|deny)/i.test(t)||/(?:^|[^0-9a-f])#?[0-9a-f]{6,8}(?:$|[^0-9a-f])/i.test(t);
 };
 export const approvalWords=/^(批准|同意|可以|ok|好|行|approve|yes)[。!！]*$/i;
 export const rejectWords=/^(拒绝|不行|不批准|否|no|reject)[。!！]*$/i;

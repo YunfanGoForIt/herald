@@ -1,3 +1,4 @@
+import {t as tr} from './i18n/server.ts';
 // What harnesses add to settings, routes and the dashboard: their settings, relay and dashboard routes, the view of
 // each harness and saving its model connection. Part of the harness facade (harness.ts).
 import {mountIsolated} from './isolate.ts';
@@ -68,5 +69,5 @@ export function saveHarnessConnection(id: string, body: any, save: (space: strin
  }
  save('private', h.connection.kind, next);
  clearHarnessDown(id);
- event('config', `本人更新了 ${h.label} 的模型连接`);
+ event('config', tr("The owner updated the model connection for {label}.", "本人更新了 {label} 的模型连接", {label: h.label}));
 }

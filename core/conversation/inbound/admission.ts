@@ -1,4 +1,5 @@
 // Inbound message admission helpers: trivial-ack checks, nudge resolution, approval decisions, burst & ambient batching.
+import {t as tr, getLocale, localeForOrigin, withLocale} from '../../i18n/server.ts';
 import {appendFileSync, mkdirSync} from 'node:fs';
 import {join} from 'node:path';
 import {db, root, credential, event, now, collabSettings} from '../../store.ts';
@@ -11,18 +12,22 @@ import {DECIDE_PLAIN, DECIDE_TASK} from '../owner-commands.ts';
 import type {Channel} from '../../channel.ts';
 
 /** Owner's "批准" to requests waiting in this chat/thread, or "批准 <task id>" anywhere. */
-export function decideHere(plain: string, origin: any): string | null {
+export function decideHere(plain: string, origin: any): {message:string;rejected:boolean} | null {
  const byId = plain.match(DECIDE_TASK);
- const yes = !/^(拒绝|驳回|reject)/i.test(plain);
+ const answer = byId || plain.match(DECIDE_PLAIN);
+ if (!answer) return null;
+ const yes = /^(批准|同意|approve)$/i.test(answer[1]);
  let rows: any[];
  if (byId) rows = db.prepare("SELECT * FROM tasks WHERE status='awaiting_approval' AND id LIKE ?").all(byId[2].toLowerCase() + '%') as any[];
  else if (DECIDE_PLAIN.test(plain)) rows = db.prepare("SELECT * FROM tasks WHERE status='awaiting_approval' AND json_extract(origin,'$.appId')=? AND json_extract(origin,'$.chatId')=? "
   + "AND coalesce(json_extract(origin,'$.threadId'),'')=? ORDER BY created").all(origin.appId, origin.chatId, origin.threadId || '') as any[];
  else return null;
  if (!rows.length) return null;
- if (rows.length > 1) return `这里有 ${rows.length} 条请求等批准，回「${yes ? '批准' : '拒绝'} 编号」：\n${rows.map(t => `${t.id.slice(0, 8)} ${t.title}`).join('\n')}`;
+ if (rows.length > 1) return {rejected:false,message:getLocale()==='en'
+  ? `${rows.length} requests are pending. Reply with “${yes?'approve':'reject'} ID”.\n${rows.map(t=>`${t.id.slice(0,8)} ${t.title}`).join('\n')}`
+  : `这里有 ${rows.length} 条请求等批准，回「${yes ? '批准' : '拒绝'} 编号」：\n${rows.map(t => `${t.id.slice(0, 8)} ${t.title}`).join('\n')}`};
  decide(rows[0], yes);
- return `${yes ? '已批准' : '已拒绝'}：${rows[0].title}`;
+ return {rejected:!yes,message:(yes?tr('Approved: ','已批准：'):tr('Rejected: ','已拒绝：'))+rows[0].title};
 }
 
 /** Owner refusal in a group is acknowledged only by reaction so nobody else sees "已拒绝". */
@@ -41,8 +46,8 @@ export function nudged(appId: string, m: Inbound) {
 }
 
 const THANKS_ONLY_RE = /^(?:谢谢|谢啦|多谢|感谢|辛苦了?|thanks|thank\s*you|thx|ty)[！!。~～\s]*$/i;
-const GREETING_START_RE = /^(?:你好|您好|hi|hello|hey|嗨|哈喽|在吗|在不在|在么|早|早上好|早安|午安|晚上好|晚安)/i;
-const BOT_QUESTION_RE = /[？?]|要不要|是否|需要吗|可以吗|行吗|回复|确认|告诉我/;
+const GREETING_START_RE = /^(?:你好|您好|hi|hello|hey|good\s*(?:morning|afternoon|evening|night)|嗨|哈喽|在吗|在不在|在么|早|早上好|早安|午安|晚上好|晚安)/i;
+const BOT_QUESTION_RE = /[？?]|要不要|是否|需要吗|可以吗|行吗|回复|确认|告诉我|\b(?:please reply|confirm|tell me)\b/i;
 const QUESTION_WINDOW_MS = 15 * 60e3;
 const REACTED_BYPASS_MS = 10 * 60e3;
 
@@ -87,7 +92,7 @@ export function burstCollect(key: string, item: BurstItem, start: (items: BurstI
  const wait = Math.max(0, Math.min(BURST_QUIET_MS, buf.first + BURST_MAX_MS - Date.now()));
  buf.timer = setTimeout(() => {
   if (bursts.get(key) === buf) bursts.delete(key);
-  void buf.start(buf.items).catch(e => event('error', '连发消息合并失败：' + String(e?.message).slice(0, 200)));
+  void buf.start(buf.items).catch(e => event('error', tr('Could not combine messages: ','连发消息合并失败：') + String(e?.message).slice(0, 200)));
  }, wait);
 }
 
@@ -98,22 +103,25 @@ export async function flushInbound() {
  await Promise.allSettled(pending.map(async ([, buf]) => {
   if (buf.timer) clearTimeout(buf.timer);
   try { await buf.start(buf.items); }
-  catch (e: any) { event('error', '连发消息刷出失败：' + String(e?.message).slice(0, 200)); }
+  catch (e: any) { event('error', tr('Could not flush messages: ','连发消息刷出失败：') + String(e?.message).slice(0, 200)); }
  }));
 }
 
 const HOUR_MS = 3600e3;
 const BUDGET_EVENT = '其他 agent 的连续呼叫已达每小时上限，本条只记录不回复';
+const BUDGET_EVENT_EN = 'Hourly limit for agent requests reached. Message recorded without replying.';
 
 export function budgetDrop(channel: Channel, c: any, m: Inbound, row: any, configSpace: string) {
  const since = new Date(Date.now() - HOUR_MS).toISOString();
- const told = db.prepare("SELECT 1 FROM events WHERE kind='collab' AND message=? AND created>? LIMIT 1").get(`${BUDGET_EVENT}（${m.chatId}）`, since);
- event('collab', `${BUDGET_EVENT}（${m.chatId}）`, configSpace);
+ const zh = `${BUDGET_EVENT}（${m.chatId}）`, en = `${BUDGET_EVENT_EN} (${m.chatId})`;
+ const told = db.prepare("SELECT 1 FROM events WHERE kind='collab' AND message IN (?,?) AND created>? LIMIT 1").get(zh,en,since);
+ event('collab',tr(en,zh),configSpace);
  markHandled(row.id, 'budget');
  void channel.react?.(c, m.messageId);
  if (told) return;
  const where = chatContext(c.appId, m.chatId, now()).chatName || m.chatId;
- notifyOwner(`群「${where}」里其他 agent（${m.senderName || m.senderId}）这一小时找 ${AGENT} 的次数到了上限，之后的 agent 消息先不处理，下个小时恢复。群里没有发提示。要放宽就说一声（设置 botRepliesPerHour，现在是 ${collabSettings().botRepliesPerHour}）。`);
+ const ownerLocale=localeForOrigin({ownerDM:true,isPrivate:true},configSpace);
+ notifyOwner(ownerLocale==='en' ? `The agent ${m.senderName||m.senderId} reached the hourly limit of ${collabSettings().botRepliesPerHour} calls to ${AGENT} in “${where}”. Agent replies resume next hour. No notice was sent to the group. You can adjust botRepliesPerHour.` : `群「${where}」里其他 agent（${m.senderName || m.senderId}）这一小时找 ${AGENT} 的次数到了上限，之后的 agent 消息先不处理，下个小时恢复。群里没有发提示。要放宽就说一声（设置 botRepliesPerHour，现在是 ${collabSettings().botRepliesPerHour}）。`);
 }
 
 export function archiveMessage(space: string, channel: Channel, c: any, m: Inbound) {
@@ -159,7 +167,7 @@ export function ambientCollect(configSpace: string, channel: Channel, c: any, m:
  const wait = delay ?? Math.max(0, Math.min(AMBIENT_QUIET_MS, b.first + AMBIENT_MAX_WAIT_MS - Date.now()));
  b.timer = setTimeout(() => {
   if (ambientBuf.get(k) === buf) ambientBuf.delete(k);
-  void ambientFire(buf).catch(e => event('error', '旁听合并失败：' + String(e?.message).slice(0, 200)));
+  void ambientFire(buf).catch(e => event('error', tr('Could not combine group messages:','旁听合并失败：') + String(e?.message).slice(0, 200)));
  }, wait);
  b.timer.unref?.();
 }
@@ -194,10 +202,11 @@ async function ambientFire(b: Buf) {
   ...(admission ? {teamAdmission: admission.delegated ? 'delegated' : 'review', teamUserId: admission.userId} : {}),
   isOwner: last.senderId === c.ownerId, implicit: true, ambient: true,
  };
+ const locale=localeForOrigin(origin,b.space),en=locale==='en';
  const lines = live.map(x => {
-  const tags = `${x.m.senderType === 'app' ? '〔agent〕' : ''}${x.m.threadId ? '〔话题〕' : ''}`;
-  return `- ${x.m.senderName || x.m.senderId}${tags}：${x.m.text.replace(/\s+/g, ' ').slice(0, 300)}`;
+  const tags = en ? (x.m.senderType==='app'?' [agent]':'')+(x.m.threadId?' [thread]':'') : `${x.m.senderType === 'app' ? '〔agent〕' : ''}${x.m.threadId ? '〔话题〕' : ''}`;
+  return `- ${x.m.senderName || x.m.senderId}${tags}${en?': ':'：'}${x.m.text.replace(/\s+/g, ' ').slice(0, 300)}`;
  }).join('\n');
- const id = await taskCreate(space, '旁听：' + last.text.replace(/\s+/g, ' ').slice(0, 60), `群里刚才这几条没有 @ 你、也没提到你：\n${lines}`, 'qa', origin, true);
+ const id = await withLocale(locale,()=>taskCreate(space, (en?'Listening: ':'旁听：') + last.text.replace(/\s+/g, ' ').slice(0, 60), en ? `Recent group messages that did not address or mention you:\n${lines}` : `群里刚才这几条没有 @ 你、也没提到你：\n${lines}`, 'qa', origin, true));
  for (const x of live) db.prepare('UPDATE chat_messages SET task_id=? WHERE id=? AND task_id IS NULL').run(id, x.rowId);
 }

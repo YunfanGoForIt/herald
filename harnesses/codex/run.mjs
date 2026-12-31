@@ -39,7 +39,7 @@ const call = async (path, body) => {
   body: body ? JSON.stringify(body) : undefined,
  });
  const d = await r.json();
- if (!r.ok) throw new Error(d.error || '控制服务请求失败');
+ if (!r.ok) throw new Error(d.error || (task.locale === 'en' ? `Control service request failed` : '控制服务请求失败'));
  return d;
 };
 const checkpoint = (kind, text) => call('/checkpoint', {executor: 'codex', kind, text}).catch(() => {});
@@ -55,7 +55,7 @@ const index = {
 };
 writeFileSync('/session/index.json', JSON.stringify(index, null, 2));
 writeFileSync('/session/continuity.json', JSON.stringify(task.continuity || {}, null, 2));
-if (!existsSync('/session/notes.md')) writeFileSync('/session/notes.md', '# 会话笔记\n\n');
+if (!existsSync('/session/notes.md')) writeFileSync('/session/notes.md', (task.locale === 'en' ? `# Session notes\n\n` : '# 会话笔记\n\n'));
 
 /** A saved Codex session exists: this round resumes it. */
 const resume = existsSync(`${home}/sessions`) && readdirSync(`${home}/sessions`, {recursive: true}).some(f => String(f).endsWith('.jsonl'));
@@ -173,8 +173,8 @@ try {
  const text = existsSync('/tmp/codex-last.txt') ? readFileSync('/tmp/codex-last.txt', 'utf8').trim() : '';
  if (stopping) { process.exitCode = 1; } // stopped (cancel, the liveness patrol): the task's status is already set, not failed
  else if (code !== 0 || !text) {
-  const tail = (stderr || '没有输出').split(task.token).join('[redacted]').slice(-1200);
-  await call('/failure', {error: `Codex 未完成本轮（退出码 ${code}，事件 ${events}）：${tail}`});
+  const tail = (stderr || (task.locale === 'en' ? `No output` : '没有输出')).split(task.token).join('[redacted]').slice(-1200);
+  await call('/failure', {error: (task.locale === 'en' ? `Codex did not finish (exit ${code}, ${events} events): ${tail}` : `Codex 未完成本轮（退出码 ${code}，事件 ${events}）：${tail}`)});
   process.exitCode = 1;
  } else {
   const schedule = existsSync('/tmp/herald-schedule.json') ? JSON.parse(readFileSync('/tmp/herald-schedule.json', 'utf8')) : null;

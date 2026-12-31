@@ -1,3 +1,4 @@
+import {localeForOrigin, t as tr, translate} from '../../i18n/server.ts';
 import {handoverOrigin, workRequestOrigin, taskAuthority} from '../../access/authority.ts';
 // Broker routes — A run reports back: dispatch and wakes, checkpoints, the result, a failure (handled by the harness layer), progress, work requests and questions to the owner.
 // Entry point: lifecycleRoutes(broker) registers POST /dispatch/:space, POST /longwake, GET /idle, POST /checkpoint, POST /result,
@@ -42,7 +43,7 @@ function fromScheduler(req: any) {
 function wakePrompt(task: any, schedule: any) {
  if (String(task.prompt || '').includes('\n\n【唤醒】')) return task.prompt;
  const reason = String(schedule?.reason || '').trim();
- return task.prompt + (reason ? `\n\n【唤醒】到点后：${reason}` : '\n\n【唤醒】到点继续跟进');
+ return task.prompt + (reason ? tr("\n\n【唤醒】At the scheduled time: {reason}", "\n\n【唤醒】到点后：{reason}", {reason}) : tr("\n\n【唤醒】Follow up at the scheduled time.", "\n\n【唤醒】到点继续跟进"));
 }
 
 // Silent results ("静默"/empty) are allowed for patrol rounds that found nothing worth saying.
@@ -70,30 +71,31 @@ const BLOCKED_ERROR_SHOWN = 300;
 function tellOwnerBlocked(task: any, o: any, err: string) {
  const to = ownerInbox(ownerConfig(o));
  if (!to) return;
- const where = placeOf(o);
- const asker = askerOf(o);
- const text = `这条没能处理完（${asker} 在「${where}」：${task.title.slice(0, 60)}），对方没有收到任何回复。\n错误：${err.slice(0, BLOCKED_ERROR_SHOWN)}\n任务 ${task.id.slice(0, 8)}`;
+ const locale = localeForOrigin(to);
+ const where = placeOf(o,locale);
+ const asker = askerOf(o,locale);
+ const text = translate(locale, "The task “{third}” from {asker} in “{where}” could not finish. The sender received no reply.\nError: {fourth}\nTask {fifth}", "这条没能处理完（{asker} 在「{where}」：{third}），对方没有收到任何回复。\n错误：{fourth}\n任务 {fifth}", {asker, where, third: task.title.slice(0, 60), fourth: err.slice(0, BLOCKED_ERROR_SHOWN), fifth: task.id.slice(0, 8)});
  const rich = {
-  title: '没能处理完，对方没收到回复', tone: 'fail' as const,
+  title: translate(locale, "Task incomplete. The sender received no reply.", "没能处理完，对方没收到回复"), tone: 'fail' as const,
   lines: [`「${task.title.slice(0, 60)}」`],
-  fields: [{label: '谁问的', value: asker}, {label: '在哪', value: where}, {label: '任务', value: task.id.slice(0, 8)}],
-  note: `错误：${err.slice(0, BLOCKED_ERROR_SHOWN)}`,
+  fields: [{label: translate(locale, "Requested by", "谁问的"), value: asker}, {label: translate(locale, "Conversation", "在哪"), value: where}, {label: translate(locale, "Task", "任务"), value: task.id.slice(0, 8)}],
+  note: translate(locale, "Error: {first}", "错误：{first}", {first: err.slice(0, BLOCKED_ERROR_SHOWN)}),
  };
  enqueue(to, text, {taskId: task.id, kind: 'notice', rich});
 }
 
 // Who asked and where, for notices to the owner (approval requests, failures).
-function askerOf(o: any) {
- if (o.cliName) return `朋友 ${o.cliName}`;
- const name = o.senderName || o.senderId || '看板任务';
+function askerOf(o: any, locale = localeForOrigin({ownerDM:true},o.configSpace)) {
+ if (o.cliName) return translate(locale, "CLI user {cliName}", "朋友 {cliName}", {cliName: o.cliName});
+ const name = o.senderName || o.senderId || translate(locale, "Dashboard task", "看板任务");
  return o.senderType === 'app' ? `${name}（agent）` : name;
 }
-function placeOf(o: any) {
- if (fromHook(o)) return `外部推送（${o.hook}）`;
- if (!o.chatId) return o.cli ? '命令行' : '看板';
+function placeOf(o: any, locale = localeForOrigin({ownerDM:true},o.configSpace)) {
+ if (fromHook(o)) return translate(locale, "Webhook ({hook})", "外部推送（{hook}）", {hook: o.hook});
+ if (!o.chatId) return o.cli ? translate(locale, "CLI", "命令行") : translate(locale, "Dashboard", "看板");
  const name = chatContext(o.appId, o.chatId, now()).chatName;
  const app = channelOf(o.platform)?.appName || String(o.platform || '');
- return name || `${app}${o.isPrivate ? '私聊' : '群聊'}`;
+ return name || `${app}${o.isPrivate ? translate(locale, " direct message", "私聊") : translate(locale, " group chat", "群聊")}`;
 }
 
 // A session whose task read what this chat may not see keeps its notes sealed away from the next round.
@@ -106,14 +108,14 @@ function sealNotes(spaceId: string, sessionKey: string) {
 
 export function lifecycleRoutes(broker: FastifyInstance) {
  broker.post('/dispatch/:space', async (req: any, reply) => {
-  if (!fromScheduler(req)) return reply.code(401).send({error: '未授权'});
-  if (!db.prepare('SELECT 1 FROM spaces WHERE id=?').get(String(req.params.space))) return reply.code(404).send({error: '场景不存在'});
+  if (!fromScheduler(req)) return reply.code(401).send({error: tr("Unauthorized.", "未授权")});
+  if (!db.prepare('SELECT 1 FROM spaces WHERE id=?').get(String(req.params.space))) return reply.code(404).send({error: tr("Space not found.", "场景不存在")});
   kick();
   return {busy: [...running.values()].some((p: any) => p.space === req.params.space)};
  });
  // The long-term chamber's agent (longwake-agent.mjs): start due long-term tasks, list the coming ones.
  broker.post('/longwake', async (req: any, reply) => {
-  if (!fromScheduler(req)) return reply.code(401).send({error: '未授权'});
+  if (!fromScheduler(req)) return reply.code(401).send({error: tr("Unauthorized.", "未授权")});
   const r = longWakeSync();
   kick();
   return r;
@@ -147,7 +149,7 @@ export function lifecycleRoutes(broker: FastifyInstance) {
    && new Date(schedule.at).getTime() > Date.now();
   // A CLI friend's round that waits for more (a job to finish): its text reaches the terminal now, the task wakes later.
   if (scheduled && cliTask && text.trim()) event('cli_message', text.slice(0, CLI_MESSAGE_MAX_CHARS), w.space_id, w.task_id);
-  if (scheduled && new Date(schedule.at).getTime() - Date.now() >= LONG_MS) setImmediate(() => nudgeChamber('长期唤醒已更新'));
+  if (scheduled && new Date(schedule.at).getTime() - Date.now() >= LONG_MS) setImmediate(() => nudgeChamber(tr("Long-term schedule updated.", "长期唤醒已更新")));
   if (scheduled) {
    db.prepare(SCHEDULE_TASK_SQL).run(text, new Date(schedule.at).toISOString(), wakePrompt(w.task, schedule), now(), w.task_id);
   } else {
@@ -161,18 +163,18 @@ export function lifecycleRoutes(broker: FastifyInstance) {
    const fromLegacy = !fromRec && canAuto && woken && w.task.attempts >= 2 && RECURRING.test(`${w.task.title}\n${wakePart}`) ? inferLegacyNextWake(w.task) : null;
    const autoNext = fromRec || fromLegacy;
    if (autoNext) {
-    if (new Date(autoNext).getTime() - Date.now() >= LONG_MS) setImmediate(() => nudgeChamber('长期唤醒已更新'));
-    db.prepare(SCHEDULE_TASK_SQL).run(text, autoNext, wakePrompt(w.task, {reason: '按周期自动续排'}), now(), w.task_id);
-    const how = fromRec ? '按结构化周期自动续排' : '模型漏排唤醒，服务端已按历史时间自动续排';
-    event('progress', `${how}至 ${autoNext}`, w.space_id, w.task_id);
+    if (new Date(autoNext).getTime() - Date.now() >= LONG_MS) setImmediate(() => nudgeChamber(tr("Long-term schedule updated.", "长期唤醒已更新")));
+    db.prepare(SCHEDULE_TASK_SQL).run(text, autoNext, wakePrompt(w.task, {reason: tr("Automatically rescheduled", "按周期自动续排")}), now(), w.task_id);
+    const how = fromRec ? tr("Next recurrence scheduled", "按结构化周期自动续排") : tr("The agent did not schedule another run. The server used the previous schedule", "模型漏排唤醒，服务端已按历史时间自动续排");
+    event('progress', tr("{how} for {autoNext}.", "{how}至 {autoNext}", {how, autoNext}), w.space_id, w.task_id);
     if (fromLegacy) {
      const to = ownerInbox(ownerConfig(o0));
-     if (to) enqueue(to, `定时任务「${String(w.task.title).slice(0, 60)}」（${w.task_id.slice(0, 8)}）本轮未显式排下一次，已自动续排至 ${autoNext}。`, {taskId: w.task_id, kind: 'notice'});
+     if (to) enqueue(to, translate(localeForOrigin(to), "Scheduled task “{first}” ({second}) did not specify another run. It will run again at {autoNext}.", "定时任务「{first}」（{second}）本轮未显式排下一次，已自动续排至 {autoNext}。", {first: String(w.task.title).slice(0, 60), second: w.task_id.slice(0, 8), autoNext}), {taskId: w.task_id, kind: 'notice'});
     }
    } else {
     db.prepare(COMPLETE_TASK_SQL).run(text, now(), w.task_id);
     if (woken && w.task.mode === 'work' && w.task.attempts >= 2 && RECURRING.test(`${w.task.title}\n${wakePart}`) && !STOPPED.test(text)) {
-     const msg = `定时任务「${String(w.task.title).slice(0, 60)}」（${w.task_id.slice(0, 8)}）已运行 ${w.task.attempts} 次，本轮结束时没有安排下次唤醒，已自动转为完成。若需继续，请叫我恢复。`;
+     const msg = translate(localeForOrigin({ownerDM:true},w.space_id), "Scheduled task “{first}” ({second}) ran {third} times and finished without scheduling another wake. Ask me to resume it if needed.", "定时任务「{first}」（{second}）已运行 {third} 次，本轮结束时没有安排下次唤醒，已自动转为完成。若需继续，请叫我恢复。", {first: String(w.task.title).slice(0, 60), second: w.task_id.slice(0, 8), third: w.task.attempts});
      event('alert', msg, w.space_id, w.task_id);
      const to = ownerInbox(ownerConfig(o0));
      if (to) enqueue(to, msg, {taskId: w.task_id, kind: 'notice'});
@@ -192,32 +194,32 @@ export function lifecycleRoutes(broker: FastifyInstance) {
    && !/【(?:已批准|请继续)·由你执行】/.test(w.task.prompt)
    && !db.prepare(SENT_MESSAGE_SQL).get(w.task_id)) {
    const reminder = authority === 'approved'
-    ? `【已批准·由你执行】${OWNER}已经批准这条请求。`
-    : '【请继续·由你执行】请按原请求和已有权限处理。';
+    ? tr("【已批准·由你执行】{OWNER} approved this request.", "【已批准·由你执行】{OWNER}已经批准这条请求。", {OWNER})
+    : tr("【请继续·由你执行】Continue the original request within its existing permissions.", "【请继续·由你执行】请按原请求和已有权限处理。");
    db.prepare("UPDATE tasks SET status='queued',prompt=?,updated=? WHERE id=?").run(
-    `${reminder}请把结果或遇到的具体问题告诉发起人。\n\n`+w.task.prompt,
+    tr("{reminder} Tell the requester the result or what is blocking you.\n\n", "{reminder}请把结果或遇到的具体问题告诉发起人。\n\n", {reminder})+w.task.prompt,
     now(), w.task_id);
-   event('progress', '工作未返回答复，已按原权限重新排队', w.space_id, w.task_id);
+   event('progress', tr("No reply was returned. The task was queued again with its original permissions.", "工作未返回答复，已按原权限重新排队"), w.space_id, w.task_id);
    publishTaskState(w.task_id);
    return {ok: true};
   }
   // The quick overheard round handed over: escalate directly to the main chat session on the work model.
   const handover = !!origin.implicit && !origin.escalated && /^\s*\[(?:转交|ESCALATE)\]/.test(text);
   if (handover) {
-   const title = '旁听转交：' + String(w.task.title).replace(/^旁听：/, '').slice(0, 60);
+   const title = tr("Listening handoff: ", "旁听转交：") + String(w.task.title).replace(/^旁听：/, '').slice(0, 60);
    // Escalation chooses the stronger model. The task remains an overheard, read-only turn.
    void taskCreate(w.space_id, title, w.task.prompt, 'qa', handoverOrigin(origin), true, null)
-    .catch(e => event('error', '旁听转交失败：' + String(e?.message).slice(0, 200), w.space_id, w.task_id));
+    .catch(e => event('error', tr("Listening handoff failed: ", "旁听转交失败：") + String(e?.message).slice(0, 200), w.space_id, w.task_id));
   }
   const placed = woken ? placeWoken(origin, text) : placeReply(origin, text);
   const repeat = !silent && !handover ? alreadySent(w.task_id, placed.origin, placed.body) : null;
   if (repeat) {
-   event('progress', `最终答复${repeat}，未再发到原会话`, w.space_id, w.task_id);
+   event('progress', tr("Skipped the final reply in the original conversation. Reason: {repeat}", "最终答复{repeat}，未再发到原会话", {repeat}), w.space_id, w.task_id);
    // Route group self-report receipts to the owner's DM instead of dropping or spamming the group.
    if (w.task.mode !== 'distill' && repeat === '只是在说已经发过的内容' && !origin.isPrivate && origin.chatId) {
     const to = ownerInbox(ownerConfig(origin));
     if (to) {
-     enqueue(to, `【回执 · ${String(w.task.title || '').slice(0, 40)}】\n${placed.body}`, {taskId: w.task_id, kind: 'notice'});
+     enqueue(to, translate(localeForOrigin(to), "[Receipt · {first}]\n{body}", "【回执 · {first}】\n{body}", {first: String(w.task.title || '').slice(0, 40), body: placed.body}), {taskId: w.task_id, kind: 'notice'});
      setImmediate(() => void deliverOutbox().catch(() => {}));
     }
    }
@@ -230,9 +232,9 @@ export function lifecycleRoutes(broker: FastifyInstance) {
    if (routeReportToOwner) {
     const to = ownerInbox(ownerConfig(origin));
     if (to) {
-     enqueue(to, `【定时汇报 · ${String(w.task.title || '').slice(0, 40)}】\n${placed.body}`, {taskId: w.task_id, kind: 'notice'});
+     enqueue(to, translate(localeForOrigin(to), "[Scheduled report · {first}]\n{body}", "【定时汇报 · {first}】\n{body}", {first: String(w.task.title || '').slice(0, 40), body: placed.body}), {taskId: w.task_id, kind: 'notice'});
      setImmediate(() => void deliverOutbox().catch(() => {}));
-     event('progress', '定时任务本轮汇报已转私信主人，未发到群里', w.space_id, w.task_id);
+     event('progress', tr("The scheduled report went to the owner privately.", "定时任务本轮汇报已转私信主人，未发到群里"), w.space_id, w.task_id);
     }
    } else {
     // "已发到群里" with nothing sent anywhere is held for the owner (unbackedClaims), like a leak.
@@ -257,10 +259,10 @@ export function lifecycleRoutes(broker: FastifyInstance) {
   const oversized = !origin.implicit && !origin.escalated && Number(b.usage?.contextTokens) > collabSettings().rotateTokens;
   if (base && !isolated && (tainted || oversized)) {
    rotateSession(base);
-   event('progress', '会话上下文已轮换：保留交接记录，下一条消息使用新上下文', w.space_id, w.task_id);
+   event('progress', tr("Context rotated. The handoff record is available in the new session.", "会话上下文已轮换：保留交接记录，下一条消息使用新上下文"), w.space_id, w.task_id);
   }
   const willWake = fresh.status === 'scheduled';
-  event(willWake ? 'scheduled' : 'complete', willWake ? '本轮完成，已安排下次唤醒' : '任务已完成', w.space_id, w.task_id);
+  event(willWake ? 'scheduled' : 'complete', willWake ? tr("This run finished and the next wake is scheduled.", "本轮完成，已安排下次唤醒") : tr("Task completed.", "任务已完成"), w.space_id, w.task_id);
   try {
    recordEpisode(w.task_id);
   } catch (e: any) {
@@ -271,7 +273,7 @@ export function lifecycleRoutes(broker: FastifyInstance) {
 
  broker.post('/failure', async (req: any) => {
   const w = worker(req);
-  const err = String(req.body?.error || '执行失败');
+  const err = String(req.body?.error || tr("Execution failed.", "执行失败"));
   // A usage limit, a failed model service or a safeguard refusal: another harness takes the task over, or it reruns
   // after the reset (server/harness.ts handleFailure). Anything else blocks the task and tells the chat once.
   const lastSaid: any = db.prepare(LAST_SAID_SQL).get(w.task_id);
@@ -279,7 +281,7 @@ export function lifecycleRoutes(broker: FastifyInstance) {
   if (handled) {
    publishTaskState(w.task_id);
    const t: any = db.prepare('SELECT next_wake FROM tasks WHERE id=?').get(w.task_id);
-   if (t?.next_wake && Date.parse(t.next_wake) - Date.now() >= LONG_MS) setImmediate(() => nudgeChamber('长期唤醒已更新'));
+   if (t?.next_wake && Date.parse(t.next_wake) - Date.now() >= LONG_MS) setImmediate(() => nudgeChamber(tr("Long-term schedule updated.", "长期唤醒已更新")));
    if (handled === 'takeover') void spaceInit(w.space_id).catch(() => {});
    return {ok: true};
   }
@@ -290,7 +292,7 @@ export function lifecycleRoutes(broker: FastifyInstance) {
    db.prepare("UPDATE tasks SET status='cancelled',error=?,updated=? WHERE id=?").run(err.slice(0, 1500), now(), w.task_id);
    publishTaskState(w.task_id);
    orphanNotices(w.task);
-   event('progress', `${w.task.mode === 'distill' ? '知识整理' : '旁听'}未能完成，已自动结束：${err.slice(0, 120)}`, w.space_id, w.task_id);
+   event('progress', tr("{first} ended without completing: {second}", "{first}未能完成，已自动结束：{second}", {first: w.task.mode === 'distill' ? tr('Knowledge maintenance','知识整理') : tr('Listening','旁听'), second: err.slice(0, 120)}), w.space_id, w.task_id);
   } else {
    db.prepare("UPDATE tasks SET status='blocked',error=?,updated=? WHERE id=?").run(err.slice(0, 1500), now(), w.task_id);
    orphanNotices(w.task);
@@ -298,7 +300,7 @@ export function lifecycleRoutes(broker: FastifyInstance) {
    if (askedFromOutside && !db.prepare("SELECT id FROM outbox WHERE task_id=? AND kind='message'").get(w.task_id)) {
     tellOwnerBlocked(w.task, o, err);
    }
-   event('blocked', '任务需要处理', w.space_id, w.task_id);
+   event('blocked', tr("Task needs attention.", "任务需要处理"), w.space_id, w.task_id);
   }
   try {
    recordEpisode(w.task_id);
@@ -313,30 +315,30 @@ export function lifecycleRoutes(broker: FastifyInstance) {
  });
  broker.post('/request', async (req: any, reply) => {
   const w = worker(req);
-  if (w.task.mode === 'distill') return reply.code(403).send({error: '知识整理轮不能发起工作申请'});
-  const title = String(req.body.title || '待批准请求').slice(0, 150);
+  if (w.task.mode === 'distill') return reply.code(403).send({error: tr("Knowledge maintenance cannot submit work requests.", "知识整理轮不能发起工作申请")});
+  const title = String(req.body.title || tr("Pending request", "待批准请求")).slice(0, 150);
   const prompt = String(req.body.prompt || '').slice(0, 60000);
   const origin = workRequestOrigin(w.task);
   const id = await taskCreate(w.space_id, title, prompt, 'work', origin, false);
   const granted = await startGranted(id, w.space_id);
-  if (granted) return {id, approved: true, note: `${OWNER}的预先授权「${granted}」已批准，这项工作已作为新任务开始，不用等他`};
+  if (granted) return {id, approved: true, note: tr("Standing grant “{granted}” from {OWNER} approved this request. The new task has started.", "{OWNER}的预先授权「{granted}」已批准，这项工作已作为新任务开始，不用等他", {OWNER, granted})};
   // The same notice a member's /任务 request gets (inbound.ts), so no request_work task waits unseen.
-  if (origin.test) event('cli_message', `测试任务申请批准「${title}」（${id}）。`, w.space_id, w.task_id);
+  if (origin.test) event('cli_message', tr("Test task requested approval for “{title}” ({id}).", "测试任务申请批准「{title}」（{id}）。", {title, id}), w.space_id, w.task_id);
   else announceRequest(id, askerOf(origin), placeOf(origin), `${title}\n${prompt}`, ownerConfig(origin));
   return {id};
  });
  broker.post('/question', async (req: any, reply) => {
   const w = worker(req);
-  if (w.task.mode === 'distill') return reply.code(403).send({error: '知识整理轮不能向本人提问'});
+  if (w.task.mode === 'distill') return reply.code(403).send({error: tr("Knowledge maintenance cannot ask the owner questions.", "知识整理轮不能向本人提问")});
   const id = randomUUID();
   db.prepare('INSERT INTO questions VALUES(?,?,?,?,?)').run(id, w.task_id, JSON.stringify(req.body), null, now());
-  event('question', '任务有问题等待你回答', w.space_id, w.task_id);
+  event('question', tr("A task is waiting for your answer.", "任务有问题等待你回答"), w.space_id, w.task_id);
   announceQuestion(w.task, id, req.body);
   return {id};
  });
  broker.get('/question/:id', async (req: any, reply) => {
   const w = worker(req);
   const q: any = db.prepare("SELECT answer FROM questions WHERE id=? AND task_id=? AND id NOT LIKE 'dm-%'").get(req.params.id, w.task_id);
-  return q || reply.code(404).send({error: '问题不存在'});
+  return q || reply.code(404).send({error: tr("Question not found.", "问题不存在")});
  });
 }

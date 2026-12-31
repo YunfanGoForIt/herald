@@ -4,6 +4,7 @@
 //
 // Entry points (used by channel.ts): qqConnect (gateway), deliver (outbound), quickReply (canned greetings),
 // qqTyping ("typing…" in private chats); qqToken for anything else that calls the QQ API.
+import {t as tr, localeForOrigin, translate} from '../../core/sdk.ts';
 import WebSocket from 'ws';
 import {randomInt} from 'node:crypto';
 import {db, credential, getSetting, setSetting, event, now, seal, record, registerChat, enqueue, ownerDestination, AGENT, OWNER, type Inbound} from '../../core/sdk.ts';
@@ -42,7 +43,7 @@ export async function qqToken(c: any) {
   redirect: 'error',
  });
  const d: any = await r.json().catch(() => ({}));
- if (!r.ok || !d.access_token) throw new Error(`QQ 凭证换取失败：${d.message || d.msg || r.status}`);
+ if (!r.ok || !d.access_token) throw new Error(tr('Could not obtain QQ credentials: ','QQ 凭证换取失败：')+(d.message || d.msg || r.status));
  tokens.set(c.appId, {token: d.access_token, expires: Date.now() + Number(d.expires_in || 7200) * 1000});
  return d.access_token as string;
 }
@@ -111,9 +112,9 @@ export function qqConnect(space: string, c: any, status: QQStatus, receive: (m: 
   }, m.d.heartbeat_interval);
  };
  const dispatch = async (m: any) => {
-  if (m.t === 'READY') { sessionId = m.d.session_id; status('长连接已就绪'); }
-  else if (m.t === 'RESUMED') status('长连接已恢复');
-  else await onEvent(space, c, m.t, m.d, receive).catch((e: any) => { status('消息处理失败：' + String(e?.message || e).slice(0, 120)); });
+  if (m.t === 'READY') { sessionId = m.d.session_id; status(tr('Connected','长连接已就绪')); }
+  else if (m.t === 'RESUMED') status(tr('Reconnected','长连接已恢复'));
+  else await onEvent(space, c, m.t, m.d, receive).catch((e: any) => { status(tr('Message processing failed: ','消息处理失败：') + String(e?.message || e).slice(0, 120)); });
  };
  const onMessage = async (raw: any) => {
   let m: any;
@@ -140,7 +141,7 @@ export function qqConnect(space: string, c: any, status: QQStatus, receive: (m: 
    socket.on('close', onClose);
    socket.on('error', () => { try { socket.terminate(); } catch {} });
   } catch (e: any) {
-   status('连接失败，将自动重试：' + String(e?.message || e).slice(0, 160));
+   status(tr('Could not connect. Retrying automatically: ','连接失败，将自动重试：') + String(e?.message || e).slice(0, 160));
    if (!stopped) retry = setTimeout(connect, FAILED_CONNECT_RETRY_MS);
   }
  };
@@ -151,14 +152,14 @@ export function qqConnect(space: string, c: any, status: QQStatus, receive: (m: 
 // ---------- inbound ----------
 function quickReply(text: string, isOwner: boolean) {
  const t = text.replace(/[\s，。！!？?~～、,.]/g, '').toLowerCase();
- if (/^(你好|您好|hi|hello|hey|嗨|哈喽|在吗|在不在|在么|早|早上好|早安|午安|晚上好)/.test(t)) {
-  return isOwner ? '在的，有什么要我做？' : `你好，我是 ${AGENT}，${OWNER}的智能体助手。有什么可以帮你？`;
+ if (/^(你好|您好|hi|hello|hey|goodmorning|goodafternoon|goodevening|嗨|哈喽|在吗|在不在|在么|早|早上好|早安|午安|晚上好)/.test(t)) {
+  return isOwner ? tr('I’m here. How can I help?','在的，有什么要我做？') : tr('Hi, I’m {agent}, {owner}’s assistant. How can I help?','你好，我是 {agent}，{owner}的智能体助手。有什么可以帮你？',{agent:AGENT,owner:OWNER});
  }
- if (/^(谢谢|谢啦|多谢|感谢|thanks|thankyou|thx|辛苦)/.test(t)) return '不客气～';
- if (/^晚安/.test(t)) return '晚安～';
+ if (/^(谢谢|谢啦|多谢|感谢|thanks|thankyou|thx|辛苦)/.test(t)) return tr('You’re welcome!','不客气～');
+ if (/^(?:晚安|goodnight)/.test(t)) return tr('Good night!','晚安～');
  return null;
 }
-const label = (id: string) => id ? `成员${id.slice(-4)}` : '成员';
+const label = (id: string) => id ? tr('Member {id}','成员{id}',{id:id.slice(-4)}) : tr('member','成员');
 function attachmentsOf(d: any) {
  const list = Array.isArray(d.attachments) ? d.attachments : [];
  return list.map((a: any) => ({
@@ -171,8 +172,8 @@ function attachmentsOf(d: any) {
 /** How an attachment shows in the message text. */
 function attachmentTag(a: any) {
  if (a.type.startsWith('image')) return '[图片]';
- if (a.type.startsWith('voice') || a.type === 'audio') return `[语音${a.asr ? '：' + a.asr : ''}]`;
- if (a.type.startsWith('video')) return '[视频]';
+ if (a.type.startsWith('voice') || a.type === 'audio') return a.asr?tr('[Voice: {text}]','[语音：{text}]',{text:a.asr}):tr('[Voice]','[语音]');
+ if (a.type.startsWith('video')) return tr('[Video]','[视频]');
  return `[文件 ${a.name}]`;
 }
 function describe(list: any[]) { return list.map(attachmentTag).join(' '); }
@@ -200,8 +201,8 @@ async function onEvent(space: string, c0: any, type: string, d: any, receive: (m
  if (!c?.enabled || c.appId !== c0.appId) return;
  if (type === 'GROUP_ADD_ROBOT' || type === 'GROUP_DEL_ROBOT') {
   const added = type === 'GROUP_ADD_ROBOT';
-  registerChat(c.appId, space, String(d.group_openid), {name: `QQ群 ${String(d.group_openid).slice(-6)}`, kind: 'group', member: added});
-  event('collab', added ? `${AGENT} 被拉进一个 QQ 群` : `${AGENT} 被移出一个 QQ 群`, space);
+  registerChat(c.appId, space, String(d.group_openid), {name: tr('QQ group ','QQ群 ')+String(d.group_openid).slice(-6), kind: 'group', member: added});
+  event('collab', added ? tr('{agent} joined a QQ group.','{agent} 被拉进一个 QQ 群',{agent:AGENT}) : tr('{agent} left a QQ group.','{agent} 被移出一个 QQ 群',{agent:AGENT}), space);
   return;
  }
  if (!['C2C_MESSAGE_CREATE', 'GROUP_AT_MESSAGE_CREATE', 'GROUP_MESSAGE_CREATE'].includes(type)) return;
@@ -214,14 +215,15 @@ async function onEvent(space: string, c0: any, type: string, d: any, receive: (m
  const text = [content.replace(/<@!?[^>]+>/g, '').trim(), describe(files)].filter(Boolean).join(' ');
 
  // One-time owner binding: the dashboard shows a code, the owner sends「绑定 <code>」in a private chat.
- const bind = getSetting('qqBind', null), code = text.match(/^绑定\s*(\d{6})$/)?.[1];
+ const bind = getSetting('qqBind', null), code = text.match(/^(?:绑定\s*|\/?bind\s+)(\d{6})$/i)?.[1];
  if (isPrivate && code && bind?.space === space && bind.appId === c.appId && bind.appId === credential(space,'qq')?.appId && bind.code === code && bind.expires > Date.now()) {
   db.prepare('UPDATE credentials SET value=?,updated=? WHERE space_id=? AND kind=?')
    .run(seal({...c, ownerId: senderId, privateChatId: senderId}), now(), space, 'qq');
   setSetting('qqBind', null);
-  event('config', 'QQ 已绑定本人账号', space);
+  event('config', tr('Owner’s QQ account linked.','QQ 已绑定本人账号'), space);
   const origin = {platform: 'qq', configSpace: space, appId: c.appId, chatId, senderId, isPrivate: true, messageId: d.id, msgTime: now()};
-  await deliver(credential(space, 'qq'), origin, '已绑定：以后你在 QQ 里发的消息按本人授权的工作处理。', []);
+  await deliver(credential(space,'qq'),origin,translate(localeForOrigin({...origin,isOwner:true}),
+   'QQ linked. Your messages here will be treated as owner-authorized requests.','已绑定：以后你在 QQ 里发的消息按本人授权的工作处理。'),[]);
   return;
  }
 
@@ -233,7 +235,7 @@ async function onEvent(space: string, c0: any, type: string, d: any, receive: (m
  const m: Inbound = {
   messageId: String(d.id), chatId, senderId,
   senderName: isOwner ? OWNER : String(d.author?.username || '').trim() || label(senderId),
-  senderType: 'user', text: text || '[空消息]',
+  senderType: 'user', text: text || tr('[Empty message]','[空消息]'),
   mentions: addressed ? [botId(c)] : [],
   replyTo: refIndex(d, 'ref_msg_idx'), threadId: null,
   created: d.timestamp ? new Date(d.timestamp).toISOString() : now(),
@@ -248,7 +250,7 @@ async function onEvent(space: string, c0: any, type: string, d: any, receive: (m
  // Everything else is the shared pipeline (core/conversation/inbound.ts); QQ keeps the files and names the chat.
  const recorded = (_row: any, fresh: boolean) => {
   if (fresh && files.length) try { keepFiles(c.appId, m, files); } catch {}
-  registerChat(c.appId, space, chatId, {member: true, ...(isPrivate ? {kind: 'p2p', name: `QQ 私聊 ${m.senderName}`} : {})});
+  registerChat(c.appId, space, chatId, {member: true, ...(isPrivate ? {kind: 'p2p', name: tr('QQ DM with ','QQ 私聊 ')+m.senderName} : {})});
  };
  await receive(m, {self: botId(c), hasFiles: files.length > 0, origin: {msgTime: m.created, attachments: files.slice(0, 6)}, recorded});
 }
@@ -299,7 +301,7 @@ const markdownRefused = (e: any) => /markdown|304|11255|权限|permission/i.test
 // Files arrive already read (deliverOutbox checks where they really are), so this never opens agent-provided paths.
 export async function deliver(c: any, origin: any, body: string, files: {name: string, data: Buffer}[]): Promise<string | null> {
  const scope = origin.isPrivate ? 'users' : 'groups', target = origin.isPrivate ? (origin.chatId || origin.openId) : origin.chatId;
- if (!target) throw new Error('QQ 目标会话缺失');
+ if (!target) throw new Error(tr('Choose a QQ conversation.','QQ 目标会话缺失'));
  const msgTime = Date.parse(origin.msgTime || '') || 0, window = origin.isPrivate ? WINDOW.c2c : WINDOW.group;
  const maxPassive = origin.isPrivate ? MAX_PASSIVE.c2c : MAX_PASSIVE.group;
  const passive = () => origin.messageId && Date.now() - msgTime < window && (replies.get(origin.messageId) || 0) < maxPassive;
@@ -312,7 +314,7 @@ export async function deliver(c: any, origin: any, body: string, files: {name: s
  let first: string | null = null;
  const sentTexts: string[] = [];
  const sendFile = async (f: {name: string, data: Buffer}) => {
-  if (f.data.length > DIRECT_UPLOAD) throw new Error(`附件 ${f.name} 超过 5MB（QQ 直接上传的上限）；大文件放飞书文档或网盘发链接`);
+  if (f.data.length > DIRECT_UPLOAD) throw new Error(tr('{file} exceeds the QQ upload limit of 5 MB. Share a Feishu or cloud storage link.','附件 {file} 超过 5MB（QQ 直接上传的上限）；大文件放飞书文档或网盘发链接',{file:f.name}));
   const type = fileType(f.name);
   const up = await api(c, 'POST', `/v2/${scope}/${target}/files`, {
    file_type: type, srv_send_msg: false, file_data: f.data.toString('base64'), ...(type === 4 ? {file_name: f.name} : {}),
@@ -348,9 +350,12 @@ export async function deliver(c: any, origin: any, body: string, files: {name: s
   // Out of the reply window and out of active-message quota: hand the content to the owner on Feishu rather than lose it.
   const s = getSetting('supervisor', null), sc = s && credential(s.spaceId, s.kind);
   if (sc) {
-   const notice = `QQ ${origin.isPrivate ? '私聊' : '群'}消息未能送达（${String(e.message).slice(0, 120)}），内容转给你：\n\n${body.slice(0, 8000)}`;
-   enqueue(ownerDestination(s.spaceId, s.kind, sc), notice, {kind: 'notice'});
-   event('delivery', 'QQ 回复超出平台发送限制，已转到本人飞书', origin.configSpace);
+   const owner = ownerDestination(s.spaceId,s.kind,sc);
+   const notice = localeForOrigin(owner)==='en'
+    ? `QQ ${origin.isPrivate?'direct':'group'} message delivery failed (${String(e.message).slice(0,120)}). Forwarded text:\n\n${body.slice(0,8000)}`
+    : `QQ ${origin.isPrivate ? '私聊' : '群'}消息未能送达（${String(e.message).slice(0, 120)}），内容转给你：\n\n${body.slice(0, 8000)}`;
+   enqueue(owner, notice, {kind: 'notice'});
+   event('delivery', tr('QQ delivery limit reached. Forwarded the reply to the owner on Feishu.','QQ 回复超出平台发送限制，已转到本人飞书'), origin.configSpace);
    return 'forwarded';
   }
   throw e;

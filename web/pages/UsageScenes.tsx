@@ -1,8 +1,14 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { request } from '../api';
-import { tokens } from '../format';
+import { formatCount, formatDay, formatMoney, formatRate, formatTime, tokens } from '../format';
 import { brand } from '../brand';
 import { Card, Stat, Tabs, Loading, ErrorNote } from '../components/ui';
+
+import { useApp } from '../context';
+import { createTranslator } from '../i18n';
+import messages from '../locales/overview';
+
+const tr = createTranslator(messages);
 
 // Token use by scenario: where Herald's tokens go. Data: GET /api/usage/scenes?days=N (server/usage-scenes.ts).
 type Row = { key: string; label: string; tasks: number; tokens: number; fresh: number; cacheRead: number; cacheHitRate?: number | null; output: number; usd: number; billed: Billed; avg: number };
@@ -11,40 +17,53 @@ type Data = {
   scenes: Row[]; bySpace: Row[]; byExecutor: Row[]; harnessLabels?: Record<string, string>;
   byChat: (Row & { mainScene: string })[];
   byDay: ({ day: string } & Record<string, number | string>)[];
-  top: { id: string; title: string; sceneLabel: string; chat: string; executor: string; tokens: number; fresh: number; output: number; usd: number; billed: Billed; created: string }[];
+  top: { id: string; title: string; scene?: string; sceneLabel: string; chat: string; executor: string; tokens: number; fresh: number; output: number; usd: number; billed: Billed; created: string }[];
   labels: Record<string, string>;
 };
 
-// Color follows the scenario, never its rank (validated categorical slots 1–7; the rest fold into a gray 其他).
+// Color follows the scenario, never its rank (validated categorical slots 1–7; the rest fold into gray).
 const GROUPS: { key: string; label: string; color: string; scenes: string[] }[] = [
-  { key: 'owner-group', label: '本人在群里', color: '#2a78d6', scenes: ['owner-group'] },
-  { key: 'cli', label: '朋友命令行', color: '#eb6834', scenes: ['cli'] },
-  { key: 'distill', label: '知识整理', color: '#1baf7a', scenes: ['distill'] },
-  { key: 'owner-dm', label: '本人私聊（含命令行）', color: '#eda100', scenes: ['owner-dm'] },
-  { key: 'group', label: '群友请求', color: '#e87ba4', scenes: ['group'] },
-  { key: 'agent', label: '其他 agent 呼叫', color: '#008300', scenes: ['agent'] },
-  { key: 'listen', label: '旁听', color: '#6250d6', scenes: ['listen', 'ambient'] },
-  { key: 'other', label: '其他（测试、补交、看板、他人私聊）', color: '#a3a29b', scenes: ['test', 'handoff', 'dashboard', 'dm'] },
+  { key: 'owner-group', get label() { return tr('ownerGroup'); }, color: '#2a78d6', scenes: ['owner-group'] },
+  { key: 'cli', get label() { return tr('memberCli'); }, color: '#eb6834', scenes: ['cli'] },
+  { key: 'distill', get label() { return tr('distill'); }, color: '#1baf7a', scenes: ['distill'] },
+  { key: 'owner-dm', get label() { return tr('ownerDm'); }, color: '#eda100', scenes: ['owner-dm'] },
+  { key: 'group', get label() { return tr('memberGroup'); }, color: '#e87ba4', scenes: ['group'] },
+  { key: 'agent', get label() { return tr('agentCalls'); }, color: '#008300', scenes: ['agent'] },
+  { key: 'listen', get label() { return tr('listen'); }, color: '#6250d6', scenes: ['listen', 'ambient'] },
+  { key: 'other', get label() { return tr('others'); }, color: '#a3a29b', scenes: ['test', 'handoff', 'dashboard', 'dm'] },
 ];
-// Harness names as people say them.
 const groupOf = (scene: string) => GROUPS.find(g => g.scenes.includes(scene)) || GROUPS[GROUPS.length - 1];
+// The API returns stable scenario keys, with labels alone on older chat and task rows.
+function scenarioName(key: string, fallback: string) {
+  switch (key) {
+    case 'listen': return tr('mentions', { agent: brand.agent });
+    case 'ambient': case 'handoff': case 'dashboard': case 'test': case 'dm': return tr(key);
+    default: return GROUPS.find(g => g.key === key)?.label || fallback;
+  }
+}
+
+function sourceName(source: string) {
+  for (const key of ['dashboard', 'privateChat', 'distill', 'other'] as const) {
+    if (source === messages[key][1]) return tr(key);
+  }
+  const prefix = messages.cliEntry[1].split('{name}')[0];
+  if (!source.startsWith(prefix)) return source;
+  const name = source.slice(prefix.length);
+  return tr('cliEntry', { name: name === messages.friend[1] ? tr('friend') : name });
+}
+
 // tokens: everything incl. cache reads; fresh: new input + output only (cache reads are cheap and inflate long sessions).
 type Metric = 'tokens' | 'fresh';
 const fmt = (_m: Metric, v: number) => tokens(v);
 /** Amounts per currency (ISO code) that metered calls were billed. */
 type Billed = Record<string, number>;
-/** An amount in its currency, e.g. "¥3.5" or "US$1.2". */
-const inCurrency = (amount: number, currency: string, digits = 1) => {
-  try { return new Intl.NumberFormat('zh-CN', { style: 'currency', currency, minimumFractionDigits: digits, maximumFractionDigits: digits }).format(amount); }
-  catch { return `${amount.toFixed(digits)} ${currency}`; }
-};
-const billedText = (billed: Billed, digits = 1) => Object.entries(billed || {}).filter(([, v]) => v).map(([c, v]) => inCurrency(v, c, digits)).join(' + ');
-const money = (usd: number, billed: Billed) => [usd ? inCurrency(usd, 'USD') : '', billedText(billed)].filter(Boolean).join(' + ') || '—';
-const pct = (v: number, t: number) => (t ? `${((100 * v) / t).toFixed(1)}%` : '—');
+const billedText = (billed: Billed, digits = 1) => Object.entries(billed || {}).filter(([, v]) => v).map(([c, v]) => formatMoney(v, c, digits)).join(' + ');
+const money = (usd: number, billed: Billed) => [usd ? formatMoney(usd, 'USD', 1) : '', billedText(billed)].filter(Boolean).join(' + ') || '—';
+const pct = (v: number, t: number) => (t ? formatRate(v / t) : '—');
 const hitPct = (r: { cacheHitRate?: number | null; fresh: number; cacheRead: number }) => {
-  if (typeof r.cacheHitRate === 'number' && Number.isFinite(r.cacheHitRate)) return `${(r.cacheHitRate * 100).toFixed(1)}%`;
+  if (typeof r.cacheHitRate === 'number' && Number.isFinite(r.cacheHitRate)) return formatRate(r.cacheHitRate);
   const denom = r.fresh + r.cacheRead;
-  return denom > 0 ? `${((100 * r.cacheRead) / denom).toFixed(1)}%` : '—';
+  return denom > 0 ? formatRate(r.cacheRead / denom) : '—';
 };
 
 function Donut({ parts, metric, total }: { parts: { key: string; label: string; color: string; value: number }[]; metric: Metric; total: number }) {
@@ -66,16 +85,16 @@ function Donut({ parts, metric, total }: { parts: { key: string; label: string; 
   const h = shown.find(p => p.key === hover);
   return (
     <div className="donut-wrap">
-      <svg viewBox="0 0 200 200" className="donut" role="img" aria-label="各场景用量占比">
+      <svg viewBox="0 0 200 200" className="donut" role="img" aria-label={tr('shareChart')}>
         {arcs.map(p => (
           <path key={p.key} d={p.d} fill={p.color} stroke="var(--surface)" strokeWidth={2}
             opacity={hover && hover !== p.key ? 0.45 : 1}
             onMouseEnter={() => setHover(p.key)} onMouseLeave={() => setHover(null)}>
-            <title>{`${p.label}：${fmt(metric, p.value)}（${pct(p.value, total)}）`}</title>
+            <title>{tr('portion', { label: p.label, value: fmt(metric, p.value), share: pct(p.value, total) })}</title>
           </path>
         ))}
         <text x={C} y={C - 4} textAnchor="middle" className="donut-value">{h ? pct(h.value, total) : fmt(metric, total)}</text>
-        <text x={C} y={C + 14} textAnchor="middle" className="donut-label">{h ? h.label.slice(0, 9) : '合计'}</text>
+        <text x={C} y={C + 14} textAnchor="middle" className="donut-label">{h ? h.label.length > 10 ? h.label.slice(0, 9) + '…' : h.label : tr('total')}</text>
       </svg>
       <ul className="legend">
         {shown.map(p => (
@@ -104,7 +123,7 @@ function DayBars({ data }: { data: Data }) {
   const hd = hover !== null ? days[hover] : null;
   return (
     <div className="daybars">
-      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label="每天各场景 token 用量">
+      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={tr('dayChart')}>
         {ticks.map(t => {
           const y = H - padB - (t / max) * (H - padB - 8);
           return <g key={t}><line x1={padL} x2={W} y1={y} y2={y} stroke="var(--border)" strokeWidth={1} /><text x={padL - 6} y={y + 4} textAnchor="end" className="axis">{tokens(t)}</text></g>;
@@ -120,21 +139,22 @@ function DayBars({ data }: { data: Data }) {
                 y -= h;
                 return <rect key={p.g.key} x={x} y={y} width={bw} height={Math.max(0, h - 1)} rx={1.5} fill={p.g.color} opacity={hover !== null && hover !== i ? 0.5 : 1} />;
               })}
-              {(i % Math.ceil(days.length / 10) === 0 || i === days.length - 1) && <text x={x + bw / 2} y={H - 6} textAnchor="middle" className="axis">{d.day.slice(5)}</text>}
+              {(i % Math.ceil(days.length / 10) === 0 || i === days.length - 1) && <text x={x + bw / 2} y={H - 6} textAnchor="middle" className="axis">{formatDay(d.day, true)}</text>}
             </g>
           );
         })}
       </svg>
       <div className="daybars-tip">
         {hd ? (
-          <><strong>{hd.day}</strong> 共 {tokens(hd.total)} · {hd.parts.filter(p => p.v > 0).sort((a, b) => b.v - a.v).map(p => `${p.g.label} ${tokens(p.v)}`).join(' · ')}</>
-        ) : <span className="muted">把鼠标移到柱子上看当天明细</span>}
+          <><strong>{formatDay(hd.day)}</strong> {tr('dayTotal', { value: tokens(hd.total) })} · {hd.parts.filter(p => p.v > 0).sort((a, b) => b.v - a.v).map(p => `${p.g.label} ${tokens(p.v)}`).join(' · ')}</>
+        ) : <span className="muted">{tr('hoverHint')}</span>}
       </div>
     </div>
   );
 }
 
 export function UsageScenes() {
+  const { spaceName } = useApp();
   const [days, setDays] = useState<'7' | '30' | '90'>('30');
   const [metric, setMetric] = useState<Metric>('tokens');
   const [data, setData] = useState<Data | null>(null);
@@ -152,61 +172,65 @@ export function UsageScenes() {
     return () => { live = false; };
   }, [days, picked.join(',')]);
 
-  const parts = useMemo(() => !data ? [] : GROUPS.map(g => ({
+  const parts = !data ? [] : GROUPS.map(g => ({
     key: g.key, label: g.label, color: g.color,
     value: data.scenes.filter(s => g.scenes.includes(s.key)).reduce((sum, s) => sum + (metric === 'fresh' ? s.fresh + s.output : s.tokens), 0),
-  })), [data, metric]);
+  }));
 
-  const harnessName = (k: string) => data?.harnessLabels?.[k] || k;
+  const harnessName = (k: string) => k === 'direct' ? tr('direct') : data?.harnessLabels?.[k] || k;
   // The filters stay on screen whatever happens below them (an error used to replace them, leaving only a reload).
-  if (!data) return <Card title="按场景看用量">{error ? <ErrorNote>{error}</ErrorNote> : <Loading />}</Card>;
+  if (!data) return <Card title={tr('byScenario')}>{error ? <ErrorNote>{error}</ErrorNote> : <Loading />}</Card>;
   const total = metric === 'fresh' ? data.total.fresh + data.total.output : data.total.tokens;
   const t = data.total;
+  const billed = billedText(t.billed, 0);
+  const labels = new Map(Object.entries(data.labels || {}).map(([key, label]) => [label, scenarioName(key, label)]));
+  for (const scene of data.scenes) labels.set(scene.label, scenarioName(scene.key, scene.label));
 
   return (
     <>
       <div className="scene-controls">
-        <Tabs value={days} onChange={setDays} options={[{ value: '7', label: '近 7 天' }, { value: '30', label: '近 30 天' }, { value: '90', label: '近 90 天' }]} />
-        <Tabs value={metric} onChange={setMetric} options={[{ value: 'tokens', label: '全部 token' }, { value: 'fresh', label: '去掉缓存读取' }]} />
-        <div className="harness-pick" role="group" aria-label="按 harness 筛选">
-          <span className="muted">Harness</span>
+        <Tabs value={days} onChange={setDays} options={(['7', '30', '90'] as const).map(value => ({ value, label: tr('lastDays', { days: value }) }))} />
+        <Tabs value={metric} onChange={setMetric} options={[{ value: 'tokens', label: tr('allTokens') }, { value: 'fresh', label: tr('excludingCache') }]} />
+        <div className="harness-pick" role="group" aria-label={tr('harnessFilter')}>
+          <span className="muted">{tr('harness')}</span>
           {harnesses.map(h => (
             <label key={h.key} className={picked.includes(h.key) ? 'on' : ''}>
               <input type="checkbox" checked={picked.includes(h.key)} onChange={e => setPicked(p => e.target.checked ? [...p, h.key] : p.filter(x => x !== h.key))} />
               {harnessName(h.key)} <span className="muted">{tokens(h.tokens)}</span>
             </label>
           ))}
-          {picked.length > 0 && <button type="button" className="link-btn" onClick={() => setPicked([])}>全部</button>}
+          {picked.length > 0 && <button type="button" className="link-btn" onClick={() => setPicked([])}>{tr('all')}</button>}
         </div>
       </div>
       {error && <ErrorNote>{error}</ErrorNote>}
-      {loading && <p className="muted small">正在读取…</p>}
+      {loading && <p className="muted small">{tr('loading')}</p>}
       <div className="stats">
-        <Stat label={`近 ${data.days} 天 token${data.executors ? ` · ${data.executors.map(harnessName).join(' + ')}` : ''}`} value={tokens(t.tokens)} foot={`标准缓存命中率 ${hitPct(t)}`} />
-        <Stat label="费用" value={`$${t.usd.toFixed(0)}`} foot={`Claude 按 API 价折合（订阅不按量计费）${billedText(t.billed, 0) ? ` · 按量计费的执行器实付 ${billedText(t.billed, 0)}` : ''}`} />
-        <Stat label="有用量的任务" value={String(t.tasks)} foot={`平均每个 ${tokens(t.tokens / Math.max(1, t.tasks))}`} />
-        <Stat label="新输入 + 输出" value={tokens(t.fresh + t.output)} foot="真正新增的部分（不含缓存读取）" />
+        <Stat label={tr('tokenPeriod', { days: data.days }) + (data.executors ? ' · ' + data.executors.map(harnessName).join(' + ') : '')} value={tokens(t.tokens)} foot={tr('standardHit', { rate: hitPct(t) })} />
+        <Stat label={tr('cost')} value={formatMoney(t.usd, 'USD', 0)}
+          foot={tr('subscriptionEstimate') + (billed ? ' · ' + tr('metered', { amount: billed }) : '')} />
+        <Stat label={tr('meteredTasks')} value={formatCount(t.tasks)} foot={tr('average', { value: tokens(t.tokens / Math.max(1, t.tasks)) })} />
+        <Stat label={tr('newTokens')} value={tokens(t.fresh + t.output)} foot={tr('newHint')} />
       </div>
       <div className="columns">
-        <Card title="各场景占比" subtitle={metric === 'fresh' ? '只算新输入和输出，更接近真实负担' : '含缓存读取；长会话反复读缓存会把数字放大'}>
+        <Card title={tr('shareTitle')} subtitle={metric === 'fresh' ? tr('freshHint') : tr('readsHint')}>
           <Donut parts={parts} metric={metric} total={total} />
         </Card>
-        <Card title="每天用量" subtitle="按场景堆叠（token）">
+        <Card title={tr('dailyUsage')} subtitle={tr('stacked')}>
           <DayBars data={data} />
           <div className="legend legend-row">
             {GROUPS.map(g => <span key={g.key}><span className="swatch" style={{ background: g.color }} />{g.label}</span>)}
           </div>
         </Card>
       </div>
-      <Card title="场景明细">
+      <Card title={tr('scenarioDetails')}>
         <div className="table-wrap">
           <table>
-            <thead><tr><th>场景</th><th>任务</th><th>token</th><th>占比</th><th>新输入</th><th>缓存读取</th><th>命中率</th><th>输出</th><th>费用</th><th>平均每任务</th></tr></thead>
+            <thead><tr><th>{tr('scenario')}</th><th>{tr('tasks')}</th><th>{tr('tokenLabel')}</th><th>{tr('share')}</th><th>{tr('fresh')}</th><th>{tr('cacheRead')}</th><th>{tr('hitRate')}</th><th>{tr('output')}</th><th>{tr('cost')}</th><th>{tr('perTask')}</th></tr></thead>
             <tbody>
               {data.scenes.map(s => (
                 <tr key={s.key}>
-                  <td><span className="swatch" style={{ background: groupOf(s.key).color }} />{s.label}</td>
-                  <td>{s.tasks}</td><td>{tokens(s.tokens)}</td><td>{pct(s.tokens, t.tokens)}</td><td>{tokens(s.fresh)}</td>
+                  <td><span className="swatch" style={{ background: groupOf(s.key).color }} />{scenarioName(s.key, s.label)}</td>
+                  <td>{formatCount(s.tasks)}</td><td>{tokens(s.tokens)}</td><td>{pct(s.tokens, t.tokens)}</td><td>{tokens(s.fresh)}</td>
                   <td>{tokens(s.cacheRead)}</td><td>{hitPct(s)}</td><td>{tokens(s.output)}</td><td>{money(s.usd, s.billed)}</td><td>{tokens(s.avg)}</td>
                 </tr>
               ))}
@@ -215,40 +239,40 @@ export function UsageScenes() {
         </div>
       </Card>
       <div className="columns">
-        <Card title="用得最多的群和入口">
+        <Card title={tr('topSources')}>
           <div className="table-wrap">
             <table>
-              <thead><tr><th>群 / 入口</th><th>任务</th><th>token</th><th>费用</th><th>主要场景</th></tr></thead>
+              <thead><tr><th>{tr('source')}</th><th>{tr('tasks')}</th><th>{tr('tokenLabel')}</th><th>{tr('cost')}</th><th>{tr('primaryScenario')}</th></tr></thead>
               <tbody>
                 {data.byChat.map(c => (
-                  <tr key={c.key}><td>{c.key}</td><td>{c.tasks}</td><td>{tokens(c.tokens)}</td><td>{money(c.usd, c.billed)}</td><td className="muted">{c.mainScene}</td></tr>
+                  <tr key={c.key}><td>{sourceName(c.key)}</td><td>{formatCount(c.tasks)}</td><td>{tokens(c.tokens)}</td><td>{money(c.usd, c.billed)}</td><td className="muted">{labels.get(c.mainScene) || c.mainScene}</td></tr>
                 ))}
               </tbody>
             </table>
           </div>
         </Card>
-        <Card title="按空间和执行器">
+        <Card title={tr('byWorkspace')}>
           <div className="table-wrap">
             <table>
-              <thead><tr><th>空间</th><th>任务</th><th>token</th><th>费用</th></tr></thead>
-              <tbody>{data.bySpace.map(s => <tr key={s.key}><td>{s.key}</td><td>{s.tasks}</td><td>{tokens(s.tokens)}</td><td>{money(s.usd, s.billed)}</td></tr>)}</tbody>
+              <thead><tr><th>{tr('workspace')}</th><th>{tr('tasks')}</th><th>{tr('tokenLabel')}</th><th>{tr('cost')}</th></tr></thead>
+              <tbody>{data.bySpace.map(s => <tr key={s.key}><td>{spaceName(s.key)}</td><td>{formatCount(s.tasks)}</td><td>{tokens(s.tokens)}</td><td>{money(s.usd, s.billed)}</td></tr>)}</tbody>
             </table>
             <table>
-              <thead><tr><th>执行器</th><th>任务</th><th>token</th><th>费用</th></tr></thead>
-              <tbody>{data.byExecutor.map(s => <tr key={s.key} className={data.executors && !data.executors.includes(s.key) ? 'dim' : ''}><td>{harnessName(s.key)}</td><td>{s.tasks}</td><td>{tokens(s.tokens)}</td><td>{money(s.usd, s.billed)}</td></tr>)}</tbody>
+              <thead><tr><th>{tr('harness')}</th><th>{tr('tasks')}</th><th>{tr('tokenLabel')}</th><th>{tr('cost')}</th></tr></thead>
+              <tbody>{data.byExecutor.map(s => <tr key={s.key} className={data.executors && !data.executors.includes(s.key) ? 'dim' : ''}><td>{harnessName(s.key)}</td><td>{formatCount(s.tasks)}</td><td>{tokens(s.tokens)}</td><td>{money(s.usd, s.billed)}</td></tr>)}</tbody>
             </table>
           </div>
         </Card>
       </div>
-      <Card title="最耗 token 的 15 个任务">
+      <Card title={tr('topTasks')}>
         <div className="table-wrap">
           <table>
-            <thead><tr><th>任务</th><th>场景</th><th>群 / 入口</th><th>token</th><th>去掉缓存</th><th>费用</th><th>时间</th></tr></thead>
+            <thead><tr><th>{tr('task')}</th><th>{tr('scenario')}</th><th>{tr('source')}</th><th>{tr('tokenLabel')}</th><th>{tr('withoutCache')}</th><th>{tr('cost')}</th><th>{tr('time')}</th></tr></thead>
             <tbody>
               {data.top.map(x => (
                 <tr key={x.id}>
-                  <td title={x.id}>{x.title}</td><td>{x.sceneLabel}</td><td className="muted">{x.chat}</td><td>{tokens(x.tokens)}</td>
-                  <td>{tokens(x.fresh)}</td><td>{money(x.usd, x.billed)}</td><td className="muted">{new Date(x.created).toLocaleString('zh-CN', { timeZone: brand.timeZone, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}</td>
+                  <td title={x.id}>{x.title}</td><td>{x.scene ? scenarioName(x.scene, x.sceneLabel) : labels.get(x.sceneLabel) || x.sceneLabel}</td><td className="muted">{sourceName(x.chat)}</td><td>{tokens(x.tokens)}</td>
+                  <td>{tokens(x.fresh)}</td><td>{money(x.usd, x.billed)}</td><td className="muted">{formatTime(x.created)}</td>
                 </tr>
               ))}
             </tbody>

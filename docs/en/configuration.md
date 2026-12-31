@@ -24,6 +24,7 @@ A minimal file (`config/profile.example.json`):
   "agent": {"name": "Herald"},
   "owner": {"name": "Alex", "nickname": ""},
   "timezone": {"id": "UTC", "label": "UTC"},
+  "defaultLocale": "en",
   "language": "English",
   "publicUrl": "https://agent.example.com",
   "github": {"account": "your-github-login", "orgs": ["your-org"]},
@@ -37,13 +38,32 @@ A minimal file (`config/profile.example.json`):
 | Key | Default | Meaning |
 |---|---|---|
 | `agent.name` | `Herald` | The agent's name: how it introduces itself, signs messages, is recognised when mentioned in groups; also the TOTP issuer. |
-| `owner.name` | `主人` | How prompts, private messages and approval requests call the owner. |
+| `owner.name` | `Owner` | How prompts, private messages and approval requests call the owner. |
 | `owner.nickname` | `""` | Another name for the owner, shown as `name（nickname）` in prompts. |
 | `owner.aliases` | `[]` | More ways people refer to the owner (spellings, initials). With the agent name, `owner.name` and `owner.nickname` they are the words that make the agent listen in on a group message without an @. The value saved in the dashboard's collaboration settings wins. |
 | `timezone.id` | the host's zone | IANA zone (e.g. `Europe/Berlin`). Scheduled wakes, the daily brief, the nightly snapshot and "what time is it" in prompts use it. |
 | `timezone.label` | same as `id` | How messages name the zone (e.g. `Berlin time`). |
-| `language` | `English` | The agent's default reply language (it still answers in the language it is addressed in). The dashboard is in Chinese regardless. |
+| `defaultLocale` | `en` | Default language for the dashboard and system messages. Choose `en` or `zh-CN`. |
+| `language` | `English` | Default language for agent replies. Use a language name such as `English` or `简体中文`. |
 | `publicUrl` | `http://127.0.0.1:18760` | The dashboard's public address, without trailing slash. Used for the Feishu sign-in callback (`<publicUrl>/api/auth/feishu/callback`), CLI download, install and sign-in links, and links in messages. A value saved in the dashboard settings wins. Must be HTTPS (or HTTP on localhost) for the CLI installer. |
+
+### Dashboard and reply languages
+
+Choose **English** or **简体中文** at sign-in. The sign-in page uses your explicit choice first, then a supported browser language, then `defaultLocale`. After sign-in, your saved account preference takes priority. Two people can use the same browser with different dashboard languages.
+
+Set **reply language** separately. For example, you can use a Chinese dashboard, request English replies in one shared thread and leave other conversations on automatic. Automatic replies follow the language of the current request. If the language is unclear, the agent uses `language` from the deployment profile. Switching the dashboard language leaves existing messages intact.
+
+Open **Chat settings → Reply language** to change future replies in a web conversation. In a shared thread the change applies to everyone. Select **Use default settings** to clear the thread preference.
+
+The agent checks the thread preference first, then the recipient’s account preference, then the workspace default. In a group chat on a messaging platform, the workspace language takes precedence over a participant’s personal settings. If no preference applies, the agent follows the current request. Set the initial workspace default in `team.spaces.<spaceId>.locale` in `config/profile.json`. A value saved through the dashboard takes priority over that setting.
+
+The dashboard saves preferences through these authenticated endpoints. Use `en` or `zh-CN`, or send `null` to clear the corresponding override.
+
+| Scope | Request | Who can change it |
+|---|---|---|
+| Account | `PUT /api/me/locale` with `{"locale":"zh-CN","replyLocale":"en"}` | The signed-in user. Omit `replyLocale` to keep the current reply setting. |
+| Workspace default | `PATCH /api/spaces/:space/locale` with `{"locale":"zh-CN"}` | An owner or administrator with write access to that workspace. |
+| Web conversation | `PATCH /api/chat/threads/:id` with `{"replyLocale":"en"}` | The owner of a private thread or a manager of a shared thread. The main thread has no separate setting. |
 
 ### GitHub and GitLab
 

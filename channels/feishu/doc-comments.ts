@@ -1,3 +1,4 @@
+import {t as tr} from '../../core/sdk.ts';
 import {hash, type ChannelContext} from '../../core/sdk.ts';
 
 /** Provide a lazy, event-scoped reader. batchQuery includes anchored comments which fileComment.get omits. */
@@ -34,7 +35,7 @@ export function documentComments(ctx: ChannelContext, client: any, appId: string
     reply = next.data?.items?.find(match);
     token = next.data?.has_more && next.data.page_token;
    }
-   if (r?.code !== 0 || !reply || reply.user_id && reply.user_id !== senderId) throw new Error('无法读取这条文档评论');
+   if (r?.code !== 0 || !reply || reply.user_id && reply.user_id !== senderId) throw new Error(tr('Could not read the document comment.','无法读取这条文档评论'));
    const text = reply.content.elements.map((e: any) => e.text_run?.text || e.docs_link?.url || (e.person ? '@' + e.person.user_id : '')).join('');
    return {text, quote: item.quote};
   };

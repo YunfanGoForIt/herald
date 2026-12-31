@@ -1,22 +1,26 @@
 // Dashboard part of the reference team portal extension.
 // Demonstrates custom theme CSS variables, navigation overrides, a custom page route, and onboarding steps.
-import {Card, Empty, Facts, useApp, type ExtensionWeb} from '../../../web/sdk';
+import {createTranslator, useLocale, Card, Empty, Facts, useApp, type ExtensionWeb} from '../../../web/sdk';
+import messages from './messages';
+
+const tr = createTranslator(messages);
 
 function PortalPage() {
+  useLocale();
   const { state } = useApp();
   const count = state.extensions?.['example-team-portal']?.announcements ?? 0;
   return (
-    <Card title="Team Portal" subtitle="Reference workspace portal page provided by an opt-in extension.">
+    <Card title={tr('title')} subtitle={tr('subtitle')}>
       <Facts
         items={[
-          ['Announcements', count],
-          ['Timezone', state.runtime?.timezone || '—'],
-          ['Active spaces', state.spaces.length],
+          [tr('announcements'), count],
+          [tr('timezone'), state.runtime?.timezone || '—'],
+          [tr('spaces'), state.spaces.length],
         ]}
       />
       {count === 0 && (
-        <Empty title="No announcements yet">
-          Send <code>/portal Welcome team</code> in chat to store an announcement in the plugin table.
+        <Empty title={tr('empty')}>
+          {tr('send')} <code>{tr('example')}</code> {tr('store')}
         </Empty>
       )}
     </Card>
@@ -28,17 +32,17 @@ export default {
     cssVars: {
       '--accent': '#2563eb',
     },
-    tagline: 'Team Workspace Portal',
+    get tagline() { return tr('tagline'); },
   },
   navOverrides: {
     rename: {
-      overview: 'Home',
+      get overview() { return tr('home'); },
     },
   },
   pages: [
     {
       id: 'portal',
-      label: 'Portal',
+      get label() { return tr('portal'); },
       component: PortalPage,
       order: 50,
     },
@@ -46,10 +50,10 @@ export default {
   onboardingSteps: [
     {
       id: 'portal-first-announcement',
-      title: 'Publish your first portal announcement',
-      description: 'Use the /portal command in chat to post a workspace welcome message.',
+      get title() { return tr('publish'); },
+      get description() { return tr('hint'); },
       done: (state) => Number(state.extensions?.['example-team-portal']?.announcements || 0) > 0,
-      actionLabel: 'Open Portal',
+      get actionLabel() { return tr('open'); },
       actionPath: 'portal',
     },
   ],

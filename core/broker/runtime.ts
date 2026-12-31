@@ -1,3 +1,5 @@
+import {withLocale,localeForTask,t} from '../i18n/server.ts';
+import {localizeError} from '../i18n/errors.ts';
 import {instance} from '../instance.ts';
 import {observe, requestId} from '../observe.ts';
 import Fastify from 'fastify';
@@ -25,11 +27,11 @@ import {recoverApprovalWaits} from '../tasks/operations.ts';
 export {recorded} from './context.ts';
 import {callStarted,callEnded} from '../tasks/liveness.ts';
 // The task a broker call belongs to (its worker token), or null.
-function taskOfToken(req:any):string|null{
+function taskOfToken(req:any){
  const h=req.headers['x-api-key']||req.headers.authorization?.replace(/^Bearer /,'');
  if(!h)return null;
- const w:any=db.prepare('SELECT task_id FROM worker_tokens WHERE token=?').get(hash(String(h)));
- return w?.task_id||null;
+ return db.prepare(`SELECT t.id,t.space_id,t.origin FROM worker_tokens w JOIN tasks t ON w.task_id=t.id
+  WHERE w.token=? AND w.expires>?`).get(hash(String(h)),Date.now());
 }
 // At most one write per task every 30 s: a busy run makes many calls a minute.
 const BEAT_EVERY_MS=30e3;
@@ -79,13 +81,22 @@ export async function startRuntime(save:any){useSaveDoc(save);if(!getSetting('ep
  recoverApprovalWaits();
  // Liveness (core/tasks/liveness.ts): every call with a task's token is a heartbeat, and a call in flight keeps the
  // task alive however long it takes.
- broker.addHook('onRequest',async(req:any)=>{const id=taskOfToken(req);if(!id)return;req.livenessTask=id;callStarted(id);beat(id);});
+ broker.addHook('onRequest',(req:any,_reply:any,next:()=>void)=>{
+  const task=taskOfToken(req);
+  if(!task)return next();
+  const id=String(task.id);
+  req.livenessTask=id;callStarted(id);beat(id);
+  withLocale(localeForTask(task),next);
+ });
  const done=async(req:any)=>{if(!req.livenessTask)return;callEnded(req.livenessTask);beat(req.livenessTask);req.livenessTask=null;};
  broker.addHook('onResponse',done);
  broker.addHook('onRequestAbort',done);
- broker.addHook('preSerialization',async(req:any,reply:any,payload:any)=>{if(!['/shell','/send','/inbox','/schedule','/guide','/knowledge/read','/usage','/tool','/recall','/company-context','/task-history','/web-search','/skills'].includes(String(req.url).split('?')[0])||!payload||typeof payload!=='object'||Array.isArray(payload)||reply.statusCode>=300)return payload;try{const w=worker(req,true);const n=[receiptReminder(w.task),takeNotices(w.task_id)].filter(Boolean).join('\n\n');if(n)return {...payload,notice:n};}catch{}return payload;});
+ broker.addHook('preSerialization',async(req:any,reply:any,payload:any)=>{
+  if(reply.statusCode>=400 && typeof payload?.error==='string' && !payload.code)
+   return {...payload,...localizeError(payload.error,reply.statusCode)};
+  if(!['/shell','/send','/inbox','/schedule','/guide','/knowledge/read','/usage','/tool','/recall','/company-context','/task-history','/web-search','/skills'].includes(String(req.url).split('?')[0])||!payload||typeof payload!=='object'||Array.isArray(payload)||reply.statusCode>=300)return payload;try{const w=worker(req,true);const n=[receiptReminder(w.task),takeNotices(w.task_id)].filter(Boolean).join('\n\n');if(n)return {...payload,notice:n};}catch{}return payload;});
  // Include route and task ID in internal error events for traceability.
- broker.setErrorHandler((e:any,req:any,reply)=>{reply.code(e.statusCode||500).send({error:e.statusCode?e.message:'内部操作失败'});if(!e.statusCode)event('error',`${String(req.url).split('?')[0]}：${String(e.message).slice(0,300)}`,null,req.livenessTask||null);});
+ broker.setErrorHandler((e:any,req:any,reply)=>{reply.code(e.statusCode||500).send(e.statusCode?localizeError(e.message,e.statusCode):{error:t('Operation failed.','内部操作失败'),code:'INTERNAL_ERROR'});if(!e.statusCode)event('error',`${String(req.url).split('?')[0]}：${String(e.message).slice(0,300)}`,null,req.livenessTask||null);});
  // Routes by domain (core/broker/routes/).
  lifecycleRoutes(broker);
  knowledgeRoutes(broker);
@@ -97,13 +108,20 @@ export async function startRuntime(save:any){useSaveDoc(save);if(!getSetting('ep
  await broker.listen({host:BROKER_HOST,port:instance.brokerPort});
  onEnqueue(()=>void deliverOutbox().catch(()=>{}));onApproved(kick);
  onApprovalRequest((text,ref,taskId)=>{enqueue(ownerInboxFor(taskId?db.prepare('SELECT origin FROM tasks WHERE id=?').get(taskId):null),text,{kind:'opapproval',ref,taskId});});
- onApprovedAfterEnd((row,t)=>void taskCreate(t.space_id,'已批准的操作：'+t.title.slice(0,50),approvedOpPrompt(row,t),'work',JSON.parse(t.origin),true,t.session_key,row).catch(e=>event('error',`批准后的执行没能开始（${row.id}）：${String(e.message).slice(0,200)}`,t.space_id,t.id)));
+ onApprovedAfterEnd((row,task)=>withLocale(localeForTask(task),()=>void taskCreate(task.space_id,
+  t('Approved operation: ','已批准的操作：')+task.title.slice(0,50),approvedOpPrompt(row,task),'work',JSON.parse(task.origin),true,task.session_key,row)
+  .catch(e=>event('error',t('Could not start approved operation {id}: {error}','批准后的执行没能开始（{id}）：{error}',{id:row.id,error:String(e.message).slice(0,200)}),task.space_id,task.id))));
  outboxTimer=setInterval(()=>{void deliverOutbox().catch(()=>{});},3000);outboxTimer.unref?.();
  maintenanceTimer=setInterval(()=>{void scheduledMaintenance().catch(e=>event('error',String(e.message).slice(0,300)));},30000);maintenanceTimer.unref?.();
 }
 
 /** The turn that performs an operation the owner approved after the task asking for it had ended. */
 function approvedOpPrompt(row:any,t:any){
+ if (localeForTask(t)==='en') return `The owner approved operation ${row.id} after its original turn ended.
+${row.summary}
+
+Verify the target still exists and circumstances have not changed. Perform only this exact operation using the same tool, command and arguments. Any change requires fresh approval. If circumstances changed, stop and explain. Report the result briefly.
+Original task: ${t.title.slice(0,80)}`;
  return `【批准后执行】本人批准了这个对话此前申请的操作（${row.id}），申请它的那一轮已经结束：
 ${row.summary}
 

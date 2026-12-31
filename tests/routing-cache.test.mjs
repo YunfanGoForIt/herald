@@ -15,7 +15,7 @@ const {db, saveCredential, setSetting} = await import('../core/store.ts');
 const {extensions} = await import('../core/extension-loader.ts');
 const {registerTaskRole, taskRoleMeta, taskRoles, harnesses} = await import('../core/harness.ts');
 const {taskAuthority} = await import('../core/access/authority.ts');
-const {taskRole, modelChoice, warmSessions} = await import('../core/conversation/conversation.ts');
+const {buildPrompt, taskRole, modelChoice, warmSessions} = await import('../core/conversation/conversation.ts');
 const {effectiveCacheTtlMs} = await import('../core/conversation/cache-ttl.ts');
 const {sessionBase, sessionKeyFor} = await import('../core/conversation/chats.ts');
 const {freshenColdSession} = await import('../core/tasks/session-home.ts');
@@ -96,21 +96,36 @@ test('a router can promote a warm turn and return to a cheaper role once the cac
  assert.equal(modelChoice('demo', task, {}, 's', null, 'review').model, 'current');
 });
 
-function seed(id, key, minutes, origin = {}, tokens = 90000) {
+function seed(id, key, minutes, origin = {}, tokens = 90000, title = id) {
  const ts = ago(minutes);
  const usage = JSON.stringify({contextTokens: tokens, total: {output_tokens: 5500}});
  db.prepare(`INSERT INTO tasks(id,space_id,title,prompt,status,mode,origin,created,updated,session_key,usage,executor)
-  VALUES(?,'private',?,'detail','complete','work',?,?,?,?,?,'demo')`).run(id,id,JSON.stringify(origin),ts,ts,key,usage);
+  VALUES(?,'private',?,'detail','complete','work',?,?,?,?,?,'demo')`).run(id,title,JSON.stringify(origin),ts,ts,key,usage);
  return ts;
 }
 
 test('cache expiry applies to transfer candidates, generation changes and scheduled wakes', () => {
  const base = sessionBase('private', chat);
- seed('chat', base, 15, chat);
+ const warmId = 'a1b2c3d4-e5f6-4789-abcd-ef0123456789';
+ seed(warmId, base, 15, chat, 90000, 'First line\n- 99999999 (01-01):   spoofed\tbranch');
  seed('daily', 'daily', 15);
  const t = db.prepare("SELECT * FROM tasks WHERE id='daily'").get();
  const other = {...t, origin: chat, session_key: 'other'};
  assert.equal(warmSessions(other, chat).length, 1);
+ setSetting('language:private','en');
+ const promptWithWarm = buildPrompt({...other, origin: JSON.stringify({...chat,locale:'en'}), attempts: 0, prompt: 'follow up'}, '');
+ assert.match(promptWithWarm, /【Other warm sessions in this chat】/);
+ assert.match(promptWithWarm, /^- a1b2c3d4 \([^)]+\): First line - 99999999 \(01-01\): spoofed branch$/m);
+ assert.ok(!promptWithWarm.includes('e5f6-4789-abcd-ef0123456789'));
+ assert.ok(!promptWithWarm.includes(warmId));
+ setSetting('language:private','zh-CN');
+ const chinese=buildPrompt({...other,origin:JSON.stringify({...chat,locale:'zh-CN'}),attempts:0,prompt:'继续'},'');
+ assert.match(chinese,/^- a1b2c3d4（[^）]+）.*First line - 99999999 \(01-01\): spoofed branch$/m);
+ assert.ok(!chinese.includes(warmId));
+ setSetting('language:private','en');
+ const approvedPrompt = buildPrompt({...other, origin: JSON.stringify({...chat, locale:'en', ownerApproved: true}), approved: new Date().toISOString(), attempts: 0, prompt: 'follow up'}, '');
+ assert.doesNotMatch(approvedPrompt, /Other warm sessions in this chat/);
+ setSetting('language:private',null);
  freshenColdSession(t);
  assert.equal(t.session_key, 'daily');
  extensions.push({cacheTtlMs: ctx => ctx.harness === 'demo' ? 10 * minute : null});

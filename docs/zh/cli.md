@@ -6,7 +6,7 @@
 
 | 部分 | 位置 |
 |---|---|
-| 客户端：单个文件，Node.js 18+，无依赖 | `channels/cli/herald.mjs` |
+| 客户端：单个文件，Node.js 26.15.1+，无依赖 | `channels/cli/herald.mjs` |
 | 服务端：`/api/cli/*`、飞书登录、安装脚本、更新检查 | `channels/cli/server.ts` |
 | 公开页和更新记录：`/cli`、`/cli/changelog` | `channels/cli/site.ts` |
 | 账号与密钥：`cli_users`、`cli_keys` 表；朋友任务的围栏 | `channels/cli/guest.ts`、`core/access/` |

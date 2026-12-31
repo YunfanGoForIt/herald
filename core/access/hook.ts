@@ -1,9 +1,11 @@
 // The fence around a webhook's task (origin.platform 'hook', who.ts hookOrigin): an outside agent pushed it, and
 // whatever the task reads can leave through that agent's own tools (an MCP server the broker never sees). So the
 // broker refuses, at call time and keyed on the origin, everything that reads the owner's or the companies' data or
-// speaks for him. The tool list stays the same as every other task's (refuse at call time, don't vary the list).
+// speaks for him. An extension may explicitly expose an event-bound tool to its own webhook tasks.
 // Reads that stay allowed are narrowed where the data is read: knowledge and memories to the
 // shared scope (disclosure.ts readSpace, memory.ts recallScopes), task history to the task itself (library.ts).
+import {hookToolAllowed} from '../extension-hooks.ts';
+import {taskOrigin} from './authority.ts';
 import {harnessRelayRoutes} from '../harness.ts';
 import {fromHook} from './who.ts';
 
@@ -13,8 +15,12 @@ import {fromHook} from './who.ts';
 const URLS = new Set(['/result', '/failure', '/progress', '/checkpoint', '/idle', '/shell', '/image', '/tools', '/tool',
  '/guide', '/skills', '/web-search', '/request', '/schedule', '/recall', '/knowledge/read', '/task-history']);
 /** /tool names it may call; every other one (lark, inbox, company, history of other tasks, ops, git, GitHub, GitLab,
- *  every extension tool: search, documents, jobs…) is refused. */
+ *  extension tools without an explicit binding to this hook) is refused. */
 const TOOLS = new Set(['guide', 'skills', 'knowledge-search', 'knowledge-read', 'history']);
+
+// Public MCP names corresponding to the broker paths above.
+export const hookCoreTools = ['bash','view_image','read_guide','knowledge','recall','task_history',
+ 'list_skills','read_skill','schedule_wake','request_work','web_search'];
 
 const REFUSED = '外部推送（webhook）建的任务不能使用这个功能：它只能查共享知识、公开网页，在自己的会话里做事；要本人的资料、聊天或权限，用 request_work 登记给本人';
 
@@ -25,11 +31,13 @@ function relay(url: string) {
 
 /** Why a webhook's task may not make this broker call, or null when it may (or the task is not a webhook's). */
 export function hookBlock(t: any, url: string, b: any): string | null {
- let origin: any = {};
- try { origin = JSON.parse(t?.origin || '{}'); } catch {}
+ const origin = taskOrigin(t);
  if (!fromHook(origin)) return null;
  if (relay(url)) return null;
  if (!URLS.has(url)) return REFUSED;
- if (url === '/tool' && !TOOLS.has(String(b?.tool || ''))) return REFUSED;
+ if (url === '/tool') {
+  const name = typeof b?.tool === 'string' ? b.tool : '';
+  if (!TOOLS.has(name) && !hookToolAllowed(t, name)) return REFUSED;
+ }
  return null;
 }

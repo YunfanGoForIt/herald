@@ -8,7 +8,7 @@ import test, {after} from 'node:test';
 const root = mkdtempSync(join(tmpdir(), 'herald-approval-'));
 process.env.HERALD_DATA = root;
 process.env.HERALD_KEY = join(root, 'key');
-process.env.HERALD_PROFILE = '{}';
+process.env.HERALD_PROFILE = JSON.stringify({defaultLocale:'zh-CN'});
 writeFileSync(process.env.HERALD_KEY, Buffer.alloc(32, 1));
 const {db, now} = await import('../core/store.ts');
 const {requireApproval, decideApproval, onApprovedAfterEnd} = await import('../core/access/approvals.ts');

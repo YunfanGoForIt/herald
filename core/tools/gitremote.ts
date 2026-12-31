@@ -1,3 +1,4 @@
+import {localeForUser, translate} from '../i18n/server.ts';
 import {authorizedWork} from '../access/authority.ts';
 // Git over SSH to the configured GitLab (profile.gitlab.host) and to GitHub. Task containers have no route out, so a
 // forwarder on Herald's internal gateway (172.30.77.1:2222) connects to the GitLab host's port 22, through the intranet
@@ -112,8 +113,11 @@ if [ "$ACTION" = clone ] && [ -n "$PATHS" ]; then cd "$DEST" && printf '%s\\n' "
  const job=(previous||Promise.resolve()).catch(()=>{}).then(exec1);if(lockKey){locks.set(lockKey,job);void job.finally(()=>{if(locks.get(lockKey)===job)locks.delete(lockKey);});}
  const started=Date.now(),r=await job;
  if(action==='push'&&isProtected&&r.code===0){
-  event('github',`本人任务直推 GitHub 受保护分支 ${repo}@${ref}`,w.space_id,w.task_id);
-  enqueue(ownerInbox(),`本人任务直推 GitHub 分支：${repo} → ${ref}（任务 ${w.task_id.slice(0,8)}，${AGENT}）`,{kind:'notice',taskId:w.task_id});
+  const locale = localeForUser('owner');
+  event('github',translate(locale, 'Owner task pushed directly to protected GitHub branch {repo}@{ref}',
+   '本人任务直推 GitHub 受保护分支 {repo}@{ref}', {repo,ref}),w.space_id,w.task_id);
+  enqueue(ownerInbox(),translate(locale, '{agent} pushed directly to GitHub branch {repo} → {ref} (owner task {id})',
+   '本人任务直推 GitHub 分支：{repo} → {ref}（任务 {id}，{agent}）', {repo,ref,id:w.task_id.slice(0,8),agent:AGENT}),{kind:'notice',taskId:w.task_id});
  }
  return {exitCode:r.code,elapsedSeconds:Math.round((Date.now()-started)/1000),repo,dir:action==='ls-remote'?undefined:dir,output:r.out.replace(/ssh:\/\/git@172\.30\.77\.1:2222\//g,`git@${GITLAB}:`).replace(/ssh:\/\/git@172\.30\.77\.1:2223\//g,'git@github.com:').replace(/^\*\*.*$/gm,'').trim().slice(-30000)};
 }

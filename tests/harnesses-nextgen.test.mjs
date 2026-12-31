@@ -13,6 +13,7 @@ import {tmpdir} from 'node:os';
 import {randomBytes} from 'node:crypto';
 
 const tmpDir = mkdtempSync(join(tmpdir(), 'herald-nextgen-'));
+process.env.HERALD_PROFILE = JSON.stringify({defaultLocale:'zh-CN'});
 process.env.HERALD_DATA = tmpDir;
 process.env.HERALD_KEY = join(tmpDir, 'test.key');
 writeFileSync(process.env.HERALD_KEY, randomBytes(32));

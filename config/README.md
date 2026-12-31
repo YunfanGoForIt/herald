@@ -1,4 +1,10 @@
-# 部署配置（profile）
+# Deployment configuration
+
+Copy `config/profile.example.json` to `config/profile.json`. Set `defaultLocale` to `en` or `zh-CN` for the dashboard and notifications. The separate `language` setting is the agent's fallback when a conversation has no explicit reply preference and the sender's language is unclear. The default is English. Keep credentials in the encrypted store and keep deployment files out of version control. Restart the service after editing the profile.
+
+[Configuration reference](../docs/en/configuration.md) · [简体中文配置说明](../docs/zh/configuration.md)
+
+## 部署配置（profile）
 
 一个部署里所有「属于你」的设置都在 `config/profile.json`：智能体叫什么、主人是谁、用哪个时区说话、公网地址、可选的 GitHub / GitLab / 内网。这里**不放任何密钥**：飞书、QQ、GitLab、Claude 等凭据在看板里填写，加密后存进数据库。
 
@@ -13,16 +19,19 @@ cp config/profile.example.json config/profile.json   # 然后按下面的说明�
 - 缺省的字段使用内置默认值（见 `core/profile.mjs`）；文件不存在时全部使用默认值。
 - 修改后重启控制服务生效（`systemctl restart herald`）。
 
+[English configuration guide](../docs/en/configuration.md#dashboard-and-reply-languages) · [界面与回复语言](../docs/zh/configuration.md#界面与回复语言)
+
 ## 字段
 
 | 字段 | 默认值 | 说明 |
 |---|---|---|
 | `agent.name` | `Herald` | 智能体的名字：自我介绍、群里被提到时识别、消息署名。 |
-| `owner.name` | `主人` | 主人（唯一拥有全部权限的人）的称呼，出现在提示词、私信和审批消息里。 |
+| `owner.name` | `Owner` | 主人（唯一拥有全部权限的人）的称呼，出现在提示词、私信和审批消息里。 |
 | `owner.nickname` | 空 | 主人的别名。群里提到智能体名、`owner.name` 或这个别名时，智能体会旁听并判断是否回应。 |
-| `timezone.id` | `UTC` | IANA 时区名。定时唤醒、每日简报、提示词里的「现在几点」都按这个时区。 |
-| `timezone.label` | `UTC` | 时区在中文消息里的叫法，如「东京时间」「UTC」。 |
-| `language` | `English` | 智能体默认使用的语言。 |
+| `timezone.id` | 主机时区 | IANA 时区名。定时唤醒、每日简报和任务时间按该时区显示。 |
+| `timezone.label` | 同 `id` | 时区在消息中的名称，例如「UTC+8」或「UTC」。 |
+| `defaultLocale` | `en` | 看板和系统消息的默认语言，可选 `en` 或 `zh-CN`。登录后优先采用当前账号的设置。 |
+| `language` | `English` | 智能体的默认回复语言。未指定回复语言且无法从提问判断语言时使用。 |
 | `publicUrl` | `http://127.0.0.1:18760` | 看板的公网地址（不带结尾斜杠）。用于飞书登录回调（`<publicUrl>/api/auth/feishu/callback`）和命令行客户端的下载、登录链接。看板设置里保存的值优先。 |
 | `github.account` | 空 | 主人的 GitHub 登录名。GitHub 工具据此区分「主人自己的仓库」和其他仓库。不用 GitHub 可留空。 |
 | `github.orgs` | `[]` | 主人所在、允许用组织令牌操作的 GitHub 组织。 |

@@ -621,3 +621,37 @@ Only the newest request for a space and channel remains active. The state expire
 - Implement `resolveChat(config, spaceId, chatId)` to check bot membership. Return `{member, name?}` or null for an inconclusive lookup. An administration route can call `channelSetup.refreshGroup(actor, spaceId, channel, chatId)`. The host checks permissions and connection revision on both sides of the lookup.
 - `RichMessage` accepts a short `tag`, a native image `{key, alt}` or a link `{url, alt}`. URLs must use HTTPS and contain no credentials. Feishu displays links as buttons without fetching remote content. A timeline is an array of `{label, time?, detail?, badge?, items?}`.
 - For display-only group announcements, use `kind: 'message'` and `rich.groupCard: true` in `enqueue`. Include a complete plain text fallback. Reply buttons, forms and approval choices retain their private interaction restrictions.
+
+### Replacing interactive cards
+
+Declare `channel.supersede` in `requiresSdk` and check `supportsCard(origin.platform, 'supersede')`. Feishu supports replacement in private chats. Reuse a stable `rich.supersedeKey` (1–80 characters) for successive versions of the same topic.
+
+```ts
+enqueue(origin, 'Please choose a date.', {
+ kind: 'message', cardIssuer: 'calendar',
+ rich: {title: 'Meeting', supersedeKey: 'meeting-42',
+  buttons: [{label: 'Tomorrow', reply: 'Tomorrow'}]},
+});
+```
+
+Forms use `form.extension` as their issuer. For reply buttons, supply your extension name as `cardIssuer`. Without it, buttons are scoped to the sending task, including calls to `send_message`. Without either an issuer or a task, replacement is disabled. Each workspace, channel connection, private recipient and issuer has independent topics. Approvals and questions keep their own lifecycle.
+
+The latest enqueued card with confirmed delivery wins. A held message, failed delivery or text fallback leaves existing actions usable. Older delayed sends are skipped once a newer card arrives. A late tap or replay is rejected even if the visual update fails. An action already accepted can finish. Keep the same topic, form issuer and reply buttons when calling `redrawSent`. Send a new card to change or reorder reply buttons.
+
+A channel advertising `'supersede'` in `cards` calls the optional sixth argument of `deliver`, `confirmCard?.()`, only for an interactive card sent successfully with a platform ID. Check `outbox.superseded_by` again before dispatching a callback or replay, and render a read-only card on redraw when set.
+
+### Closing private cards
+
+Declare `channel.close` in `requiresSdk`. Save the outbox ID returned by `enqueue` alongside the original private destination. Use `cardIssuer` for reply buttons and `form.extension` for forms. Once the interaction ends, close those receipts explicitly.
+
+```ts
+if (supportsCard(origin.platform, 'close')) {
+  const result = await closeCards({
+    origin, issuer: 'calendar', outboxIds: [outboxId], state: 'expired',
+  });
+}
+```
+
+Pass 1–100 IDs. Valid states are `expired`, `resolved` and `cancelled`. For a task from a different workspace, also pass its `spaceId`. The host checks the original workspace, channel, app, recipient and issuer. Only confirmed, open interactive cards are eligible. An empty `closedIds` means nothing changed. `patched` counts confirmed visual updates and `patchFailed` counts unconfirmed updates. Callback handling stops before the first edit, even if the platform is unavailable. This operation leaves approval decisions and newer cards untouched.
+
+Channels advertising `close` must confirm delivery as above, reject taps and retries when `outbox.card_closed` is set, and redraw closed cards without controls.

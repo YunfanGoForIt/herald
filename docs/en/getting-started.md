@@ -4,13 +4,13 @@
 
 This page takes you from an empty Linux server to a running Herald that answers in a chat and runs its first task. The ideas behind it (spaces, tasks, harnesses, the broker) are in [concepts.md](concepts.md); every setting is in [configuration.md](configuration.md).
 
-> **Language.** The dashboard and many server messages (errors, notices, approval prompts) are in Chinese; the strings are not extracted for translation yet. The agent itself answers in the language set by `language` in `config/profile.json` (default `English`), or in the language it is addressed in.
+> **Language.** Choose English or Simplified Chinese at sign-in or in your account settings. You can set a different language for agent replies. See [Dashboard and reply languages](configuration.md#dashboard-and-reply-languages).
 
 ## Requirements
 
 - A Linux server (examples use Debian/Ubuntu). 4 cores and 8 GB of RAM is a sensible start; each running task is a container, so memory grows with parallel tasks.
 - Docker CE, with the service able to use `/run/docker.sock`.
-- Node.js 26.13 or newer, installed as `/usr/local/bin/node` (the systemd unit and the code start helpers from that path), plus `pnpm`, `git`, `curl`.
+- Node.js 26.15.1 or newer, installed as `/usr/local/bin/node` (the systemd unit and the code start helpers from that path), plus `pnpm`, `git`, `curl`.
 - `sqlite3` (used by `deploy/restart-safe.sh`), `tar` and `pigz` (nightly snapshots).
 - At least one harness account: a Claude Code subscription, an API credential for Codex, or a Gemini API key for Antigravity. See [harnesses.md](harnesses.md).
 - Optional: a domain pointing at the server (needed for HTTPS, Feishu sign-in and the CLI for other people), and a chat bot on Feishu/Lark, QQ or WeChat. See [channels.md](channels.md).
@@ -35,7 +35,7 @@ pnpm build                                            # dashboard → dist/
 cp config/profile.example.json config/profile.json   # deploy/install.sh also does this when it is missing
 ```
 
-Edit at least `owner.name`, `timezone` (`id` is an IANA zone; without it the host's zone is used), `language` and `publicUrl`. Fill `github`, `gitlab` and `network` only if you use them. All keys: [configuration.md](configuration.md#configprofilejson).
+Edit at least `owner.name`, `timezone` (`id` is an IANA zone; without it the host's zone is used), `defaultLocale`, `language` and `publicUrl`. Fill `github`, `gitlab` and `network` only if you use them. All keys: [configuration.md](configuration.md#configprofilejson).
 
 `config/profile.json`, `config/persona.md`, `config/library/`, `config/skills/` and `config/mcp.json` belong to your deployment and stay out of git: the repository's `.gitignore` already ignores them (and any `config/*.local.*` file). To keep them outside the checkout altogether, point `HERALD_CONFIG` at a `profile.json` elsewhere; the other files are then read from that file's folder.
 
@@ -159,17 +159,17 @@ The token file is deleted as soon as the admin exists. Later sign-ins need passw
 
 ## 8. Connect a harness and a chat channel
 
-1. **Harness.** In the dashboard, connect at least one harness: log Claude Code in with your subscription (the dashboard shows the login link and takes the code), or enter Codex/Antigravity credentials. Under 系统 (System) → 执行器 (Harnesses), put them in order: the first available one runs new tasks; the rest take over when it fails. Details: [harnesses.md](harnesses.md).
+1. **Harness.** In the dashboard, connect at least one harness: log Claude Code in with your subscription (the dashboard shows the login link and takes the code), or enter Codex/Antigravity credentials. Under **Agent and system → Harnesses and models**, put them in order: the first available one runs new tasks; the rest take over when it fails. Details: [harnesses.md](harnesses.md).
 2. **Scene and channel.** Create a company scene, choose its platform (Feishu or QQ; WeChat joins a Feishu scene as a second door) and fill in the bot's credentials. Saved secrets are never shown again. Per-platform setup (permissions, event subscriptions, the owner's IDs, "global entry" bot): [channels.md](channels.md).
 3. **Optional:** GitLab for a company scene (host, personal access token, proxy), the CLI for yourself and friends ([cli.md](cli.md)), extensions ([extensions.md](extensions.md)).
 
 ## 9. A first task
 
 - **From the dashboard:** New task → choose a scene, a title, a prompt and a mode (`work` may write; `qa` is read-only). The task appears with its status, progress and result.
-- **From a chat:** message the bot privately or @-mention it in a group. Your own messages as the owner are authorised work; messages from anyone else are read-only Q&A. A member asks for real work with `/任务 <goal>`; the request waits for your approval (reply `批准 <id>` in chat, or approve it on the dashboard).
+- **From a chat:** message the bot privately or @-mention it in a group. A member can request work with `/task <goal>`. The workspace policy determines whether the task needs approval. If prompted, the owner can reply `approve <id>` or `reject <id>`, or decide in the dashboard.
 - **From the CLI:** `herald ask "…"` ([cli.md](cli.md)).
 
-Status commands in chat for the owner: `/状态` (status, also `/status`), `/新会话` (fresh session, also `/reset`).
+The owner can use `/status` to check status and `/reset` to start a fresh session. The Chinese commands `/状态` and `/新会话` also work.
 
 ## Security defaults
 

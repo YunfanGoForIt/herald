@@ -234,9 +234,9 @@ To offer something to CLI friends: add `'guest'` to the tool's `audience` and ke
 
 A task whose `origin.platform` is `hook` (made by `hookOrigin()` in an extension's webhook) was pushed in from outside, and what it reads could leave through the pushing service's own tools. So:
 
-- Allowed: its own run (`/result`, `/failure`, `/progress`, `/checkpoint`, `/idle`), its container (`/shell`, `/image`), `/tools`, guides and skills, `/web-search`, `/request` (`request_work`), `/schedule` (its own wake), `/recall`, `/knowledge/read`, `/task-history`, model relays; `/tool` only for `guide`, `skills`, `knowledge-search`, `knowledge-read`, `history`.
+- Allowed: its own run (`/result`, `/failure`, `/progress`, `/checkpoint`, `/idle`), its container (`/shell`, `/image`), `/tools`, guides and skills, `/web-search`, `/request` (`request_work`), `/schedule` (its own wake), `/recall`, `/knowledge/read`, `/task-history`, model relays; `/tool` for the receiving extension’s explicit `hookOnly` tools and for `guide`, `skills`, `knowledge-search`, `knowledge-read`, `history`.
 - Reads are narrowed: knowledge and memories to `shared`; task history to the task itself.
-- Refused (403): messages, inbox, `owner_config`, usage, company context, questions, writing knowledge, **every extension tool and every extension broker route**.
+- Refused (403): messages, inbox, `owner_config`, usage, company context, questions, writing knowledge, ordinary extension tools and all extension broker routes.
 
 It needs no chat permission in the private scene (it has no chat), its final answer is only recorded (not delivered), and the owner is told when it fails.
 

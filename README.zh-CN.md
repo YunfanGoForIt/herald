@@ -9,6 +9,7 @@ Herald 是一套自托管的智能体平台：一个内核把飞书 / QQ / 微�
 ## 功能
 
 - **多个入口，一个智能体**：飞书、QQ、微信渠道，单文件命令行客户端（`channels/cli/herald.mjs`）和 React 看板，都接到同一个调度器。
+- **中英文界面**。每个账号都能单独选择简体中文或英文。智能体的回复语言可以另外设置，支持[空间默认值和会话偏好](docs/zh/configuration.md#界面与回复语言)。
 - **每个任务一个容器**：任务在隔离的执行容器里运行，没有直接外网；读网页经只读的出口代理，容器本身不持有凭据。
 - **共享对话**。邀请成员加入工作空间。成员可在共享对话中阅读已发布的消息，各自使用独立的执行会话。
 - **模型路由**。在看板里设置执行器顺序，通过执行档案为不同角色和工作空间指定服务商与模型。扩展可以从符合条件的档案中选择，并观察用量和缓存命中情况。
@@ -38,7 +39,7 @@ Herald 是一套自托管的智能体平台：一个内核把飞书 / QQ / 微�
 
 ## 快速开始
 
-需要一台装有 Docker、Node.js 26（`>= 26.13.0`）、pnpm 和 git 的 Linux 服务器。完整步骤（执行镜像、网络、HTTPS、首次登录）见 **[docs/zh/getting-started.md](docs/zh/getting-started.md)**。
+需要一台装有 Docker、Node.js 26（`>= 26.15.1`）、pnpm 和 git 的 Linux 服务器。完整步骤（执行镜像、网络、HTTPS、首次登录）见 **[docs/zh/getting-started.md](docs/zh/getting-started.md)**。
 
 ```sh
 git clone https://github.com/jgwy/herald.git && cd herald
@@ -57,7 +58,7 @@ pnpm start                                            # = node core/main.ts；�
 
 ## 独立扩展开发
 
-运行 `node scripts/sdk.mjs init ../team-portal` 创建带本地 SDK 类型包的示例项目。用 `node scripts/sdk.mjs check ../team-portal` 检查清单与类型。参见[扩展开发指南](docs/zh/extensions.md)和 [v0.2.1 发布附件](https://github.com/jgwy/herald/releases/tag/v0.2.1)。
+运行 `node scripts/sdk.mjs init ../team-portal` 创建带本地 SDK 类型包的示例项目。用 `node scripts/sdk.mjs check ../team-portal` 检查清单与类型。参见[扩展开发指南](docs/zh/extensions.md)和 [v0.2.2 发布附件](https://github.com/jgwy/herald/releases/tag/v0.2.2)。
 
 运行 `node scripts/sdk.mjs features` 查看宿主提供的接口。在 `extension.json` 的 `requiresSdk` 中声明扩展所需的能力。独立渠道可用 `node scripts/sdk.mjs check-channel <目录>` 检查，再通过 `HERALD_CHANNELS` 加载。[技能评审](examples/example-skill-review/README.md)和[实例协作](examples/example-fleet/README.md)是按需启用的独立扩展。
 
@@ -82,7 +83,7 @@ pnpm start                                            # = node core/main.ts；�
 
 ## 状态
 
-Herald **0.2.1** 仍处于早期：接口、SDK 和数据库结构在小版本之间可能变化。看板和服务端自己的提示信息目前是中文，界面文字还没有抽取出来做翻译。默认提示词是英文，智能体的答复语言取 `config/profile.json` 里的 `language`。
+Herald **0.2.2** 仍处于早期，接口、SDK 和数据库结构可能在次版本升级时发生变化。
 
 ## 安全
 
@@ -101,13 +102,13 @@ Herald 由东南大学的 **Zhengming Zhang**（[montyzhang.com](https://montyzh
   author  = {Zhang, Zhengming},
   title   = {Herald: A Self-Hosted AI Agent Platform},
   year    = {2026},
-  version = {0.2.1},
+  version = {0.2.2},
   url     = {https://github.com/jgwy/herald},
   license = {AGPL-3.0-only}
 }
 ```
 
-> Zhang, Z. (2026). *Herald: A self-hosted AI agent platform* (Version 0.2.1) [Computer software]. https://github.com/jgwy/herald
+> Zhang, Z. (2026). *Herald: A self-hosted AI agent platform* (Version 0.2.2) [Computer software]. https://github.com/jgwy/herald
 
 ## 许可证
 

@@ -10,6 +10,7 @@ import {allChannels} from '../channel.ts';
 import {extensions} from '../extensions.ts';
 import {allHarnesses} from '../harness.ts';
 import {requireRole} from '../auth/guard.ts';
+import {systemMessage} from '../i18n/errors.ts';
 import {failedPlugins} from '../isolate.ts';
 import {brokerListening} from '../broker/runtime.ts';
 
@@ -22,11 +23,11 @@ function report() {
  const harnesses = allHarnesses().map(h => {
   try {
    const status = h.ready();
-   return {id: h.id, ready: status.ok, reason: status.reason || null};
-  } catch { return {id: h.id, ready: false, reason: '状态检查失败'}; }
+   return {id: h.id, ready: status.ok, reason: status.reason ? systemMessage(status.reason) : null};
+  } catch { return {id: h.id, ready: false, reason: systemMessage('状态检查失败')}; }
  });
  const live = (() => { try { return getSetting('connections', {}) || {}; } catch { return {}; } })();
- const down = Object.entries(live).filter(([, v]: [string, any]) => v?.down).map(([k, v]: [string, any]) => ({connection: k, message: String(v.message || '')}));
+ const down = Object.entries(live).filter(([, v]: [string, any]) => v?.down).map(([k, v]: [string, any]) => ({connection: k, message: systemMessage(String(v.message || ''))}));
  const degraded = [
   ...(failedPlugins.size ? ['plugins'] : []),
   ...(down.length ? ['connections'] : []),

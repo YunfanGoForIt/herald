@@ -225,7 +225,7 @@ requireApproval(task, tool, fingerprint, summary, waitMs = 15 * 60e3, opts: {any
 
 | 等级 | 另外可以 |
 |---|---|
-| `visitor` | 只能问问题；`/tool` 只能用 `guide`、`skills`。 |
+| `visitor` | 只能问问题；`/tool` 只允许接收扩展显式提供的 `hookOnly` 工具及 `guide`、`skills`。 |
 | `friend` | `/send`、`/schedule`（发到自己的终端、稍后唤醒）；`audience` 含 `guest` 的扩展工具；扩展在 `guestRoutes` 里列出的 broker 路径。 |
 
 想给命令行朋友开放能力：工具的 `audience` 加上 `'guest'`，并在 `run` 里继续围住（只能看自己的作业、只能用某些命令，`cliUserOf(w.task)`）；自己的 broker 路径列进 `guestRoutes`。
@@ -236,7 +236,7 @@ requireApproval(task, tool, fingerprint, summary, waitMs = 15 * 60e3, opts: {any
 
 - 允许：自己的运行（`/result`、`/failure`、`/progress`、`/checkpoint`、`/idle`）、容器（`/shell`、`/image`）、`/tools`、指南和技能、`/web-search`、`/request`（`request_work`）、`/schedule`（自己的唤醒）、`/recall`、`/knowledge/read`、`/task-history`、模型中转；`/tool` 只能用 `guide`、`skills`、`knowledge-search`、`knowledge-read`、`history`。
 - 读的范围收窄：知识库和记忆只读 `shared`；任务记录只读自己的。
-- 拒绝（403）：发消息、收件箱、`owner_config`、用量、公司上下文、提问、写知识库、**所有扩展工具和所有扩展 broker 路由**。
+- 拒绝（403）：发消息、收件箱、`owner_config`、用量、公司上下文、提问、写知识库、普通扩展工具和所有扩展 broker 路由。
 
 它在私人场景里不需要聊天授权（它没有聊天），最终答复只记录、不投递，失败时内核告诉本人。
 

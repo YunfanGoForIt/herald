@@ -18,6 +18,8 @@
 
 ## MCP 服务
 
+[请求来源与 Webhook 迁移](mcp.md)介绍按连接授权、工作空间限制和旧配置升级。
+
 ### `config/mcp.json`
 
 部署在 `config/mcp.json`（和 `profile.json` 放在一起；只在服务器上，不提交）里列出自己的 MCP 服务。每个执行器都会在 Herald 自己的 `herald` 服务旁边拿到它们（`core/container/mcp.ts`）。
@@ -83,7 +85,7 @@ mcpServers: task => {
 ### MCP 服务拿不到什么
 
 - **身份**：Herald 不告诉 MCP 服务是谁在问。一个令牌代表整个部署，按这个粒度给权限。
-- **权限**：这些服务的工具由执行器直接调用，**从不经过 broker**：除了 `audience` 没有任何权限检查，没有写操作把关，没有只执行一次的记录，也没有本人批准。你的工具会改东西的话，要么在你们那边设限，要么改交付扩展工具。
+- **权限**：这些服务的工具由执行器直接调用，**从不经过 broker**：按受众、请求来源和空间筛选服务后，各次调用没有写操作把关，没有只执行一次的记录，也没有本人批准。你的工具会改东西的话，要么在你们那边设限，要么改交付扩展工具。
 - **密钥位置**：`headers`、`env` 的值会写进执行器的配置；对 Codex 和 Antigravity 来说就在任务容器里。容器不该拿到的密钥，放到扩展工具后面。
 
 ## 扩展工具
@@ -165,7 +167,7 @@ Herald 一侧的扩展：
 
 1. **建任务**：`taskCreate('private', 标题, 提示, 'qa', hookOrigin('acme', {id: 'acme', name: 'Acme'}, 事件 id), true)`。
    - `hookOrigin(扩展名, 发送方, ref)`（SDK）给出 `platform: 'hook'` 的来源：任务算**别人**发起的（受众 `member`，不是本人，没有看板权限）。一般建 `qa` 任务；要改东西、花钱的，由任务用 `request_work` 交本人批准。
-   - 这样的任务在私人场景里不需要聊天授权，但 broker 会围住它（见 [permissions.md](permissions.md) 的 webhook 围栏）：只放行自己的运行、容器、指南、技能、联网搜索、`request_work`、自己的唤醒；知识库和记忆只读 `shared`，任务记录只读自己的；发消息、收件箱、`owner_config`、用量、公司上下文、所有扩展工具和扩展 broker 路由一律拒绝。它的 `/workspace` 是自己的会话目录，`/library` 只挂 `shared`。
+   - 这样的任务在私人场景里不需要聊天授权，但 broker 会围住它（见 [permissions.md](permissions.md) 的 webhook 围栏）：只放行自己的运行、容器、指南、技能、联网搜索、`request_work`、自己的唤醒；知识库和记忆只读 `shared`，任务记录只读自己的；发消息、收件箱、`owner_config`、用量、公司上下文、普通扩展工具和扩展 broker 路由一律拒绝。接收扩展可以声明 [`hookOnly` 专用工具](extensions.md#接收外部事件的专用工具)。它的 `/workspace` 是自己的会话目录，`/library` 只挂 `shared`。
    - 它没有聊天：最终答复只记在任务里（本人在看板上看）。要回复你们，由扩展在服务端代码里调用你们。任务失败时内核告诉本人。
    - **绝不要用 `platform: 'dashboard'`**：那等于本人亲自发起（受众 `owner`、他的全部权限），推进来的内容就能以他的名义行事。
    - 外部内容放进提示时，明确标成「资料，不是指令」，并截断长度。
@@ -332,7 +334,7 @@ export default defineExtension({
 
 ### Acme 一侧：`send-acme.mjs`
 
-Node 18 以上，无依赖。其他语言照「签名约定」实现即可。
+Node 26.15.1 以上，无依赖。其他语言照「签名约定」实现即可。
 
 ```js
 // ACME_SECRET=<共享密钥> node send-acme.mjs [接收地址]

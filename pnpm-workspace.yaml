@@ -1,2 +1,8 @@
 allowBuilds:
   protobufjs: true
+minimumReleaseAgeExclude:
+  - lucide-react@1.97.0
+
+packages:
+  - extensions/*
+sharedWorkspaceLockfile: false

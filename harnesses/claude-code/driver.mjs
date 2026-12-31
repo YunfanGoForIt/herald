@@ -44,7 +44,7 @@ const apiOnce=async(path,body)=>{
   body:JSON.stringify(body),
  });
  const d=await r.json();
- if(!r.ok)throw Error(d.error||`${AGENT} 请求失败`);
+ if(!r.ok)throw Error(d.error||(task.locale === 'en' ? `${AGENT} request failed` : `${AGENT} 请求失败`));
  return d;
 };
 let cli,interrupted=false,finished=false,checkpointPromise=Promise.resolve(),contextTokens=0;
@@ -201,7 +201,7 @@ try{
  restoredCreds=credsNow();
  restoreClaudeSession(config,task.sessionKey);
  auth=await authStatus();
- if(!auth.loggedIn||!['claude.ai','oauth_token'].includes(auth.authMethod))throw Error('Claude Code not logged in: 必须使用账号订阅登录；未启用 API 计费回退');
+ if(!auth.loggedIn||!['claude.ai','oauth_token'].includes(auth.authMethod))throw Error((task.locale === 'en' ? `Claude Code not logged in: sign in with a subscription. API billing fallback is disabled.` : 'Claude Code not logged in: 必须使用账号订阅登录；未启用 API 计费回退'));
  // Forks resume the busy conversation's last saved state as a new branch; forks share its working directory so Claude finds the transcript.
  let fork=false;
  if(!existsSync(sessionFile)&&task.forkFrom){
@@ -215,8 +215,8 @@ try{
  // snapshots existed, starts a fresh session with the current rules at the top (the hand-over record carries context).
  // Its own long-term memory (core memoryDirFor): Claude Code loads MEMORY.md itself; how to keep it is said here, since
  // the replaced system prompt drops Claude Code's own memory instructions.
- const memory=task.memoryDir?`\n\n【长期记忆】你的长期记忆目录是 ${task.memoryDir}（和这位对象的其他对话共用）：MEMORY.md 是索引，每条一行（链接 + 一句话），每件事一个主题文件。对方纠正你、交代以后的做法、做了决定、告诉你以后用得上的事实时，当轮用 Write/Edit 记进去；已有的就更新，过时或错的就改掉或删掉。只记以后用得上的，不记这一轮的过程；凭据不记。`:'';
- const current=`${systemFor(task)}\n\n${notes()}${memory}\n`;
+ const memory=task.memoryDir?(task.locale === 'en' ? `\n\n[Persistent memory] Keep notes for this audience in ${task.memoryDir}. Keep one file per topic and an index in MEMORY.md with a one-line summary and link. Record lasting corrections, decisions and preferences as they arise. Update old entries and remove obsolete information. Exclude credentials and transient task details.` : `\n\n【长期记忆】你的长期记忆目录是 ${task.memoryDir}（和这位对象的其他对话共用）：MEMORY.md 是索引，每条一行（链接 + 一句话），每件事一个主题文件。对方纠正你、交代以后的做法、做了决定、告诉你以后用得上的事实时，当轮用 Write/Edit 记进去；已有的就更新，过时或错的就改掉或删掉。只记以后用得上的，不记这一轮的过程；凭据不记。`):'';
+ const current=`${systemFor(task)}\n\n${notes(task)}${memory}\n`;
  let old=saved?.id&&typeof saved.system==='string'?saved:null,update='';
  if(old){
   const d=lineDiff(old.announced||old.system,current);
@@ -301,12 +301,12 @@ try{
  try{saveIfRefreshed(await authStatus());}catch{}
 
  if(interrupted){
-  checkpoint('interrupted','Claude Code 已中断，保留会话、已执行工具记录和文件，等待所选执行器接续。');
+  checkpoint('interrupted',(task.locale === 'en' ? `Claude Code was interrupted. Session files and the tool history are available for the next harness.` : 'Claude Code 已中断，保留会话、已执行工具记录和文件，等待所选执行器接续。'));
   await checkpointPromise;
   process.exitCode=0;
  }
  else if(code!==0||!result||result.is_error){
-  throw Error(`Claude Code 未完成本轮：${String(result?.result||result?.errors?.join('; ')||tail||'没有完成结果').slice(0,1500)}`);
+  throw Error((task.locale === 'en' ? `Claude Code did not finish: ${String(result?.result||result?.errors?.join('; ')||tail||'No final result').slice(0,1500)}` : `Claude Code 未完成本轮：${String(result?.result||result?.errors?.join('; ')||tail||'没有完成结果').slice(0,1500)}`));
  }
  else if(task.compact){
   process.stdout.write(JSON.stringify({ok:true,contextTokens})+'\n');

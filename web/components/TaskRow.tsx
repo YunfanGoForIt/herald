@@ -7,6 +7,10 @@ import type { Question, Task } from '../types';
 import { taskPermissions } from '../lib/task-view';
 export { taskPermissions };
 import { Badge, Button, useBusy } from './ui';
+import { createTranslator } from '../i18n';
+import catalog from '../locales/work';
+
+const tr = createTranslator(catalog);
 
 export interface TaskOrigin {
   platform?: string;
@@ -21,11 +25,11 @@ export interface TaskOrigin {
 
 export function originLabel(task: Task): string {
   const o = parseJson<TaskOrigin>(task.origin, {});
-  if (!o.platform || o.platform === 'dashboard') return '看板';
-  if (o.platform === 'web') return '成员 · 网页';
-  const where = o.isPrivate ? '私聊' : '群聊';
-  const who = o.isOwner ? '本人' : o.senderName || '成员';
-  return `${where} · ${who}${o.senderType === 'app' ? '（agent）' : ''}`;
+  if (!o.platform || o.platform === 'dashboard') return tr('dashboard');
+  if (o.platform === 'web') return tr('webMember');
+  const where = o.isPrivate ? tr('directMessage') : tr('groupChat');
+  const who = o.isOwner ? tr('owner') : o.senderName || tr('member');
+  return `${where} · ${who}${o.senderType === 'app' ? tr('agentSuffix') : ''}`;
 }
 
 export function TaskRow({ task, showSpace = true }: { task: Task; showSpace?: boolean }) {
@@ -71,7 +75,7 @@ export function QuestionCard({ question, onAnswered, inDetail }: { question: Que
   return (
     <div className="attention-item">
       <div className="attention-head">
-        <Badge tone="warn">等你回答</Badge>
+        <Badge tone="warn">{tr('needsAnswer')}</Badge>
         {!inDetail && task && <button type="button" className="link" onClick={() => openTask(task.id)}>{task.title}</button>}
         <small className="muted">{relativeTime(question.created)}</small>
       </div>
@@ -81,15 +85,15 @@ export function QuestionCard({ question, onAnswered, inDetail }: { question: Que
         onSubmit={e => {
           e.preventDefault();
           void wrap(async () => {
-            if (await run(() => api.answerQuestion(question.id, answer), '回答已提交')) {
+            if (await run(() => api.answerQuestion(question.id, answer), tr('answerSubmitted'))) {
               setAnswer('');
               onAnswered?.();
             }
           });
         }}
       >
-        <textarea value={answer} onChange={e => setAnswer(e.target.value)} rows={2} required maxLength={10000} placeholder="输入回答" />
-        <Button type="submit" disabled={!answer.trim()} busy={busy}>提交</Button>
+        <textarea value={answer} onChange={e => setAnswer(e.target.value)} rows={2} required maxLength={10000} aria-label={tr('answerPlaceholder')} placeholder={tr('answerPlaceholder')} />
+        <Button type="submit" disabled={!answer.trim()} busy={busy}>{tr('submit')}</Button>
       </form>
     </div>
   );
@@ -110,11 +114,11 @@ export function DecisionCard({ task }: { task: Task }) {
       </div>
       {task.error && <p className="muted pre-wrap clamp-3">{task.error}</p>}
       <div className="button-row">
-        {(approve || resume) && <Button small busy={busy} onClick={() => wrap(() => run(() => api.taskAction(task.id, approve ? 'approve' : 'resume'), approve ? '已批准' : '任务已继续'))}>
-          {approve ? '批准执行' : '继续任务'}
+        {(approve || resume) && <Button small busy={busy} onClick={() => wrap(() => run(() => api.taskAction(task.id, approve ? 'approve' : 'resume'), approve ? tr('approved') : tr('resumed')))}>
+          {approve ? tr('approve') : tr('resumeTask')}
         </Button>}
-        <Button small variant="secondary" onClick={() => openTask(task.id)}>查看详情</Button>
-        {manage && <Button small variant="ghost" onClick={() => { if (window.confirm('取消这项任务？取消后不能继续。')) void run(() => api.taskAction(task.id, 'cancel'), '任务已取消'); }}>取消任务</Button>}
+        <Button small variant="secondary" onClick={() => openTask(task.id)}>{tr('details')}</Button>
+        {manage && <Button small variant="ghost" onClick={() => { if (window.confirm(tr('confirmCancel'))) void run(() => api.taskAction(task.id, 'cancel'), tr('canceled')); }}>{tr('cancelTask')}</Button>}
       </div>
     </div>
   );
