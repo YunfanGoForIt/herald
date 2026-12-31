@@ -12,7 +12,7 @@
 git clone https://github.com/jgwy/herald.git && cd herald
 pnpm install --frozen-lockfile
 scripts/check          # 依赖 node_modules；输出 "check: OK" 或问题列表
-pnpm test              # = node --test tests/*.test.mjs
+scripts/check --list
 ```
 
 Node 直接运行 TypeScript 源码（`node core/main.ts`），服务端没有构建步骤；`pnpm build` 只构建看板。
@@ -27,13 +27,9 @@ HERALD_DATA=/tmp/herald-dev HERALD_KEY=/tmp/herald-dev.key HERALD_BROKER_HOST=12
 
 服务读取的环境变量见 [.env.example](.env.example)，内核开发规范见 [docs/zh/development.md](docs/zh/development.md)。
 
-## `scripts/check` 检查什么
+## 持续集成与本地检查
 
-- 类型检查：`core/`、`channels/`、各执行器的 `harness.ts`、各扩展的每个 `.ts` 文件（`extensions/*/*.ts`）、看板以及每个组件的看板部件。
-- 对每个 `.mjs` 文件运行 `node --check`。
-- **只经 SDK**：扩展、执行器和通道只通过 `core/sdk.ts` 引用内核（在自己进程里运行的脚本用 `core/sdk-base.ts`）；它们的看板部件（`web/index.tsx`）只引用 `web/sdk.ts`，服务端代码不引用 `web/`。`channels/cli` 是内核自己的命令行服务，不受此限。组件需要 SDK 没有提供的东西时，请单独提一个修改 SDK 的 PR，而不是直接引用内核内部模块。
-
-PR 必须通过 `scripts/check` 和 `pnpm test`，CI 会运行这两项。
+提交代码前运行 `scripts/check`。用 `scripts/check --list` 查看测试分组。需要本地复现 SDK 归档、浏览器与站点验证时，安装 Chrome，运行 `npm --prefix site ci --ignore-scripts` 和 `scripts/check --full`。详见[检查说明](docs/zh/development.md#scriptscheck)。
 
 ## 保持内核通用
 
@@ -57,7 +53,7 @@ PR 必须通过 `scripts/check` 和 `pnpm test`，CI 会运行这两项。
 1. 较大的改动（新子系统、SDK 或数据库结构变更）请先开 issue，商定设计。
 2. 从 `main` 建分支，PR 保持聚焦；行为变化时同步更新文档（`docs/en/`，能写的话也更新 `docs/zh/`）和 `CHANGELOG.md`（写在 *Unreleased* 下）。
 3. 为改动的行为添加或更新 `tests/` 里的测试。
-4. 推送前运行 `scripts/check` 和 `pnpm test`，并填写 PR 模板。
+4. 推送前运行 `scripts/check`，并填写 PR 模板。
 5. 由维护者审阅；审阅期间请用追加提交回应意见，不要强制推送。
 
 ## 签署（可选）

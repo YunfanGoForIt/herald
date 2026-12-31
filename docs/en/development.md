@@ -39,18 +39,23 @@ How the repository is laid out, the rules components follow, how to check and te
 
 ## `scripts/check`
 
-```sh
-scripts/check        # prints "check: OK", or at most 40 lines of problems
-```
+Install the dependencies with `pnpm install --frozen-lockfile` and run checks from the repository root.
 
-It runs:
+| Command | Coverage |
+|---|---|
+| `scripts/check` | Offline baseline. Runs both TypeScript projects, import boundaries, syntax, egress and every test group once. |
+| `scripts/check --list` | List groups and the files assigned to each. New test files default to the runtime group. |
+| `scripts/check permissions` | Authentication, member isolation, approvals, MCP and Git access. |
+| `scripts/check runtime` | Scheduling, storage, channels, CLI, languages and other runtime tests. |
+| `scripts/check sdk packages` | Extension and API contracts, then offline installation, compilation and execution against three packaged archives. |
+| `scripts/check build browser` | Production bundle, compressed size, desktop and mobile browser flows. Requires Chrome. |
+| `scripts/check docs` | Bilingual site and internal links. Run `npm --prefix site ci --ignore-scripts` first. |
+| `scripts/check --full` | Baseline plus packages, build, browser and docs. |
+| `scripts/check bench` | Local queue selection and multi-process launch measurements. |
 
-- a type check of `core/main.ts`, `core/*.ts`, `core/*/*.ts`, `channels/*/*.ts`, `extensions/*/*.ts`, `harnesses/*/harness.ts` (TS7016, missing declarations for `.mjs`, is ignored);
-- a type check of the dashboard (`web/main.tsx`) and every `channels/*/web/index.tsx`, `harnesses/*/web/index.tsx`, `extensions/*/web/index.tsx`;
-- `node --check` of `core/*.mjs`, `core/*/*.mjs`, `channels/*/*.mjs`, `mcp/*.mjs`, `prompts/*.mjs`, `image/*.mjs`, `extensions/*/cli.mjs`, `extensions/*/cli.owner.mjs`, `harnesses/*/*.mjs`;
-- the import rules: under `extensions/`, `harnesses/` and `channels/*` (except `channels/cli`), any `.ts` or `.mjs` importing `core/`, `channels/`, `harnesses/`, `extensions/`, `prompts/` or `mcp/` other than `core/sdk.ts` / `core/sdk-base.ts` is reported (`SDK only: …`); server code importing `web/` is reported; web parts importing anything but `web/sdk` are reported.
+CI reports durations and exact reproduction commands in the run summary. Run an individual file with `node --test tests/quiet-hours.test.mjs`. A failing group leaves other independent groups running. Use the stable `verify` status for branch protection.
 
-It needs `node_modules` (`pnpm install`). It checks only what is inside the repository: an extension loaded through `HERALD_EXTENSIONS` can be checked with `node scripts/sdk.mjs check <directory>` ([extensions.md](extensions.md#24-writing-the-extension-outside-the-kernel-tree)).
+Documentation-only pull requests run the site build and site audit. Renames out of source directories, an unknown base, pushes and merge groups run the complete workflow. The workflow checks the root, site and worker dependency locks. Run **CI → Run workflow** to retain verified package archives for seven days. Enable benchmarks for queue, burst and isolated Linux memory measurements. These runs do not publish packages or deploy a host.
 
 ## Running the service locally
 

@@ -1,0 +1,170 @@
+// The same named checks run locally and in pull requests.
+import {spawnSync} from 'node:child_process';
+import {appendFileSync, existsSync, globSync, readFileSync, realpathSync} from 'node:fs';
+import {basename, join, resolve} from 'node:path';
+import {createRequire} from 'node:module';
+import {gzipSync} from 'node:zlib';
+import {pathToFileURL} from 'node:url';
+
+const here = import.meta.dirname;
+const node = process.execPath;
+const baseline = ['types','boundaries','syntax','egress','permissions','runtime','sdk'];
+const paths = patterns => globSync(patterns,{exclude:['**/node_modules/**','**/dist/**','**/.git/**']}).sort();
+
+export function group(file) {
+ const name=basename(file);
+ if (file.startsWith('examples/') || /(?:sdk|plugin|extension|http-client|component-boundaries)/.test(name)) return 'sdk';
+ if (/^(approval|auth|fences|grant|mcp|member|route-auth|scoped-|security|team-|global-group|task-authorization|gitremote|cli-revocation)/.test(name)) return 'permissions';
+ return 'runtime';
+}
+
+export function suites() {
+ const files=paths('{tests,channels,harnesses,examples,extensions}/**/*.test.{mjs,js,ts,cjs,mts}');
+ return Object.groupBy(files,group);
+}
+
+export function docsOnly(files) {
+ return files.length>0 && files.every(path=>/^(?:docs\/|site\/|(?:README|CHANGELOG|CONTRIBUTING|SECURITY)(?:\.zh-CN)?\.md$|LICENSE$|CITATION\.cff$)/.test(path));
+}
+
+function plan() {
+ // Only the merge commit with its expected base parent may take the fast path.
+ const base=process.env.PR_BASE;
+ let only=false;
+ if (process.env.GITHUB_EVENT_NAME==='pull_request' && /^[a-f0-9]{40}$/.test(base||'')) {
+  const parent=spawnSync('git',['rev-parse','HEAD^1'],{encoding:'utf8'});
+  if (parent.status===0 && parent.stdout.trim()===base) {
+   const diff=spawnSync('git',['diff','--no-renames','--name-only','-z',base,'HEAD'],{encoding:'utf8'});
+   if (diff.status===0) only=docsOnly(diff.stdout.split('\0').filter(Boolean));
+  }
+ }
+ console.log(only?'Documentation changes only':'Full verification');
+ if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT,'docs_only='+only+'\n');
+}
+
+function command(bin,...args) {
+ const result=spawnSync(bin,args,{stdio:['ignore','pipe','pipe'],encoding:'utf8',maxBuffer:64*1024*1024});
+ const out=[result.stdout,result.stderr].filter(Boolean).join('\n').trim();
+ if (result.error || result.status!==0) {
+  const detail=[out,result.error?.message].filter(Boolean).join('\n') || 'Exit '+(result.signal || result.status);
+  throw Error(detail);
+ }
+ return out;
+}
+
+function syntax() {
+ const errors=[];
+ const {parseSync}=createRequire(resolve('package.json'))('vite');
+ for (const f of paths(['{core,channels,harnesses,mcp,prompts,deploy,image,extensions,examples,tests,scripts,site}/**/*.mjs','deploy/**/*.sh'])) {
+  try {
+   if (f.endsWith('.sh')) command('bash','-n',f);
+   else {
+    const parsed=parseSync(f,readFileSync(f,'utf8'));
+    if (parsed.errors.length) errors.push(...parsed.errors.map(e=>e.codeframe||f+': '+e.message));
+   }
+  } catch (error) { errors.push(f+'\n'+error.message); }
+ }
+ if (errors.length) throw Error(errors.join('\n'));
+}
+
+function tests(files) {
+ if (!files?.length) throw Error('No tests discovered');
+ const out=command(node,'--test','--test-reporter=spec','--test-timeout=90000',...files);
+ const summary=out.split('\n').filter(l=>/^ℹ (tests|pass|fail|cancelled|skipped|todo|duration_ms) /.test(l));
+ if (!summary.some(l=>/^ℹ pass [1-9]/.test(l))) throw Error('No passing tests\n'+out);
+ console.log(summary.join('\n'));
+ for (const line of out.split('\n')) if (line.includes('# SKIP') || line.startsWith('﹣ ')) console.log(line);
+ if (process.env.CI) {
+  const slowest=out.split('\n').filter(l=>/^✔ .+\([\d.]+ms\)$/.test(l))
+   .map(line=>({line,ms:Number(line.match(/\(([\d.]+)ms\)$/)[1])})).sort((a,b)=>b.ms-a.ms).slice(0,3);
+  for (const {line} of slowest) console.log(line.slice(0,180));
+ }
+ return files.length+' files · '+summary.filter(l=>/^ℹ (pass|skipped|todo) /.test(l)).map(l=>l.slice(2)).join(' · ');
+}
+
+function build() {
+ console.log(command('pnpm','run','build'));
+ const files=globSync('dist/assets/*.js');
+ if (!files.length || !existsSync('dist/index.html')) throw Error('Missing production dashboard assets');
+ const bytes=files.reduce((sum,path)=>sum+gzipSync(readFileSync(path)).length,0);
+ return files.length+' JS bundles · '+(bytes/1024).toFixed(1)+' KiB gzip total';
+}
+
+function main(args) {
+ if (args[0]==='plan') return plan();
+ const sets=suites();
+ const checks={
+  types:()=>{
+   const failures=[];
+   for (const file of ['tsconfig.json','tsconfig.web.json']) {
+    try { command('node_modules/.bin/tsc','-p',file,'--noEmit'); }
+    catch (error) { failures.push(file+'\n'+error.message); }
+   }
+   if (failures.length) throw Error(failures.join('\n'));
+  },
+  boundaries:()=>console.log(command(node,join(here,'check-boundaries.mjs'))),
+  syntax,
+  egress:()=>console.log(command('python3','-B','-m','unittest','deploy/egress/test_policy.py')),
+  permissions:()=>tests(sets.permissions),
+  runtime:()=>tests(sets.runtime),
+  sdk:()=>tests(sets.sdk),
+  packages:()=>console.log(command(node,join(here,'verify-packages.mjs'),'sdk-packages')),
+  build,
+  browser:()=>tests(['tests/web-shell.browser.mjs']),
+  docs:()=>console.log(command('npm','--prefix',join(here,'../site'),'run','build')),
+  bench:()=>{
+   const queue=JSON.parse(command(node,'tests/dispatch.bench.mjs'));
+   const pool=JSON.parse(command(node,'tests/start-pool.bench.mjs','11','4','38'));
+   console.log({queue,pool});
+   return 'Queue median '+queue.medianMs.toFixed(3)+' ms · launch p95 '+pool.p95WaitMs+' ms · peak '+pool.peak;
+  },
+ };
+ if (args.includes('--list') || args.includes('--help')) {
+  console.log('scripts/check [--list | --full | CHECK ...]\nDefault: '+baseline.join(' ')+'\nAvailable: '+Object.keys(checks).join(' '));
+  for (const [name,files] of Object.entries(sets)) console.log(name+' ('+files.length+')\n  '+files.join('\n  '));
+  return;
+ }
+ const selected=args.length===0 ? baseline : args.length===1 && args[0]==='--full'
+  ? [...baseline,'packages','build','browser','docs'] : [...new Set(args)];
+ if (selected.some(name=>!Object.hasOwn(checks,name))) {
+  console.error('Unknown check. Run scripts/check --list');process.exitCode=2;return;
+ }
+ const rows=[];
+ const failures=[];
+ for (const name of selected) {
+  const started=performance.now();
+  let info='',ok=false;
+  console.log('=== '+name+' ===');
+  try {
+   info=checks[name]()||'';
+   ok=true;
+  } catch (error) {
+   process.exitCode=1;
+   console.error(error.message);
+   const locations=new Set();
+   for (const line of error.message.split('\n')) {
+    const m=line.match(/^(?:test at )?([a-zA-Z0-9_./-]+\.(?:[cm]?[tj]sx?))[:(](\d+)[:,](\d+)/);
+    if (!m || locations.has(m[1]) || locations.size>=10) continue;
+    locations.add(m[1]);
+    const target=m[1]+':'+m[2];
+    failures.push('- '+name+' · `'+target+'`');
+    if (process.env.GITHUB_ACTIONS) console.error('::error file='+m[1]+',line='+m[2]+',col='+m[3]+'::'+name+' failed at '+target);
+   }
+   const first=[...locations].find(path=>/\.(?:test|browser)\./.test(path));
+   const reproduce=first?'node --test '+first:'scripts/check '+name;
+   info='Failed · `'+reproduce+'`';
+   console.error('Reproduce: '+reproduce);
+   if (process.env.GITHUB_ACTIONS) console.error('::error title='+name+' failed::Run scripts/check '+name);
+  }
+  const seconds=((performance.now()-started)/1000).toFixed(2);
+  console.log(name+' '+(ok?'passed':'failed')+' ('+seconds+' s)');
+  rows.push('| '+(ok?'✅':'❌')+' '+name+' | '+seconds+' s | '+info+' | `scripts/check '+name+'` |');
+ }
+ if (process.env.GITHUB_STEP_SUMMARY) {
+  appendFileSync(process.env.GITHUB_STEP_SUMMARY,[
+   '### Verification · Node '+process.version,'','| Check | Duration | Details | Reproduce |','|---|---:|---|---|',...rows,'',...failures,'','',
+  ].join('\n'));
+ }
+ if (!process.exitCode) console.log('check: OK');
+}
+if (process.argv[1] && pathToFileURL(realpathSync(process.argv[1])).href===import.meta.url) main(process.argv.slice(2));

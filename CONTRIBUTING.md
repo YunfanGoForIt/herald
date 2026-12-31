@@ -12,7 +12,7 @@ Requirements: Node.js `>= 26.15.1` (see `engines` in `package.json`; `.nvmrc` pi
 git clone https://github.com/jgwy/herald.git && cd herald
 pnpm install --frozen-lockfile
 scripts/check          # needs node_modules; prints "check: OK" or the problems
-pnpm test              # = node --test tests/*.test.mjs
+scripts/check --list
 ```
 
 Node runs the TypeScript sources directly (`node core/main.ts`); there is no build step for the server. `pnpm build` builds only the dashboard.
@@ -27,13 +27,9 @@ HERALD_DATA=/tmp/herald-dev HERALD_KEY=/tmp/herald-dev.key HERALD_BROKER_HOST=12
 
 See [.env.example](.env.example) for the environment variables the service reads, and [docs/en/development.md](docs/en/development.md) for the kernel's development rules.
 
-## What `scripts/check` enforces
+## CI and local checks
 
-- Type checks of `core/`, `channels/`, each harness's `harness.ts`, every `.ts` file of each extension (`extensions/*/*.ts`), the dashboard and every component's web part.
-- `node --check` on every `.mjs` file.
-- **SDK only**: extensions, harnesses and channels reach the kernel only through `core/sdk.ts` (or `core/sdk-base.ts` for scripts that run in their own process). Their dashboard parts (`web/index.tsx`) import only `web/sdk.ts`, and their server code never imports `web/`. `channels/cli` is the kernel's own CLI server and is exempt. If a component needs something the SDK does not offer, propose an SDK change in a separate PR rather than importing kernel internals.
-
-A PR must pass `scripts/check` and `pnpm test`; CI runs both.
+Run `scripts/check` before submitting code. Print the test groups with `scripts/check --list`. To repeat the package, browser and website checks, install Chrome, run `npm --prefix site ci --ignore-scripts` and then `scripts/check --full`. See [the verification guide](docs/en/development.md#scriptscheck).
 
 ## Keep the kernel generic
 
@@ -57,7 +53,7 @@ Also: no real keys, tokens or account ids anywhere (code, tests, docs, examples)
 1. Open an issue first for larger changes (new subsystems, SDK or schema changes) so the design can be agreed on.
 2. Branch from `main`, keep the PR focused, and update the documentation (`docs/en/` and, if you can, `docs/zh/`) and `CHANGELOG.md` (under *Unreleased*) when behaviour changes.
 3. Add or update tests in `tests/` for behaviour you change.
-4. Run `scripts/check` and `pnpm test` before pushing; fill in the PR template.
+4. Run `scripts/check` before pushing; fill in the PR template.
 5. A maintainer reviews; please respond to comments with follow-up commits rather than force-pushing during review.
 
 ## Sign-off (optional)

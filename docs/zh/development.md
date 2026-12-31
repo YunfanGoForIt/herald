@@ -39,18 +39,23 @@
 
 ## `scripts/check`
 
-```sh
-scripts/check        # 输出 "check: OK"，或最多 40 行问题
-```
+在仓库根目录运行 `pnpm install --frozen-lockfile` 安装依赖后，可按需选择下列命令。
 
-它做这些事：
+| 命令 | 覆盖范围 |
+|---|---|
+| `scripts/check` | 离线基线，包含服务端与前端类型、组件导入边界、语法、出口策略和所有分组测试，每个文件执行一次。 |
+| `scripts/check --list` | 列出各组及所属文件。新增测试默认纳入运行时组。 |
+| `scripts/check permissions` | 身份、成员隔离、审批、MCP 和 Git 权限。 |
+| `scripts/check runtime` | 调度、存储、渠道、命令行、语言及其余运行时测试。 |
+| `scripts/check sdk packages` | 扩展与接口契约，离线安装三份真实归档，完成编译和执行。 |
+| `scripts/check build browser` | 生产构建、压缩体积、桌面与移动端浏览器流程。需要 Chrome。 |
+| `scripts/check docs` | 双语站点和内部链接。先运行 `npm --prefix site ci --ignore-scripts`。 |
+| `scripts/check --full` | 离线基线加上归档、构建、浏览器和文档。 |
+| `scripts/check bench` | 本地队列选择和多进程启动测量。 |
 
-- 类型检查 `core/main.ts`、`core/*.ts`、`core/*/*.ts`、`channels/*/*.ts`、`extensions/*/*.ts`、`harnesses/*/harness.ts`（忽略 TS7016，即 `.mjs` 没有类型声明）；
-- 类型检查看板（`web/main.tsx`）以及每个 `channels/*/web/index.tsx`、`harnesses/*/web/index.tsx`、`extensions/*/web/index.tsx`；
-- 对 `core/*.mjs`、`core/*/*.mjs`、`channels/*/*.mjs`、`mcp/*.mjs`、`prompts/*.mjs`、`image/*.mjs`、`extensions/*/cli.mjs`、`extensions/*/cli.owner.mjs`、`harnesses/*/*.mjs` 跑 `node --check`；
-- 引用规则：`extensions/`、`harnesses/`、`channels/*`（`channels/cli` 除外）下的 `.ts`、`.mjs` 引用 `core/`、`channels/`、`harnesses/`、`extensions/`、`prompts/`、`mcp/` 时，除了 `core/sdk.ts` / `core/sdk-base.ts` 一律报出（`SDK only: …`）；服务端代码引用 `web/` 报出；看板部件引用 `web/sdk` 以外的模块报出。
+运行摘要包含耗时、失败位置和复现命令。可以直接运行 `node --test tests/quiet-hours.test.mjs` 复测单个文件。独立检查组互不阻断。分支保护使用稳定的 `verify` 状态。
 
-它需要 `node_modules`（`pnpm install`）。它只查仓库里面的东西：经 `HERALD_EXTENSIONS` 加载的扩展使用 `node scripts/sdk.mjs check <目录>` 验证（见 [extensions.md](extensions.md) 第 2.4 节）。
+仅改文档的 PR 运行站点构建和站点依赖检查。涉及代码路径的重命名、无法确认基线、推送及合并队列走完整流程，检查宿主、站点和 Worker 三份依赖锁。手动运行 **CI → Run workflow** 可保留经过验证的 SDK 归档七天。勾选基准选项可测量队列、突发启动与隔离 Linux 空载内存。整个流程不会发版或部署。
 
 ## 在本机跑服务
 
