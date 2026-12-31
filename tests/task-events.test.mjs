@@ -86,6 +86,11 @@ test('pagination rechecks workspace and thread visibility and stops on revocatio
  const feedback={spaceId,taskId:'mine',feedback:'down'};
  assert.throws(()=>taskEvents.feedback(member,feedback),{statusCode:403});
  taskEvents.feedback(owner,feedback);
+ const snapshot=taskEvents.activity(member,{spaceId});
+ assert.equal(snapshot.queued,0);
+ assert.equal(taskEvents.activity(owner,{spaceId}).queued,1);
+ assert.equal(snapshot.running,0);
+ assert.throws(()=>taskEvents.activity(member,{spaceId:'red'}),{statusCode:403});
  const page=taskEvents.read(member,{spaceId});
  assert.deepEqual(page.items.map(x=>x.taskId),['mine','mine']);
  assert.ok(page.items.every(x=>!Object.hasOwn(x,'seq')));
@@ -121,4 +126,22 @@ test('workspace retention bounds history and signals gaps without expiring other
   assert.throws(()=>taskEvents.read(owner,{spaceId,after:zero}),{code:'EVENT_CURSOR_EXPIRED',statusCode:410,message:locale==='en'?/Reload/:/重新/});
  });
  assert.equal(taskEvents.read(owner,{spaceId:'red',after:other}).items.length,0);
+});
+
+test('the activity snapshot resumes from exactly its committed event boundary',()=>{
+ const spaceId='red';
+ const before=taskEvents.activity(owner,{spaceId});
+ start('snapshot-a',spaceId);start('snapshot-b',spaceId);
+ setStatus.run('running','snapshot-a');
+ setStatus.run('running','snapshot-b');
+ const both=taskEvents.activity(owner,{spaceId});
+ assert.equal(both.running,before.running+2);
+ assert.equal(both.queued,before.queued);
+ setStatus.run('complete','snapshot-a');
+ const delta=taskEvents.read(owner,{spaceId,after:both.cursor});
+ assert.deepEqual(delta.items.map(e=>e.taskId),['snapshot-a']);
+ assert.equal(taskEvents.activity(owner,{spaceId}).running,before.running+1);
+ db.exec('BEGIN');
+ try {assert.throws(()=>taskEvents.activity(owner,{spaceId}),{statusCode:409});}
+ finally {db.exec('ROLLBACK');}
 });

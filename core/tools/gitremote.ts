@@ -1,5 +1,6 @@
 import {localeForUser, translate} from '../i18n/server.ts';
 import {requireWebTaskAccess} from '../auth/web-task.ts';
+import {requireConnection} from '../access/connections.ts';
 import {requireCurrentMembership} from '../team/policy.ts';
 import {taskOrigin} from '../access/authority.ts';
 import {authorizedWork} from '../access/authority.ts';
@@ -181,6 +182,7 @@ function reloadActiveTask(w:any){
   throw Object.assign(new Error(translate(ownerLocale,'Task {id} is no longer active ({status}); git operation aborted','任务 {id} 已不再运行（{status}），已中止 git 操作',{id:String(w.task_id).slice(0,8),status:live?.status??'missing'})),{statusCode:409});
  }
  const origin=taskOrigin(live);
+ requireConnection(live,origin);
  requireCurrentMembership(live,origin);
  if(origin.platform==='web')requireWebTaskAccess(live,origin);
  return live;

@@ -5,6 +5,7 @@ export type Session = {
  user:{id:string;displayName:string;role:'owner'|'admin'|'member'|'guest';replyLocale:Locale|null};
  readableSpaces:string[]; writableSpaces:string[];
 };
+export type TaskActivity = {spaceId:string;running:number;queued:number;cursor:string};
 export type Task = {id:string; spaceId:string; title:string; status:string; mode:string;
  resultPreview:string|null; created:string; updated:string};
 export type TaskQuery = {space?:string;q?:string;kind?:'task'|'notable'|'listen'|'distill'|'silent';
@@ -84,6 +85,7 @@ export function createClient(base:string|URL, options:ClientOptions={}) {
   decisions:(query?:{spaceId?:string;before?:string;limit?:number})=>request<{items:Decision[];next:string|null}>('decisions',query),
   decision:(ref:DecisionRef)=>request<Decision>('decisions/'+segment(ref.kind)+'/'+segment(ref.id)),
   decide:(input:DecisionInput)=>request<DecisionReceipt>('decisions',undefined,input),
+  activity:(spaceId:string)=>request<TaskActivity>('activity',{spaceId}),
   events:(query:{spaceId:string;after?:string;limit?:number})=>
    request<{items:TaskFact[];cursor:string;hasMore:boolean}>('events',query),
  };

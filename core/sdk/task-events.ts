@@ -45,17 +45,46 @@ function decode(after:string,userId:string,spaceId:string):number {
  throw invalid();
 }
 
+function requireCommitted() {
+ // An extension can be called synchronously by the writer before it commits.
+ // Never hand out a checkpoint for a transition that could still roll back.
+ if (db.isTransaction) {
+  throw fail(409,'EVENT_TRANSACTION_OPEN',t('Read task events after the transaction commits.','请在事务提交后读取任务事件。'));
+ }
+}
+
+function checkpoint(userId:string,spaceId:string,position:number) {
+ return Buffer.from(seal({kind:'task-events-v1',userId,spaceId,position}),'base64').toString('base64url');
+}
+
+export type TaskActivity = {spaceId:string; running:number; queued:number; cursor:string};
+const activityQuery=z.strictObject({spaceId:id});
+
+/** Snapshot and cursor from one SQLite statement, including when no tasks are visible. */
+function activity(actor:Actor,input:{spaceId:string}):TaskActivity {
+ const parsed=activityQuery.safeParse(input);
+ if (!parsed.success) throw invalid();
+ const {spaceId}=parsed.data;
+ const live=access(actor,spaceId);
+ requireCommitted();
+ const visible=taskVisibility(live,'t');
+ const row=db.prepare(`SELECT
+  (SELECT seq FROM task_fact_heads WHERE space_id=?) AS position,
+  COUNT(*) FILTER(WHERE t.status='running') AS running,
+  COUNT(*) FILTER(WHERE t.status='queued') AS queued
+  FROM tasks t WHERE t.space_id=? AND t.status IN ('running','queued') AND (${visible.sql})`)
+  .get(spaceId,spaceId,...visible.params)!;
+ return {spaceId,running:Number(row.running),queued:Number(row.queued),
+  cursor:checkpoint(live.userId,spaceId,Number(row.position??0))};
+}
+
 /** Poll one workspace. Never expose another conversation's offsets, even through gaps. */
 function read(actor:Actor,input:TaskEventQuery):TaskEventPage {
  const parsed=query.safeParse(input);
  if (!parsed.success) throw invalid();
  const {spaceId,after,limit}=parsed.data;
  const live=access(actor,spaceId);
- // An extension can be called synchronously by the writer before it commits.
- // Never hand out a checkpoint for a transition that could still roll back.
- if (db.isTransaction) {
-  throw fail(409,'EVENT_TRANSACTION_OPEN',t('Read task events after the transaction commits.','请在事务提交后读取任务事件。'));
- }
+ requireCommitted();
  const {userId}=live;
  const head=Number(db.prepare('SELECT seq FROM task_fact_heads WHERE space_id=?').get(spaceId)?.seq || 0);
  const floor=Math.max(0,head-FACT_WINDOW);
@@ -72,7 +101,7 @@ function read(actor:Actor,input:TaskEventQuery):TaskEventPage {
   ORDER BY f.seq LIMIT ?`).all(spaceId,start,head,...visible.params,limit+1) as (TaskFact & {seq:number})[];
  const hasMore=rows.length>limit;
  const position=hasMore ? rows[limit-1].seq : head;
- const cursor=Buffer.from(seal({kind:'task-events-v1',userId,spaceId,position}),'base64').toString('base64url');
+ const cursor=checkpoint(userId,spaceId,position);
  return {items:rows.slice(0,limit).map(({seq,...fact})=>fact),cursor,hasMore};
 }
 
@@ -104,4 +133,4 @@ function feedback(actor:Actor,input:{spaceId:string;taskId:string;feedback:'up'|
  return {changed:!!changed};
 }
 
-export const taskEvents=Object.freeze({read,follow,feedback});
+export const taskEvents=Object.freeze({activity,read,follow,feedback});

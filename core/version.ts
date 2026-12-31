@@ -14,7 +14,7 @@ export const HERALD_VERSION: string = (() => {
 
 // Interface availability is independent of deployment settings and user permissions.
 export const SDK_FEATURES = Object.freeze([
- 'modules.selection', 'http.client-v1', 'tasks.events', 'connections.scoped',
+ 'modules.selection', 'http.client-v1', 'tasks.events', 'tasks.activity', 'connections.scoped',
  'i18n', 'team.context', 'team.tasks', 'team.channel-membership', 'chat.shared',
  'identity.claim', 'identity.invite', 'execution.profiles', 'execution.cache-ttl',
  'harness.replace', 'harness.external', 'harness.driver', 'execution.select-profile', 'execution.usage', 'execution.gemini', 'auth.task-resume',

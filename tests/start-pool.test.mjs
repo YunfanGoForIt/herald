@@ -82,11 +82,33 @@ test('slow launches renew their reservation and conflicting limits fail closed',
  assert.ok(b.acquire().valid());
 });
 
+test('a waiting client polls under a concurrent writer without bypassing the FIFO',t=>{
+ const {client,file}=fixture(t);
+ const [a,b,c]=[client(),client(),client()];
+ const active=a.acquire();
+ assert.equal(b.acquire(),null);
+ assert.equal(c.acquire(),null);
+ const writer=new DatabaseSync(file);
+ try {
+  writer.exec('BEGIN IMMEDIATE');
+  // An uncommitted change must neither grant the slot nor delay the read-only poll.
+  writer.exec('DELETE FROM start_tickets WHERE active=1');
+  const normalWait=b.retryMs;
+  assert.equal(b.acquire(),null);
+  assert.equal(b.retryMs,normalWait);
+  assert.equal(c.acquire(),null);
+ } finally {writer.close();}
+ active.release();
+ assert.equal(c.acquire(),null);
+ assert.ok(b.acquire().valid());
+});
+
 test('independent processes share a strict launch bound',()=>{
- const result=JSON.parse(execFileSync(process.execPath,[join(import.meta.dirname,'start-pool.bench.mjs'),'6','2'],
+ const result=JSON.parse(execFileSync(process.execPath,[join(import.meta.dirname,'start-pool.bench.mjs'),'6','2','18'],
   {timeout:15000,encoding:'utf8'}));
  assert.equal(result.clients,6);
  assert.equal(result.workers,6);
+ assert.equal(result.launches,18);
  assert.ok(result.peak>=1&&result.peak<=2);
 });
 

@@ -46,3 +46,7 @@ export async function followSpace(
 - 所有者对已完成任务明确表达评价时，可信界面可以调用 `taskEvents.feedback(actor, {spaceId, taskId, feedback: 'up'})`，也可传入 `'down'`。重复提交当前选择返回 `{changed:false}`。仅所有者可见 `task.feedback`。不要向模型暴露评价写入工具。
 
 缺少证据时保留未知状态。向工作空间外发送活动信息前，应独立取得授权并按允许范围筛选字段。
+
+## 恢复忙闲显示
+
+宿主声明 `tasks.activity` 时，调用 `taskEvents.activity(actor,{spaceId})` 或 `client.activity(spaceId)`（GET `/api/v1/activity?spaceId=...`），一次读取当前可见的运行中数量、排队数量及同一时刻的事件游标，不返回任务正文。用 `after: snapshot.cursor` 接续事件。收到相关事件、权限变更或游标过期时重新读取。一个任务结束时可能还有其他任务在运行。统计值仅表示任务状态。

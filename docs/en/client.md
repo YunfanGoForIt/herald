@@ -50,3 +50,7 @@ Use the exact kind and ID from a pending request. After explicit confirmation se
 Persist the opaque cursor per instance, user and workspace after processing a page. Deduplicate by event ID. Pass the cursor as after, drain while hasMore is true and back off between polls. A retained cursor expires when the history window advances. On HTTP 410 reload the task list and start without after. The host limits the facts returned to the caller's current permissions.
 
 The HTTP error body contains code and localized error text. The client throws HeraldError with status, code and message. Handle 401 by signing in, 403 by refreshing access, 404 TASK_NOT_FOUND by discarding a missing or inaccessible task, 409 by refreshing the affected state and 410 EVENT_CURSOR_EXPIRED by resynchronizing. Malformed event cursors return 400 INVALID_EVENT_QUERY. Never parse translated messages for control flow.
+
+## Recovering a work indicator
+
+With `tasks.activity`, use `taskEvents.activity(actor,{spaceId})` or `client.activity(spaceId)` (GET `/api/v1/activity?spaceId=...`). A single snapshot returns counts of visible running and queued tasks plus an event cursor. Resume with `after: snapshot.cursor`. Refresh the counts when relevant events arrive, permissions change or a cursor expires. A completion can overlap another running task. These are task counts, not user presence. No task payload is returned.

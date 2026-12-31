@@ -57,13 +57,28 @@ export function startPool(config:{file:string;slots:number}) {
   }};
  }
 
+ function backoff(ahead:number){
+  retryMs=Math.min(1000,12+35*Math.floor((ahead-slots)/slots));
+  return null;
+ }
+
  function acquire():StartLease|null {
   // One FIFO waiter per process. Active leases and earlier waiters reserve
   // capacity, so a fast poller cannot skip a process waiting for its turn.
+  const prior=waiting;
   const ticket=waiting??=randomUUID();
   retryMs=150;
   try{
    const sql=open();
+   // A blocked waiter with time left on its ticket needs only a WAL snapshot.
+   // Claiming, renewing and recovering stale rows still serialize and recheck below.
+   if(prior){
+    const at=Date.now();
+    const row=sql.prepare(`SELECT (SELECT COUNT(*) FROM start_tickets ahead
+      WHERE ahead.deadline>? AND (ahead.active=1 OR ahead.seq<me.seq)) AS n
+      FROM start_tickets me WHERE me.ticket=? AND me.deadline>?`).get(at,ticket,at+WAIT_MS/2);
+    if(row && Number(row.n)>=slots)return backoff(Number(row.n));
+   }
    sql.exec('BEGIN IMMEDIATE');
    const now=Date.now();
    sql.prepare('DELETE FROM start_tickets WHERE deadline<=?').run(now);
@@ -76,9 +91,7 @@ export function startPool(config:{file:string;slots:number}) {
     OR seq<(SELECT seq FROM start_tickets WHERE ticket=?)`).get(ticket)!.n);
    if(ahead>=slots){
     sql.exec('COMMIT');
-    // Poll near the front more often, while later positions back off by waves of launches.
-    retryMs=Math.min(1000,40+50*Math.floor((ahead-slots)/slots));
-    return null;
+    return backoff(ahead);
    }
    sql.prepare('UPDATE start_tickets SET active=1,deadline=? WHERE ticket=?').run(now+LEASE_MS,ticket);
    sql.exec('COMMIT');

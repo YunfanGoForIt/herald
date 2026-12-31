@@ -103,3 +103,23 @@ test('host pressure and startup limits leave work queued, including its original
  assert.equal(pickNext(new Set(['b','c'])),null);
  running.clear();
 });
+
+test('queued work and due wakes share creation order including rowid ties',()=>{
+ const insert=db.prepare(`INSERT INTO tasks(id,space_id,status,title,prompt,mode,created,updated,next_wake,origin)
+  VALUES(?,'private',?,'queued or scheduled','sample','work',?,?,?,'{"platform":"web"}')`);
+ const at=now(),later=new Date(Date.now()+60000).toISOString();
+ const skip=new Set(db.prepare('SELECT id FROM tasks').all().map(row=>row.id));
+ insert.run('future','scheduled',at,at,later);
+ insert.run('first-wake','scheduled',at,at,at);
+ insert.run('next-queued','queued',at,at,null);
+ insert.run('second-wake','scheduled',at,at,at);
+ insert.run('last-queued','queued',at,at,null);
+ const order=[];
+ for(let i=0;i<4;i++){
+  const selected=pickNext(skip);
+  order.push(selected.id);
+  skip.add(selected.id);
+ }
+ assert.deepEqual(order,['first-wake','next-queued','second-wake','last-queued']);
+ assert.equal(pickNext(skip),null);
+});

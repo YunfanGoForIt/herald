@@ -46,3 +46,7 @@ Each record contains `id`, `type`, `taskId`, `spaceId`, `ts` and the task's `sta
 - For an explicit owner action on a completed task, a trusted UI can call `taskEvents.feedback(actor, {spaceId, taskId, feedback: 'up'})` or use `'down'`. Repeating the current choice returns `{changed:false}`. Only owners can see `task.feedback`. Keep the write outside model tools.
 
 Treat missing evidence as unknown. Use a separate consent and filtering policy before forwarding any activity outside the workspace.
+
+## Recovering a work indicator
+
+With `tasks.activity`, use `taskEvents.activity(actor,{spaceId})` or `client.activity(spaceId)` (GET `/api/v1/activity?spaceId=...`). A single snapshot returns counts of visible running and queued tasks plus an event cursor. Resume with `after: snapshot.cursor`. Refresh the counts when relevant events arrive, permissions change or a cursor expires. A completion can overlap another running task. These are task counts, not user presence. No task payload is returned.

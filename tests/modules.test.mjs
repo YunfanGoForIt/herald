@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomBytes} from 'node:crypto';
-import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {fork,execFileSync} from 'node:child_process';
@@ -28,7 +28,7 @@ test('selection is strict and headless hosts retain authentication without a web
  const env={PATH:process.env.PATH,HOME:dir,HERALD_KEY:key,HERALD_DATA:dir,HERALD_MODULES:plan,
   HERALD_PROFILE:'{}',HERALD_INSTANCE:'sample-'+process.pid,HERALD_PORT:'0',HERALD_BROKER_PORT:String(port),
   HERALD_BROKER_HOST:'127.0.0.1',HERALD_GW_INTERNAL:'127.0.1.1',HERALD_GW_GUEST:'127.0.2.1'};
- assert.match(execFileSync(process.execPath,['deploy/build.mjs'],{env,encoding:'utf8'}),/Headless/);
+ assert.match(execFileSync(process.execPath,[JSON.parse(readFileSync('package.json','utf8')).scripts.build.split(' ')[1]],{env,encoding:'utf8'}),/Headless/);
  const child=fork('core/main.ts',[],{env,execArgv:[],stdio:['ignore','ignore','pipe','ipc']});
  const exit=once(child,'exit');
  let error='';

@@ -195,6 +195,7 @@ CREATE INDEX IF NOT EXISTS tasks_created ON tasks(created);
 CREATE INDEX IF NOT EXISTS tasks_space_created_id ON tasks(space_id,created DESC,id DESC);
 CREATE INDEX IF NOT EXISTS tasks_status ON tasks(status);
 CREATE INDEX IF NOT EXISTS tasks_status_space ON tasks(status, space_id);
+CREATE INDEX IF NOT EXISTS tasks_queued_created ON tasks(created) WHERE status='queued';
 CREATE INDEX IF NOT EXISTS tasks_scheduled_wake ON tasks(status, next_wake) WHERE status='scheduled';
 CREATE INDEX IF NOT EXISTS tasks_origin_chat ON tasks(json_extract(origin,'$.chatId'), updated);
 CREATE INDEX IF NOT EXISTS tasks_updated ON tasks(updated);

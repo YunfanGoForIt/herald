@@ -72,6 +72,14 @@ export function clientRoutes(app:FastifyInstance) {
  });
  app.get<{Params:DecisionRef}>('/api/v1/decisions/:kind/:id',async req=>decisions.get(actor(req),req.params));
  app.post('/api/v1/decisions',async req=>decisions.submit(actor(req),req.body as DecisionInput));
+ app.get('/api/v1/activity',async(req,reply)=>{
+  const input=events.pick({spaceId:true}).parse(req.query);
+  try { return taskEvents.activity(actor(req),input); }
+  catch(err:any) {
+   if (err.code!=='EVENT_ACCESS_DENIED') throw err;
+   return reply.code(err.statusCode).send({code:err.code,error:err.message});
+  }
+ });
  app.get('/api/v1/events',async(req,reply)=>{
   try {return taskEvents.read(actor(req),events.parse(req.query));}
   catch (err:any) {

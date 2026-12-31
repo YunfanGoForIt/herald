@@ -30,9 +30,15 @@ export function interactive(x:any){
  return !o.implicit&&(!!o.cli||o.platform==='dashboard'||o.platform==='web'||(!!o.chatId&&o.senderType!=='app'));
 }
 // Avoid materializing prompt, result and attachment columns for the entire backlog.
-// Scheduled and queued rows retain a single deterministic creation order.
-const candidates=db.prepare(`SELECT id,mode,status,session_key,attempts,updated,next_wake,origin
- FROM tasks WHERE status='queued' OR (status='scheduled' AND next_wake<=?) ORDER BY created,rowid`);
+// Merge the already ordered queue with only the scheduled rows that are due.
+// An OR query would spool every queued origin into a temporary sort before
+// yielding even one row. The rowid tie-breaker is common to both streams.
+const candidates=db.prepare(`SELECT created,rowid,id,mode,status,session_key,attempts,updated,next_wake,origin,space_id
+ FROM tasks INDEXED BY tasks_queued_created WHERE status='queued'
+ UNION ALL
+ SELECT created,rowid,id,mode,status,session_key,attempts,updated,next_wake,NULL,space_id
+ FROM tasks WHERE status='scheduled' AND next_wake<=?
+ ORDER BY created,rowid`);
 const byId=db.prepare('SELECT * FROM tasks WHERE id=?');
 
 function candidate(skip:Set<string>){

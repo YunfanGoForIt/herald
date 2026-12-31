@@ -40,6 +40,10 @@ Each process may hold one FIFO waiting position. A task stays queued until a slo
 
 This controls concurrent launches, not the total number of workers or their memory consumption. Keep memory headroom for long-running workers. To time a burst independently of Docker and external services, run `node tests/start-pool.bench.mjs 100 4`. It uses 100 independent connections across up to ten processes, four slots and 50 ms of simulated preparation per client. Compare peak occupancy, p95 wait and completion time against other slot counts.
 
+To simulate multiple launches per instance, pass the total launch count as a third argument. For example, `node tests/start-pool.bench.mjs 12 4 48` starts 12 clients competing for four slots. Each client submits four launches in sequence on the same connection. Up to 16 processes participate in this mode. All work is ready at the start. The p95 wait includes the time behind the client's own earlier launches. Size the pool from measured startup times under load, including cold proxy wakes. A task can keep running long after it gives up its startup slot.
+
+For a useful memory baseline, measure the control process, each proxy, container shims and workers separately. Compare PSS with the same enabled channels, loaded extensions and task history before and after tuning. A headless benchmark with empty databases estimates only the control plane's baseline. Check simultaneous launches and peak live workers separately.
+
 ### Worker placement boundary
 
 Workers currently launch on the control host. Keep the broker, credentials, approval decisions, task queue and authoritative receipts there. Any future remote execution pool must authenticate both ends, bind a single-use lease to the instance, attempt, workspace and role, stage only authorized input files and return scoped artifacts. The worker must enforce equivalent network and resource restrictions. Cancellation, lost heartbeats, uncertain external writes and recovery need reconciliation before retry. Local bind mounts, host credentials and access to a remote Docker socket are outside this contract.

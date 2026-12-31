@@ -58,5 +58,5 @@ export type {ExecutionUsage, ExecutionCandidate, ExecutionSelection, TeamContext
 // ---- owner decisions
 export {decisions, type DecisionRef, type DecisionInput, type DecisionItem, type DecisionReceipt, type DecisionQuery} from './sdk/decisions.ts';
 
-export {taskEvents, type TaskFact, type TaskEventQuery, type TaskEventPage} from './sdk/task-events.ts';
+export {taskEvents, type TaskActivity, type TaskFact, type TaskEventQuery, type TaskEventPage} from './sdk/task-events.ts';
 export {externalConnections, type ConnectionRef, type ConnectionGrant, type ConnectionRequest} from './sdk/connections.ts';

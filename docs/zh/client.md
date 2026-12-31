@@ -50,3 +50,7 @@ if (thread) {
 处理完一页后，按实例、用户、空间保存游标，按事件 ID 去重。下一页把游标原样传给 after。hasMore 为真时继续取页，追平后降低轮询频率。游标超出保留窗口时返回 HTTP 410，应重新获取任务状态，再省略 after 开始同步。服务端按当前权限筛选事件。
 
 HTTP 错误体提供 code 和本地化的 error。客户端抛出的 HeraldError 含 status、code 和 message。401 需要重新登录，403 需要刷新授权。404 TASK_NOT_FOUND 表示任务不可见或不存在。409 应先刷新状态，410 EVENT_CURSOR_EXPIRED 需要重新同步。无效事件游标对应 400 INVALID_EVENT_QUERY。程序分支只使用状态和错误码。
+
+## 恢复忙闲显示
+
+宿主声明 `tasks.activity` 时，调用 `taskEvents.activity(actor,{spaceId})` 或 `client.activity(spaceId)`（GET `/api/v1/activity?spaceId=...`），一次读取当前可见的运行中数量、排队数量及同一时刻的事件游标，不返回任务正文。用 `after: snapshot.cursor` 接续事件。收到相关事件、权限变更或游标过期时重新读取。一个任务结束时可能还有其他任务在运行。统计值仅表示任务状态。

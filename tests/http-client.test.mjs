@@ -84,7 +84,10 @@ test('packed client → signed-in users → thread, task, decision replay, curso
  assert.equal((await member.messages(thread.id)).messages.at(-1).userText,'Hello');
  assert.equal('sessionKey' in sent,false);
 
- const cursor=(await member.events({spaceId})).cursor;
+ const activity=await member.activity(spaceId);
+ assert.equal(activity.spaceId,spaceId);
+ assert.deepEqual(Object.keys(activity).sort(),['cursor','queued','running','spaceId']);
+ const cursor=activity.cursor;
  const submission=await member.submit({spaceId,title:'Review',prompt:'Check the details'});
  assert.equal(submission.awaitingApproval,true);
  const task=await member.task(submission.id);
@@ -110,6 +113,7 @@ test('packed client → signed-in users → thread, task, decision replay, curso
  assert.deepEqual((await member.events({spaceId,after:delta.cursor})).items,[]);
  await assert.rejects(owner.events({spaceId,after:delta.cursor}),fails(400,'INVALID_EVENT_QUERY'));
  db.prepare("DELETE FROM space_members WHERE user_id='sam'").run();
+ await assert.rejects(member.activity(spaceId),fails(403,'EVENT_ACCESS_DENIED'));
  await assert.rejects(member.events({spaceId,after:delta.cursor}),fails(403,'EVENT_ACCESS_DENIED'));
  await assert.rejects(member.task(task.id),fails(404,'TASK_NOT_FOUND'));
  await assert.rejects(member.messages(thread.id),fails(403));
