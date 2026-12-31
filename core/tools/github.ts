@@ -33,9 +33,18 @@ const ORG_TOKEN=['github-token-org',(profile.github as any).orgTokenFile].filter
 function tokenFor(path:string){
  // Paths that name no account (/search/…, /users/…; not /user or /gists) go with the classic token too: the fine-grained one sees only the
  // personal repositories, so a search for an organisation's private repository would come back empty.
+ const token=resolveGithubToken(path);
+ if (!token) throw Object.assign(new Error('GitHub 令牌未配置'),{statusCode:409});
+ return token;
+}
+/** Resolves the configured GitHub token for a repo/API path, or null when absent. */
+export function resolveGithubToken(path:string):string|null{
  const owner=path.match(/^\/(?:repos|orgs)\/([\w.-]+)(?:\/|$)/)?.[1]?.toLowerCase();
  const personal=owner?owner===ACCOUNT:/^\/(user|gists)(\/|$)/.test(path);
- return !personal&&existsSync(ORG_TOKEN)?readFileSync(ORG_TOKEN,'utf8').trim():readFileSync(TOKEN,'utf8').trim();
+ const file=!personal&&existsSync(ORG_TOKEN)?ORG_TOKEN:TOKEN;
+ if(!existsSync(file))return null;
+ const raw=readFileSync(file,'utf8').trim();
+ return raw||null;
 }
 const API='https://api.github.com';
 const R='/repos/[\\w.-]+/[\\w.-]+';
@@ -157,6 +166,10 @@ const ORG_SPACES:Record<string,string[]>=Object.fromEntries(Object.entries((prof
 function memberReadable(t:any,org:string){
  const spaces=ORG_SPACES[org.toLowerCase()];
  return !!spaces?.includes(t.space_id)&&taskAudience(t)==='member';
+}
+/** True when this task is allowed to use host GitHub credentials to read a private repository under `org`. */
+export function canReadPrivateGithubRepo(t:any,org:string):boolean{
+ return ownerSpoke(t)||ownerApproved(t)||memberReadable(t,org);
 }
 export async function githubTool(w:any,b:any){
  if(!existsSync(TOKEN))throw Object.assign(new Error('GitHub 令牌未配置'),{statusCode:409});

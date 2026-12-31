@@ -183,7 +183,7 @@ const kbSyncTimer = setInterval(() => {
  void kbSyncAsync().catch((e: any) => { event('error', '知识库同步失败：' + String(e?.message).slice(0, 200)); });
 }, 600000);
 kbSyncTimer.unref();
-startGitForwarder();
+await startGitForwarder().catch((e: any) => { console.error('[git-forwarder]', e?.message || e); });
 await startRuntime(saveDocument);
 const stopIdleEgress=manageIdleEgress(()=>running.size>0);
 await recoverTasks();
