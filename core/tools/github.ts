@@ -33,9 +33,9 @@ const ORG_TOKEN=['github-token-org',(profile.github as any).orgTokenFile].filter
 function tokenFor(path:string){
  // Paths that name no account (/search/…, /users/…; not /user or /gists) go with the classic token too: the fine-grained one sees only the
  // personal repositories, so a search for an organisation's private repository would come back empty.
- const owner=path.match(/^\/(?:repos|orgs)\/([\w.-]+)(?:\/|$)/)?.[1]?.toLowerCase();
- const personal=owner?owner===ACCOUNT:/^\/(user|gists)(\/|$)/.test(path);
- return !personal&&existsSync(ORG_TOKEN)?readFileSync(ORG_TOKEN,'utf8').trim():readFileSync(TOKEN,'utf8').trim();
+ const token=resolveGithubToken(path);
+ if (!token) throw Object.assign(new Error('GitHub 令牌未配置'),{statusCode:409});
+ return token;
 }
 /** Resolves the configured GitHub token for a repo/API path, or null when absent. */
 export function resolveGithubToken(path:string):string|null{
