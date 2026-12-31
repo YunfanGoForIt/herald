@@ -8,7 +8,7 @@ import test from 'node:test';
 test('Batch 1 & 2 (1,2,4): Feishu OAuth helpers, woke/implicitThread, trivialKind bypass, ownerPrivateSeat, usage-model, toolManifest, self-code notices', async t => {
  const tmp = mkdtempSync(join(tmpdir(), 'herald-batch12-'));
  t.after(() => rmSync(tmp, {recursive: true, force: true}));
- process.env.HERALD_PROFILE = JSON.stringify({publicUrl: 'https://test.invalid', agent: {name: 'Agent'}, owner: {name: 'Owner'}});
+ process.env.HERALD_PROFILE = JSON.stringify({defaultLocale:'zh-CN',publicUrl: 'https://test.invalid', agent: {name: 'Agent'}, owner: {name: 'Owner'}});
  process.env.HERALD_DATA = join(tmp, 'data');
  process.env.HERALD_KEY = join(tmp, 'key');
  writeFileSync(process.env.HERALD_KEY, randomBytes(32));

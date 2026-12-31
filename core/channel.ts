@@ -40,7 +40,7 @@ export type CardField = {name: string; label: string; required?: boolean} & (
  | {type: 'checkbox'; initial?: boolean}
 );
 export type CardForm = {extension: string; action: string; submit?: string; fields: CardField[]};
-export type CardFeature = 'subtitle' | 'image' | 'timeline' | 'buttons' | 'buttonLayout' | NonNullable<CardField['type']>;
+export type CardFeature = 'subtitle' | 'image' | 'timeline' | 'buttons' | 'buttonLayout' | 'supersede' | NonNullable<CardField['type']>;
 export type TimelineItem = {
  label: string; time?: string; detail?: string; badge?: string; items?: string[];
  state?: 'done' | 'active' | 'pending' | 'failed';
@@ -95,6 +95,8 @@ export type RichMessage = {
  timeline?: TimelineItem[],
  /** A form is delivered only to its named extension, separately from replies and approvals. */
  form?: CardForm,
+ /** Replace earlier private reply buttons or forms for this topic after confirmed card delivery. */
+ supersedeKey?: string,
 };
 
 /** What deliver throws when the platform answered and refused the message (bad receiver, no permission, content
@@ -115,8 +117,10 @@ export interface Channel {
  start(space: string, config: any, ctx: ChannelContext): {stop?: () => void} | void | Promise<{stop?: () => void} | void>;
  /** Send one outbox message; files are read by the channel from the sending task's folders (roots). Returns the
   *  platform's message id. outbox.rich (JSON RichMessage) and the replies it offers (choicesOf in
-  *  core/conversation/choices.ts) may be rendered; outbox.body is always the complete plain text. */
- deliver(config: any, origin: any, outbox: any, files: {path: string, name: string}[], roots: string[]): Promise<string | null>;
+  *  core/conversation/choices.ts) may be rendered; outbox.body is always the complete plain text.
+  *  Channels supporting supersede call confirmCard only after sending the interactive card itself.
+  *  Reject callbacks and render read-only when outbox.superseded_by is set. */
+ deliver(config: any, origin: any, outbox: any, files: {path: string, name: string}[], roots: string[], confirmCard?: () => void): Promise<string | null>;
  /** Sending the same outbox row again never posts it twice (Feishu: the uuid of each piece), so a send that got no answer
   *  (timeout, 5xx, rate limit) is retried a few times instead of being left for the owner to check. */
  idempotentDelivery?: boolean;
@@ -194,7 +198,7 @@ export async function loadChannels() {
    if (warn) console.warn(`[channel ${id}] ${warn}`);
    const c: Channel = (await import(pathToFileURL(join(dir, 'channel.ts')).href)).default;
    if (c?.id !== id) throw new Error(`id 必须与文件夹名一致（${c?.id}）`);
-   channels.set(id, {...c, dir});
+   channels.set(id, Object.assign(Object.create(Object.getPrototypeOf(c),Object.getOwnPropertyDescriptors(c)),{dir}));
   } catch (e: any) { console.error('[channel]', dir, String(e?.message || e).slice(0, 300)); }
  }
  console.log('[channels]', [...channels.keys()].join(', '));
@@ -204,4 +208,4 @@ export function channelTool(name: string) { for (const c of channels.values()) i
 export function mountChannelRoutes(app: FastifyInstance) { for (const c of allChannels()) if (c.routes) mountIsolated(app, `channel ${c.id}`, s => c.routes!(s)); }
 export const defineChannel = (c: Channel) => c;
 /** Registers a channel that has no folder (tests use a stand-in this way). */
-export const addChannel = (c: Channel) => { channels.set(c.id, {...c, dir: ''}); };
+export const addChannel = (c: Channel) => { channels.set(c.id, Object.assign(Object.create(Object.getPrototypeOf(c),Object.getOwnPropertyDescriptors(c)),{dir:''})); };

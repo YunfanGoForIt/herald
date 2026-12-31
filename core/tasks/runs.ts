@@ -1,3 +1,4 @@
+import {localeForTask, translate} from '../i18n/server.ts';
 // Runs in flight and how they end: detached task containers watched to exit (watchContainer), the liveness patrol
 // (stuck or overtime runs are requeued), retries of recurring jobs and an executor's exit (driverExited).
 // Part of the scheduler facade (scheduler.ts).
@@ -87,17 +88,17 @@ export async function patrol(at=Date.now()){
  }
 }
 async function requeueRun(t:any,verdict:'stalled'|'overtime'){
- const why=verdict==='stalled'?'15 分钟没有任何动静，判定卡住':`本轮已运行超过 ${t.mode==='work'?3:1} 小时`;
+ const why=verdict==='stalled'?translate(localeForTask(t), "No activity for 15 minutes", "15 分钟没有任何动静，判定卡住"):translate(localeForTask(t), "This run exceeded {first} hours", "本轮已运行超过 {first} 小时", {first: t.mode==='work'?3:1});
  const since=new Date(Date.now()-86400e3).toISOString();
- const before:any=db.prepare("SELECT count(*) n FROM events WHERE task_id=? AND kind='recovery' AND message LIKE '巡检：%' AND created>=?").get(t.id,since);
+ const before:any=db.prepare("SELECT count(*) n FROM events WHERE task_id=? AND kind='recovery' AND (message LIKE '巡检：%' OR message LIKE 'Task check:%') AND created>=?").get(t.id,since);
  const uncertain=db.prepare("SELECT id FROM operations WHERE task_id=? AND status IN ('pending','unknown')").get(t.id);
  const block=uncertain||before.n>=PATROL_REQUEUES;
- const error=uncertain?'外部操作结果未确认，请核对后继续。':block?`巡检一天内已重排 ${before.n} 次仍未完成：${why}`:'';
+ const error=uncertain?translate(localeForTask(t), "Verify the external action before continuing.", "外部操作结果未确认，请核对后继续。"):block?translate(localeForTask(t), "Task still incomplete after {n} retries in one day. {why}", "巡检一天内已重排 {n} 次仍未完成：{why}", {n: before.n, why}):'';
  // Status first: the executor's exit (driverExited) then finds the task no longer running and leaves it as set here.
  const moved=db.prepare("UPDATE tasks SET status=?,error=?,updated=? WHERE id=? AND status='running'").run(block?'blocked':'queued',error,now(),t.id);
  if(!moved.changes)return;
- saveCheckpoint(t.id,t.executor,'note',`巡检：${why}，已停止本轮${block?'':'并重新排队，下一轮在原会话接着做（先检查已有产物，不重复已完成的操作）'}`);
- event('recovery',`巡检：${why}，${block?'已阻止并保留记录':'已停止本轮并重新排队续跑'}`,t.space_id,t.id);
+ saveCheckpoint(t.id,t.executor,'note',translate(localeForTask(t),block?'Task check: {why}. Run stopped.':'Task check: {why}. Continue the same session after checking existing results. Do not repeat completed operations.',block?'巡检：{why}，已停止本轮':'巡检：{why}，已停止本轮并重新排队，下一轮在原会话接着做（先检查已有产物，不重复已完成的操作）',{why}));
+ event('recovery',translate(localeForTask(t),block?'Task check: {why}. Blocked, records retained.':'Task check: {why}. Run stopped and requeued.',block?'巡检：{why}，已阻止并保留记录':'巡检：{why}，已停止本轮并重新排队续跑',{why}),t.space_id,t.id);
  publishTaskState(t.id);
  if(verdict==='overtime')cooldown.set(t.id,Date.now()+OVERTIME_COOLDOWN_MS);
  // Its token goes first: a /failure or /result the stopped executor still sends must not overwrite the status set here.
@@ -107,15 +108,15 @@ async function requeueRun(t:any,verdict:'stalled'|'overtime'){
 }
 // A recurring job lives only in its task's wake (the 【唤醒】 note in its prompt), so a failed run must not end it:
 // it is retried in an hour, at most three times in a row (one executor outage must not end every daily job).
-const WAKE_RETRY_MS=3600e3,WAKE_RETRIES=3,WAKE_RETRY_NOTE='定时任务这一轮没做成，1 小时后重试';
+const WAKE_RETRY_MS=3600e3,WAKE_RETRIES=3,WAKE_RETRY_EN='Scheduled run failed. Retrying in one hour',WAKE_RETRY_NOTE='定时任务这一轮没做成，1 小时后重试';
 export function retryRecurring(t:any,err:string){
  if(!String(t.prompt||'').includes('【唤醒】'))return false;
  const since=new Date(Date.now()-WAKE_RETRIES*WAKE_RETRY_MS-6*3600e3).toISOString();
- const tries:any=db.prepare("SELECT count(*) n FROM events WHERE task_id=? AND kind='progress' AND message LIKE ? AND created>=?").get(t.id,WAKE_RETRY_NOTE+'%',since);
+ const tries:any=db.prepare("SELECT count(*) n FROM events WHERE task_id=? AND kind='progress' AND (message LIKE ? OR message LIKE ?) AND created>=?").get(t.id,WAKE_RETRY_NOTE+'%',WAKE_RETRY_EN+'%',since);
  if(tries.n>=WAKE_RETRIES)return false;
  const at=new Date(Date.now()+WAKE_RETRY_MS).toISOString();
- db.prepare("UPDATE tasks SET status='scheduled',next_wake=?,error=?,updated=? WHERE id=?").run(at,`上一轮失败，1 小时后重试：${err.slice(0,600)}`,now(),t.id);
- event('progress',`${WAKE_RETRY_NOTE}（第 ${tries.n+1} 次）：${err.slice(0,200)}`,t.space_id,t.id);
+ db.prepare("UPDATE tasks SET status='scheduled',next_wake=?,error=?,updated=? WHERE id=?").run(at,translate(localeForTask(t), "The previous run failed. Retrying in an hour: {first}", "上一轮失败，1 小时后重试：{first}", {first: err.slice(0,600)}),now(),t.id);
+ event('progress',translate(localeForTask(t),WAKE_RETRY_EN+' (attempt {attempt}): {error}',WAKE_RETRY_NOTE+'（第 {attempt} 次）：{error}',{attempt:tries.n+1,error:err.slice(0,200)}),t.space_id,t.id);
  publishTaskState(t.id);
  return true;
 }
@@ -129,13 +130,12 @@ export function driverExited(id:string,space:string,p:any,code:any,tail:string){
  running.delete(id);
  db.prepare('DELETE FROM worker_tokens WHERE task_id=?').run(id);
  db.prepare('UPDATE tasks SET driver_pid=NULL WHERE id=?').run(id);
- const current:any=db.prepare('SELECT status FROM tasks WHERE id=?').get(id);
- const exited=`执行器退出（${code}），请检查环境或模型配置。${tail.slice(-1200)}`;
- if(current?.status==='running'&&retryRecurring(db.prepare('SELECT * FROM tasks WHERE id=?').get(id),exited)){kick();return;}
- if(current?.status==='running'){
-  db.prepare("UPDATE tasks SET status='blocked',error=?,updated=? WHERE id=?")
-   .run(`执行器退出（${code}），请检查环境或模型配置。${tail.slice(-1200)}`,now(),id);
-  event('blocked','执行器退出，任务记录已保留',space,id);
- }
+ const current:any=db.prepare('SELECT status,origin,space_id,prompt,id FROM tasks WHERE id=?').get(id);
+ if(current?.status!=='running'){kick();return;}
+ const locale=localeForTask(current);
+ const exited=translate(locale,"Harness exited ({code}). Check the environment or model settings. {second}", "执行器退出（{code}），请检查环境或模型配置。{second}", {code, second: tail.slice(-1200)});
+ if(retryRecurring(current,exited)){kick();return;}
+ db.prepare("UPDATE tasks SET status='blocked',error=?,updated=? WHERE id=?").run(exited,now(),id);
+ event('blocked',translate(locale,"Harness exited. Task record retained.", "执行器退出，任务记录已保留"),space,id);
  kick();
 }

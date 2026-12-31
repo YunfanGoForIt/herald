@@ -7,6 +7,7 @@ import {submitWebTask} from '../team/tasks.ts';
 import {stopTask, spaceInit} from '../tasks/scheduler.ts';
 import {requireRole, requireSpaceAccess, requireTaskAccess} from '../auth/guard.ts';
 import {approveRequest} from '../conversation/owner-commands.ts';
+import {systemMessage} from '../i18n/errors.ts';
 
 import type {FastifyInstance} from 'fastify';
 
@@ -34,7 +35,7 @@ app.get('/api/tasks/:id', async (req: any, reply) => {
   origin,taint,session_key,usage FROM tasks WHERE id=?`).get(req.params.id);
  if (!t) return reply.code(404).send({error: '任务不存在'});
  const actor = requireTaskAccess(req, t);
- return {...t, questions: actor.isOwner ? db.prepare('SELECT * FROM questions WHERE task_id=? ORDER BY created').all(t.id) : []};
+ return {...t, error: t.error && systemMessage(t.error), questions: actor.isOwner ? db.prepare('SELECT * FROM questions WHERE task_id=? ORDER BY created').all(t.id) : []};
 });
 
 app.get('/api/tasks/:id/timeline', async (req: any, reply) => {
@@ -46,7 +47,8 @@ app.get('/api/tasks/:id/timeline', async (req: any, reply) => {
  if (!actor.isOwner) return {checkpoints: [], outbox: [], operations: []};
  return {
   checkpoints: db.prepare('SELECT id,executor,kind,substr(text,1,1200) text,created FROM checkpoints WHERE task_id=? ORDER BY id DESC LIMIT 120').all(id),
-  outbox: db.prepare('SELECT id,kind,status,error,substr(body,1,600) body,created,sent FROM outbox WHERE task_id=? ORDER BY created LIMIT 200').all(id),
+  outbox: db.prepare('SELECT id,kind,status,error,substr(body,1,600) body,created,sent FROM outbox WHERE task_id=? ORDER BY created LIMIT 200').all(id)
+   .map(row => ({...row, error: row.error && systemMessage(String(row.error))})),
   operations: db.prepare('SELECT id,tool,status,created FROM operations WHERE task_id=? ORDER BY created LIMIT 200').all(id),
  };
 });

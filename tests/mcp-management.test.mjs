@@ -14,7 +14,7 @@ const keyFile = join(dataDir, 'master.key');
 writeFileSync(keyFile, randomBytes(32));
 process.env.HERALD_DATA = dataDir;
 process.env.HERALD_CONFIG = join(dataDir, 'profile.json');
-process.env.HERALD_PROFILE = '{}';
+process.env.HERALD_PROFILE = JSON.stringify({defaultLocale:'zh-CN'});
 process.env.HERALD_KEY = keyFile;
 
 const {db, getSetting} = await import('../core/store.ts');
@@ -363,18 +363,123 @@ test('REST creation, edits and import protect the existing target, scope, state 
  removeMcpServer('docs');
 });
 
-test('MCP editor explains CLI audience, credential reset and each import result', async () => {
+test('MCP editor explains CLI audience, credential reset and each import result in both locales', async t => {
+ const {getLanguage, setLanguage, selectLanguage} = await import('../web/i18n.ts');
+ const original = getLanguage();
+ t.after(() => setLanguage(original));
  const {AUDIENCE_LABEL, describeImport, willResetCredentials} = await import('../web/lib/mcp-editor.ts');
+ selectLanguage('zh-CN');
  assert.equal(AUDIENCE_LABEL.guest, 'CLI 好友');
  const command = {command:'node',args:['a'],headerKeys:[],envKeys:['AUTH']};
  assert.equal(willResetCredentials(command,{command:'node',args:['a']}), false);
  assert.equal(willResetCredentials(command,{command:'node',args:['b']}), true);
- const rows = describeImport({
+ const outcome = {
   imported:['new'], updated:['old'], skipped:[{name:'other',reason:'原服务保留'}],
   servers:[{name:'new',enabled:false},{name:'old',enabled:true}],
- });
+ };
+ const rows = describeImport(outcome);
  assert.deepEqual(rows.map(r=>r.name), ['new','old','other']);
  assert.ok(rows[0].status.includes('已停用'));
  assert.ok(rows[1].status.includes('已更新'));
  assert.ok(rows[2].skipped && rows[2].status.includes('原服务保留'));
+ selectLanguage('en');
+ assert.equal(AUDIENCE_LABEL.guest, 'CLI friends');
+ assert.deepEqual(describeImport(outcome).map(r => r.status), ['Added · Disabled', 'Updated', 'Skipped · 原服务保留']);
+});
+
+test('MCP grants intersect origin, audience, space and transport across file, managed and extension servers', async t => {
+ const {extensions} = await import('../core/extensions.ts');
+ const {hookOrigin} = await import('../core/access/who.ts');
+ const conn = hookOrigin('desk',{id:'device'},'item','lab');
+ const task = (origin, space_id='lab') => ({space_id,mode:'qa',origin:JSON.stringify(origin)});
+ const names = (origin,space='lab',transports=['http']) => mcpServersFor(task(origin,space), transports).map(s=>s.name).sort();
+ const url = 'https://service.example/mcp';
+ const audience = ['member'];
+ const legacy = {url, audience};
+ const allow = {...legacy, sources:['hook:desk:lab'], spaces:['lab']};
+ const file = join(dataDir,'mcp.json');
+ writeFileSync(file, JSON.stringify({servers:{
+  general:legacy, file:allow, chat:{...legacy, sources:['chat']}, invalid:{...legacy,sources:[]},
+  broken:{...allow,spaces:'lab'}, private:{...allow,headers:{Authorization:'${secret:example}'}},
+ }}));
+ const plugin = {name:'desk', mcpServers:()=>[
+  {...legacy,name:'other'}, {...allow,name:'extension'}, {...allow,name:'invalid'},
+  {...allow,name:'empty',sources:['hook:desk:lab','*']}, {...allow,name:'upper',sources:['hook:Desk-lab']},
+ ]};
+ extensions.push(plugin);
+ invalidateMcpCache();
+ t.after(()=>{
+  extensions.splice(extensions.indexOf(plugin),1);
+  rmSync(file);
+  for(const name of ['managed','old','portal']) removeMcpServer(name);
+  invalidateMcpCache();
+ });
+ const owner = {task:{mode:'work',approved:'yes',space_id:'private',origin:'{"isOwner":true}'}};
+ await mcpAction(owner,{op:'save', name:'managed', ...allow});
+ saveMcpServer({name:'old',...legacy});
+ saveMcpServer({name:'portal',...legacy,sources:['web']});
+ assert.deepEqual(names(conn),['extension','file','managed']);
+ assert.deepEqual(names(hookOrigin('desk',{id:'device'},'item')),[]);
+ assert.deepEqual(names({...conn,hookConnection:'lab2'}),[]);
+ assert.deepEqual(names(conn,'remote'),[]);
+ assert.deepEqual(names(conn,'lab',['stdio']),[]);
+ assert.deepEqual(names({platform:'web',userId:'member'}),['general','old','other','portal']);
+ assert.deepEqual(names({platform:'im',senderId:'u'}),['chat','general','old','other']);
+ assert.deepEqual(names({platform:'im',senderId:'u',implicit:true}),[]);
+ assert.deepEqual(names({platform:'im',senderId:'u',hook:'desk-lab'}),[]);
+ for (const extra of [{hook:null},{hookConnection:null},{hookConnection:''},{hook:'desk:lab',hookConnection:undefined},{test:true},{senderType:'user'},{isOwner:true},{cli:true},{implicit:true},{messageId:''}]) {
+  assert.deepEqual(names({...conn,...extra}),[]);
+ }
+ assert.deepEqual(mcpServersFor({...task(conn),origin:'{invalid'}),[]);
+ assert.deepEqual(mcpServersFor({...task(conn),mode:'distill'}),[]);
+ assert.equal(listMcpServers().servers.find(s=>s.name==='invalid').enabled,false);
+ for (const sources of [[],['hook'],['hook:*'],null,'hook:desk:lab',['hook:desk:lab','other']]) {
+  assert.throws(()=>saveMcpServer({...allow,name:'bad',sources}), /MCP 请求来源/);
+ }
+ assert.throws(()=>saveMcpServer({...allow,name:'bad',audience:['owner']}), /MCP 请求来源/);
+ assert.throws(()=>saveMcpServer({...allow,name:'bad',headers:{Authorization:'${secret:example}'}}),/仅限本人/);
+ // Re-evaluate on resume. Keep previously selected scopes if only the label is edited.
+ saveMcpServer({name:'managed',label:'New label'});
+ assert.deepEqual(names(conn),['extension','file','managed']);
+ saveMcpServer({name:'managed',sources:['hook:desk:remote']});
+ assert.deepEqual(names(conn),['extension','file']);
+ assert.deepEqual(names({...conn,hookConnection:'remote'}),['managed']);
+ plugin.mcpServers=()=>[];
+ assert.deepEqual(names(conn),['file']);
+});
+
+test('MCP import needs explicit webhook consent and cannot widen existing source grants',async t=>{
+ const {languageHooks}=await import('../core/api/languages.ts');
+ const app=Fastify();
+ languageHooks(app);
+ app.setErrorHandler((err,req,reply)=>reply.code(err.statusCode||500).send({error:err.message}));
+ app.addHook('onRequest',async req=>setActor(req,{userId:'owner',displayName:'Owner',role:'owner',spaces:['private'],isOwner:true}));
+ mcpRoutes(app);
+ t.after(async()=>{await app.close(); removeMcpServer('imported'); removeMcpServer('existing');});
+ const post=async (path,payload,locale='en')=>app.inject({
+  method:'POST',url:'/api/mcp'+path,headers:{'accept-language':locale},payload,
+ });
+ const def={command:'node',name:'imported',audience:['member'],sources:['hook:desk']};
+ const raw=await post('/import',def);
+ assert.equal(raw.json().skipped[0].code,'MCP_HOOK_IMPORT');
+ const json={servers:{imported:def}};
+ for(const lang of ['en','zh-CN']){
+  const bad=await post('',{...def,sources:['hook:*']},lang);
+  assert.equal(bad.statusCode,400);
+  assert.equal(bad.json().code,'MCP_SOURCE_INVALID');
+  assert.equal(/\p{Script=Han}/u.test(bad.json().error),lang==='zh-CN');
+ }
+ const saved=await post('/import',{json,sources:['hook:desk']});
+ assert.deepEqual(saved.json().imported,['imported']);
+ saveMcpServer({name:'existing',command:'node',audience:['member']});
+ const updated=await post('/import',{
+  json:{servers:{imported:{...def,sources:['web']},existing:def}},sources:['hook:other'],overwrite:true,
+ });
+ const servers=updated.json().servers;
+ assert.deepEqual(servers.find(s=>s.name==='imported').sources,['hook:desk']);
+ const {hookOrigin}=await import('../core/access/who.ts');
+ const receivers=origin=>mcpServersFor({origin,space_id:'private',mode:'qa'}).map(s=>s.name);
+ assert.deepEqual(receivers(hookOrigin('desk',{id:'source'},'event')),['imported']);
+ assert.deepEqual(receivers(hookOrigin('desk',{id:'source'},'event','east')),[]);
+ assert.equal(servers.find(s=>s.name==='existing').sources,undefined);
 });

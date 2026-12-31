@@ -629,3 +629,27 @@ details summary { cursor: pointer; color: var(--muted); font-size: 13px; }
   .page-actions .btn { flex: 1; }
   .st-crumb-root, .st-crumb-group, .st-crumb svg { display: none; }
 }
+
+/* Language controls share the same sizing in login, workspace and mobile views. */
+.language-picker {
+ display:inline-flex;
+ align-items:center;
+ gap:8px;
+ max-width:100%;
+ font-size:13px;
+ color:var(--muted);
+}
+.language-picker select {
+ width:auto;
+ max-width:100%;
+ min-width:0;
+ background:transparent;
+ color:var(--ink);
+ font:inherit;
+ border:1px solid var(--border);
+ padding:6px 8px;
+ border-radius:8px;
+}
+.workspace-language { flex-wrap:wrap; }
+:lang(en) .button-row, :lang(en) .page-actions { flex-wrap:wrap; }
+:lang(en) .dialog-head h2, :lang(en) .card-head h2 { overflow-wrap:anywhere; }

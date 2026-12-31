@@ -1,3 +1,7 @@
+import {validateLocalePack} from '../core/i18n/shared.ts';
+export {validateLocalePack};
+export {getLocale, useLocale, createTranslator, t, translate, extensionText, useExtensionText} from './i18n';
+export type {Locale, LocalePack, Catalog, Params} from './i18n';
 // The dashboard SDK: the only part of web/ that components' web parts (channels/<id>/web, harnesses/<id>/web,
 // extensions/<id>/web) import. Everything here is a stable surface; the rest of web/ is the dashboard's own and may
 // change without notice. scripts/check refuses a web part that reaches past it.
@@ -5,7 +9,7 @@
 //   import {ConnectorCard, useApp, type ExtensionWeb} from '../../../web/sdk';
 
 // ---- talking to the server: request(path, method, body) for your own routes; api for the core's
-export {api, request} from './api';
+export {api, request, ApiError} from './api';
 export type {WeixinLogin} from './api';
 // ---- app state (useApp().state is /api/state; state.extensions[<name>] is your extension's state()) and async data
 export {useApp} from './context';
@@ -26,6 +30,8 @@ export type {
   ExtensionAuthWeb,
   ExtensionTheme,
   ExtensionSlots,
+  ChatAsideContext,
+  ChatAsideProps,
 } from './extensions';
 export type * from './types';
 
@@ -41,6 +47,13 @@ export {canWrite, canCreateTask, hasAdminView} from './context';
 export {Markdown} from './components/Markdown';
 
 export function defineWebExtension<T extends ExtensionWeb>(web: T): T {
+  if (web.locales) {
+    try { validateLocalePack(web.locales); }
+    catch (error) {
+      console.warn('Invalid extension language pack',error);
+      return {...web,locales:undefined};
+    }
+  }
   return web;
 }
 

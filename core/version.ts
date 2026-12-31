@@ -14,12 +14,13 @@ export const HERALD_VERSION: string = (() => {
 
 // Interface availability is independent of deployment settings and user permissions.
 export const SDK_FEATURES = Object.freeze([
- 'team.context', 'team.tasks', 'team.channel-membership', 'chat.shared',
+ 'i18n', 'team.context', 'team.tasks', 'team.channel-membership', 'chat.shared',
  'identity.claim', 'identity.invite', 'execution.profiles', 'execution.cache-ttl',
  'harness.replace', 'harness.external', 'harness.driver', 'execution.select-profile', 'execution.usage', 'execution.gemini', 'auth.task-resume',
  'channel.replace', 'channel.group-membership', 'channel.message-admission', 'channel.group-card', 'channel.image-link', 'skills.validate', 'instance.scratch',
- 'channel.rich', 'channel.form-options', 'channel.setup', 'channel.external',
+ 'channel.rich', 'channel.supersede', 'channel.form-options', 'channel.setup', 'channel.external',
  'channel.events', 'channel.forms', 'skills.scoped', 'container.append-path',
+ 'mcp.sources', 'team.decisions', 'web.conditional-slots', 'hooks.tools',
  'hooks.limits', 'web.full-bleed', 'web.rail', 'web.avatar', 'web.chat-aside',
 ] as const);
 export type SdkFeature = typeof SDK_FEATURES[number];

@@ -3,6 +3,7 @@ import {randomBytes} from 'node:crypto';
 import type {FastifyInstance} from 'fastify';
 import {z} from 'zod';
 import {db, event, now} from '../../store.ts';
+import {t} from '../../i18n/server.ts';
 import {OWNER} from '../../profile.mjs';
 import {awaitingApproval, createDashboardTask} from '../web-task.ts';
 import {running} from '../../tasks/lifecycle.ts';
@@ -22,7 +23,7 @@ import {
  type WebUserMessagePart,
 } from '../chat-coalesce.ts';
 import {
- ensureThreadAccess, extractUserText, fail, parseOrigin, requireMainThread, resolveChatSpace, resolveMainSession,
+ defaultTitle, ensureThreadAccess, extractUserText, fail, parseOrigin, requireMainThread, resolveChatSpace, resolveMainSession,
 } from './threads.ts';
 import {saveWebUploadImages} from './uploads.ts';
 
@@ -67,6 +68,8 @@ export async function sendMessage(actor: Actor, id: string, input: WebChatInput)
  let sessionKey: string;
  let sharedBase = '';
  let sideTitle = '';
+ let titleKind: string | null = null;
+ let replyLocale: 'en' | 'zh-CN' | null = null;
  let generation = '';
 
  if (id === 'main') {
@@ -87,14 +90,16 @@ export async function sendMessage(actor: Actor, id: string, input: WebChatInput)
    // A fresh executor session for each turn prevents reuse across people, grants and private questions.
    sessionKey = 'web-team-' + randomBytes(16).toString('hex');
   } else sessionKey = p.newSession ? `${thread.session_key}-${randomBytes(2).toString('hex')}` : thread.session_key;
-  const isDefaultTitle = thread.title === '新支线对话' || thread.title === '新对话';
+  replyLocale = thread.reply_locale;
+  const isDefaultTitle = defaultTitle(thread);
+  titleKind = isDefaultTitle ? (p.text ? 'message' : 'images') : thread.title_kind;
   const fallbackTitle = incomingImages.length ? `图片对话（${incomingImages.length}张）` : thread.title;
   sideTitle = isDefaultTitle ? (p.text || fallbackTitle).replace(/\s+/g, ' ').slice(0, 28) : thread.title;
  }
 
  const mode = p.mode || 'work';
  const ts = now();
- const promptText = p.text || '请查看我发送的图片并回复。';
+ const promptText = p.text || t('Please look at my images and reply.','请查看我发送的图片并回复。');
  const immediate = Boolean(p.newSession) || isImmediateWebCommand(p.text);
  const {userId} = actor;
  const isOwner = actor.isOwner && !generation;
@@ -120,6 +125,7 @@ export async function sendMessage(actor: Actor, id: string, input: WebChatInput)
  }
 
  const canMerge = !immediate && active && active.mode === mode
+  && (parseOrigin(active.origin).replyLocale ?? null) === replyLocale
   && shouldMergeWithRunningWebTask(p.text, incomingImages.length > 0, p.amend || p.replaceLast);
  // When startTask has already taken its snapshot, a queued-row edit would not reach the worker.
  const queued = canMerge && active.status === 'queued' && !active.attempts && !running.has(active.id);
@@ -144,10 +150,10 @@ export async function sendMessage(actor: Actor, id: string, input: WebChatInput)
 
  const savedImages = saveWebUploadImages(spaceId, incomingImages);
  const publicImages = savedImages.map(({url, name}) => ({url, name}));
- const title = (p.text || `[图片 × ${savedImages.length}]`).replace(/\s+/g, ' ').slice(0, 60);
+ const title = (p.text || t('[Images × {count}]','[图片 × {count}]',{count:savedImages.length})).replace(/\s+/g, ' ').slice(0, 60);
  if (id !== 'main') {
-  db.prepare('UPDATE web_threads SET title=?, session_key=?, updated=? WHERE id=?')
-   .run(sideTitle, generation || sessionKey, ts, id);
+  db.prepare('UPDATE web_threads SET title=?, title_kind=?, session_key=?, updated=? WHERE id=?')
+   .run(sideTitle, titleKind, generation || sessionKey, ts, id);
  }
 
  // Only short, text-only additions fit the live tool-result channel. Larger inputs need a
@@ -180,17 +186,19 @@ export async function sendMessage(actor: Actor, id: string, input: WebChatInput)
   const result = {ok: true, taskId: active.id, threadId: id, spaceId, sessionKey, images: publicImages};
 
   if (liveNotice) {
-   const noticeText = `【同一会话的新补充 · 请合并消化，统一答复，不要重复发两条】\n${actor?.displayName || OWNER || '用户'}：${promptText}`;
+   const noticeText = t('[Follow-up in this chat. Incorporate it into a single reply.]\n{name}: {message}',
+    '【同一会话的新补充 · 请合并消化，统一答复，不要重复发两条】\n{name}：{message}',
+    {name:actor.displayName || OWNER || t('User','用户'), message:promptText});
    const origin = {
     platform: webPlatform, isOwner, ownerDM: isOwner, isPrivate: isOwner, userId,
-    webThread: id, webUserText: p.text, webUserMessages: [part], sessionBase: sharedBase || undefined,
+    webThread: id, replyLocale, webUserText: p.text, webUserMessages: [part], sessionBase: sharedBase || undefined,
    };
    const payload = JSON.stringify({space: spaceId, title, prompt: promptText, mode, origin, approved: ts});
    db.prepare('INSERT INTO task_notices(task_id,from_task,text,created,payload) VALUES(?,NULL,?,?,?)')
     .run(active.id, noticeText, ts, payload);
    db.prepare("UPDATE tasks SET origin=?, updated=? WHERE id=? AND status='running'")
     .run(JSON.stringify(merged), ts, active.id);
-   event('progress', '新补充已交给运行中的任务', spaceId, active.id);
+   event('progress', t('Sent the follow-up to the running task.', '新补充已交给运行中的任务'), spaceId, active.id);
    return {...result, coalesced: 'notice', noticeReason};
   }
 
@@ -199,7 +207,7 @@ export async function sendMessage(actor: Actor, id: string, input: WebChatInput)
     db.prepare("UPDATE tasks SET title=?, prompt=?, origin=?, updated=? WHERE id=? AND status='queued'")
      .run(mergedTitle, mergedPrompt, JSON.stringify(merged), ts, active.id);
     if (debouncing) armWebDebounce(active.id);
-    event('progress', '新消息已合并进排队任务', spaceId, active.id);
+    event('progress', t('Added the new message to the queued task.', '新消息已合并进排队任务'), spaceId, active.id);
     return {...result, coalesced: debouncing ? 'debounce' : 'queued'};
    }
    const cancelled = db.prepare("UPDATE tasks SET status='cancelled', result='', error='', origin=json_set(origin,'$.superseded',json('true')), updated=? WHERE id=? AND status='running'")
@@ -212,7 +220,7 @@ export async function sendMessage(actor: Actor, id: string, input: WebChatInput)
     db.prepare("UPDATE tasks SET origin=json_set(origin,'$.supersededBy',?) WHERE id=?")
      .run(newTaskId, active.id);
     void stopTask(active.id).catch(() => {});
-    event('progress', '已将补充合并至新轮次并停止旧轮次', spaceId, newTaskId);
+    event('progress', t('Started a new turn with the follow-up and stopped the previous turn.', '已将补充合并至新轮次并停止旧轮次'), spaceId, newTaskId);
     return {...result, taskId: newTaskId, supersededTaskId: active.id, coalesced: 'superseded'};
    }
    // The active task completed before cancellation could take effect: fall through and create a fresh turn.
@@ -233,6 +241,7 @@ export async function sendMessage(actor: Actor, id: string, input: WebChatInput)
   isPrivate: isOwner,
   userId,
   webThread: id,
+  replyLocale,
   webUserText: p.text,
   webUserMessages: [initialPart],
  };
@@ -249,7 +258,7 @@ export async function sendMessage(actor: Actor, id: string, input: WebChatInput)
  const delayMs = immediate || !isOwner ? 0 : webDebounceMs();
  const taskId = await createDashboardTask(actor, spaceId, title, promptText, mode, origin, sessionKey);
  if (delayMs > 0) armWebDebounce(taskId, delayMs);
- event('chat', `前台对话：${title}`, spaceId, taskId);
+ event('chat', t('Web chat · {title}','前台对话：{title}',{title}), spaceId, taskId);
  return {
   ok: true,
   taskId,

@@ -8,6 +8,7 @@ import {
 } from '../execution/profiles.ts';
 import {allHarnesses, clearLimited, executionProfileStatus, harnessOf, harnessState, ROLES} from '../harness.ts';
 import {profile} from '../profile.mjs';
+import {systemMessage} from '../i18n/errors.ts';
 import {db, event, getSetting, hash, saveCredential, setSetting} from '../store.ts';
 
 const fail = (message: string, statusCode = 400) => Object.assign(new Error(message), {statusCode});
@@ -52,7 +53,10 @@ function view(spaces: ReturnType<typeof requireOwner>) {
  const harnesses = allHarnesses().filter(h => h.executionProfiles?.length)
   .map(h => ({id: h.id, label: h.label, protocols: h.executionProfiles}));
  const runtime = harnessState();
- const status = Object.fromEntries(pool.profiles.map(p => [p.id, executionProfileStatus(p, pool, runtime)]));
+ const status = Object.fromEntries(pool.profiles.map(p => {
+  const current = executionProfileStatus(p, pool, runtime);
+  return [p.id, current.reason ? {...current, reason: systemMessage(current.reason)} : current];
+ }));
  const saved = state.config.providers.filter(pool.hasCredential).map(p => p.id);
  return {...state, spaces, harnesses, status, saved};
 }

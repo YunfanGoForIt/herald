@@ -37,10 +37,17 @@ export function teamPolicy(space: string): TeamPolicy {
  return resolvePolicy(space);
 }
 
+function configuredPolicy(space: string) {
+ const config=profile.team?.spaces?.[space];
+ if (!config) return;
+ const {locale: _locale, ...policy}=config;
+ return Object.keys(policy).length ? policy : undefined;
+}
+
 function resolvePolicy(space: string, stored?: Map<string, TeamPolicy>): TeamPolicy {
  if (!IS_TEAM) return {...defaults,memberConfig:true};
  if (special.has(space)) return defaults;
- const input = profile.team?.spaces?.[space] ?? (stored ? stored.get(policyKey(space)) : getSetting(policyKey(space), {}));
+ const input = configuredPolicy(space) ?? (stored ? stored.get(policyKey(space)) : getSetting(policyKey(space), {}));
  return teamPolicySchema.parse({...defaults,...input});
 }
 
@@ -52,7 +59,7 @@ export function saveTeamPolicy(actor: Actor, space: string, input: TeamPolicy) {
  if (special.has(space) || !db.prepare("SELECT 1 FROM spaces WHERE id=? AND kind='company'").get(space)) {
   throw deny('仅工作空间可设置成员策略',400);
  }
- if (profile.team?.spaces?.[space] != null) throw deny('此策略由部署配置管理',409);
+ if (configuredPolicy(space)) throw deny('此策略由部署配置管理',409);
  const policy = teamPolicySchema.parse(input);
  setSetting(policyKey(space),policy);
  event('config','工作空间成员策略已更新',space);

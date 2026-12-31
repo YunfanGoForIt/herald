@@ -141,7 +141,7 @@ test('status <id> --json prints one complete snapshot from the task route, inclu
   await import('./channels/cli/herald.mjs');
  `;
   const result = cp.spawnSync(process.execPath,['--input-type=module','-e',before,'channels/cli/herald.mjs','status',input.id,'--json',...args],
-   {input:response.body,encoding:'utf8', timeout:5000, env:{XDG_CONFIG_HOME:xdg,PATH:process.env.PATH}});
+   {input:response.body,encoding:'utf8', timeout:5000, env:{HERALD_LANG:'en',XDG_CONFIG_HOME:xdg,PATH:process.env.PATH}});
   assert.equal(result.status,code,result.stderr);
   assert.deepEqual(JSON.parse(result.stdout),code === 124 ? {...input, timedOut:true} : input);
  }
@@ -231,7 +231,7 @@ test('CLI reconciles a complete partial, refuses an oversized partial and bounds
  `;
  for (const mode of ['equal','large','stall']) {
   const result = cp.spawnSync(process.execPath,['--input-type=module','-e',simulate,'channels/cli/herald.mjs','put',src],
-   {timeout:5000,encoding:'utf8',env:{XDG_CONFIG_HOME:xdg,CASE:mode,PATH:process.env.PATH}});
+   {timeout:5000,encoding:'utf8',env:{HERALD_LANG:'en',XDG_CONFIG_HOME:xdg,CASE:mode,PATH:process.env.PATH}});
   assert.equal(result.status,mode === 'equal' ? 0 : 1,result.stderr);
   if (mode === 'equal') assert.match(result.stdout,/resumed/);
   else assert.match(result.stderr,mode === 'large' ? /larger than/ : /no progress/);
@@ -319,7 +319,7 @@ test('CLI rejects incomplete attachment sets before upload, stops for paused tas
  `;
  function run(mode, args, code) {
   const r = cp.spawnSync(process.execPath,['--input-type=module','-e',script,'channels/cli/herald.mjs',...args],
-   {encoding:'utf8',timeout:4000,env:{XDG_CONFIG_HOME:xdg,PATH:process.env.PATH,MODE:mode}});
+   {encoding:'utf8',timeout:4000,env:{HERALD_LANG:'en',XDG_CONFIG_HOME:xdg,PATH:process.env.PATH,MODE:mode}});
   assert.equal(r.status,code,r.stderr);
   return r.stdout+r.stderr;
  }

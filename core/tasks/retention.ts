@@ -1,3 +1,4 @@
+import {t as tr} from '../i18n/server.ts';
 // Nightly DB, archive, and self-deploy backup retention plus WAL checkpoint.
 import {readdir, rm, stat, unlink} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -111,7 +112,7 @@ export async function runRetention(opts: {
   deployBackupsDeleted,
  };
  if (summary.blockedClosed || summary.approvalsExpired || summary.checkpointsTruncated || summary.eventsDeleted || summary.outboxDeleted || archivesDeleted || deployBackupsDeleted) {
-  event('system', `夜间数据保留清理完成：关闭后台/超期卡住任务 ${summary.blockedClosed} 条、过期审批 ${summary.approvalsExpired} 条、截断检查点 ${summary.checkpointsTruncated} 条，删除事件 ${summary.eventsDeleted} 条、出站记录 ${summary.outboxDeleted} 条、归档 ${archivesDeleted} 份、旧自部署备份 ${deployBackupsDeleted} 份`);
+  event('system', tr("Overnight cleanup closed {blockedClosed} tasks, expired {approvalsExpired} approvals, shortened {checkpointsTruncated} checkpoints and removed {eventsDeleted} events, {outboxDeleted} outgoing messages, {archivesDeleted} archives and {deployBackupsDeleted} old deployment backups.", "夜间数据保留清理完成：关闭后台/超期卡住任务 {blockedClosed} 条、过期审批 {approvalsExpired} 条、截断检查点 {checkpointsTruncated} 条，删除事件 {eventsDeleted} 条、出站记录 {outboxDeleted} 条、归档 {archivesDeleted} 份、旧自部署备份 {deployBackupsDeleted} 份", {blockedClosed: summary.blockedClosed, approvalsExpired: summary.approvalsExpired, checkpointsTruncated: summary.checkpointsTruncated, eventsDeleted: summary.eventsDeleted, outboxDeleted: summary.outboxDeleted, archivesDeleted, deployBackupsDeleted}));
  }
  return summary;
 }

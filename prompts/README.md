@@ -39,5 +39,14 @@ Rules for changing prompts:
 
 1. Text that stays for a whole session goes in the system prompt; anything that depends on the message goes in turn
    notes (the system prompt must not change between turns).
-2. `system.mjs`, `turn.mjs`, `session.mjs` and `tools.mjs` run inside task containers too: they import only
+2. `system.mjs`, `turn.mjs`, `session.mjs` and `tools.mjs` run inside task containers too: keep their host dependencies limited to
    `core/profile.mjs`.
+
+## Language selection
+
+The worker loads the English or Simplified Chinese prompt modules using the task locale.
+A supported `replyLocale` selects the language for replies and progress updates independently.
+With automatic replies, the sender’s current request determines the language and
+`profile.language` supplies the fallback. Keep the preference in the per-turn note so
+resumed sessions pick up changes. Keep MCP tool definitions in `tools.mjs` because the
+MCP process mounts this file separately.

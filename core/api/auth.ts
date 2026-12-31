@@ -5,7 +5,8 @@ import {promisify} from 'node:util';
 import * as OTPAuth from 'otpauth';
 import QRCode from 'qrcode';
 import {db, seal, unseal, hash, event, credential, saveCredential, now} from '../store.ts';
-import {AGENT, OWNER, TZ, ORG, TAGLINE} from '../profile.mjs';
+import {defaultLocale, getLocale, t, withLocale} from '../i18n/context.ts';
+import {AGENT, OWNER, TZ, ORG, profile, ownerNameConfigured} from '../profile.mjs';
 import {extensions} from '../extension-loader.ts';
 import {extensionReady} from '../extension-start.ts';
 import {publicAuthProviders} from '../extension-hooks.ts';
@@ -74,9 +75,12 @@ export function startSession(reply: any, userId = 'owner', binding?: readonly [p
 
 export async function authRoutes(app: any) {
  const first = setupToken();
- if (first) console.log(`[setup] 管理员还没有初始化。请从 ${SETUP_TOKEN} 读取初始化令牌。`);
- app.get('/api/auth/status', async (req: any) => {
+ if (first) console.log(t('[setup] Read the setup token from {path} to initialize the owner.','[setup] 管理员还没有初始化。请从 {path} 读取初始化令牌。',{path:SETUP_TOKEN}));
+ app.get('/api/auth/status', async (req: any,reply:any) => {
   const f = credential('private', 'feishu_login'), ok = authenticated(req);
+  const locale=req.actor?.locale || getLocale();
+  reply.header('Content-Language',locale);
+  return withLocale(locale,()=>{
   const mode = isTeamMode() ? 'team' : 'personal';
   const providers = enrollmentProviders();
   const loginExtensions = extensions.filter(extensionReady).filter(ext =>
@@ -84,12 +88,14 @@ export async function authRoutes(app: any) {
   ).map(ext => ext.name);
   // The login page only needs to know whether to offer Feishu/providers; the binding is for a signed-in session.
   const passwordlessOwner = !!db.prepare("SELECT 1 FROM admin WHERE password='sso-only'").get();
-  return {initialized: initialized(), authenticated: ok, avatarUrl: publicAvatarUrl(), passwordlessOwner,
-   pendingClaim: ok ? undefined : pendingClaim(req), feishu: !!f?.appId, mode, providers, loginExtensions, agent: AGENT, owner: OWNER, timeZone: TZ, orgName: ORG, tagline: TAGLINE,
+  return {locale, defaultLocale, preference:req.actor?.locale ?? null,replyLocale:req.actor?.replyLocale ?? null,
+   initialized: initialized(), authenticated: ok, avatarUrl: publicAvatarUrl(), passwordlessOwner,
+   pendingClaim: ok ? undefined : pendingClaim(req), feishu: !!f?.appId, mode, providers, loginExtensions, agent: AGENT, owner: ownerNameConfigured ? OWNER : '', timeZone: TZ, orgName: ORG, tagline: String(profile.tagline || ''),
    ...(ok ? {
     actor: req.actor ? {userId: req.actor.userId, displayName: req.actor.displayName, role: req.actor.role, isOwner: req.actor.isOwner, spaces: readableSpaces(req.actor)} : null,
-    feishuLogin: req.actor?.isOwner ? {configured: !!(f?.appId && f?.appSecret), owner: f?.ownerOpenId ? String(f.ownerName || '已绑定') : null} : undefined,
+    feishuLogin: req.actor?.isOwner ? {configured: !!(f?.appId && f?.appSecret), owner: f?.ownerOpenId ? String(f.ownerName || t('Linked','已绑定')) : null} : undefined,
    } : {})};
+  });
  });
 
  app.post('/api/auth/claim', {config: {rateLimit: {max: 6, timeWindow: '1 minute'}}}, async (req: any, reply: any) => {

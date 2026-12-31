@@ -3,6 +3,10 @@ import { ArrowRight } from 'lucide-react';
 import { api } from '../api';
 import { useApp, canWrite } from '../context';
 import { Button, Dialog, Field, useBusy } from './ui';
+import { createTranslator } from '../i18n';
+import catalog from '../locales/work';
+
+const tr = createTranslator(catalog);
 
 export function NewTaskDialog({ spaceId, onClose }: { spaceId?: string; onClose: () => void }) {
   const { state, spaces, run, openTask } = useApp();
@@ -12,7 +16,7 @@ export function NewTaskDialog({ spaceId, onClose }: { spaceId?: string; onClose:
   const [selected, setSelected] = useState(initial);
   const waiting = state.actor && state.actor.role !== 'owner' && runnable.find(s => s.id === selected)?.webAdmission !== 'delegated';
   return (
-    <Dialog title="新建任务" onClose={onClose}>
+    <Dialog title={tr('newTask')} onClose={onClose}>
       <form
         className="form"
         onSubmit={e => {
@@ -28,7 +32,7 @@ export function NewTaskDialog({ spaceId, onClose }: { spaceId?: string; onClose:
             let id = '';
             const ok = await run(async () => {
               id = (await api.createTask(body)).id;
-            }, '任务已提交');
+            }, tr('taskSubmitted'));
             if (ok) {
               onClose();
               if (id) openTask(id);
@@ -37,28 +41,28 @@ export function NewTaskDialog({ spaceId, onClose }: { spaceId?: string; onClose:
         }}
       >
         {waiting && (
-          <p className="muted small">提交后由所有者审批。等待期间可以在任务详情中查看状态或取消申请。</p>
+          <p className="muted small">{tr('approvalHint')}</p>
         )}
-        <Field label="场景" hint="团队成员的网页任务使用所选空间内的权限和文件目录。">
+        <Field label={tr('space')} hint={tr('spaceHint')}>
           <select name="spaceId" value={selected} onChange={e => setSelected(e.target.value)}>
             {runnable.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
           </select>
         </Field>
-        <Field label="标题">
+        <Field label={tr('title')}>
           <input name="title" required maxLength={150} autoFocus />
         </Field>
-        <Field label="要做什么" hint="写清目标、背景和交付要求。">
+        <Field label={tr('taskPrompt')} hint={tr('promptHint')}>
           <textarea name="prompt" rows={7} required maxLength={60000} />
         </Field>
-        <Field label="方式" hint="发布上线、扩大权限等操作仍会先请你批准。">
+        <Field label={tr('mode')} hint={tr('modeHint')}>
           <select name="mode" defaultValue="work">
-            <option value="work">开展工作（可在授权范围内修改）</option>
-            <option value="qa">只读问答</option>
+            <option value="work">{tr('workOption')}</option>
+            <option value="qa">{tr('readOnly')}</option>
           </select>
         </Field>
         <div className="button-row end">
-          <Button variant="ghost" onClick={onClose}>取消</Button>
-          <Button type="submit" busy={busy}>提交任务<ArrowRight size={15} /></Button>
+          <Button variant="ghost" onClick={onClose}>{tr('cancel')}</Button>
+          <Button type="submit" busy={busy}>{tr('submitTask')}<ArrowRight size={15} /></Button>
         </div>
       </form>
     </Dialog>

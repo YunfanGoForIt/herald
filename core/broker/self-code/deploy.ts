@@ -1,3 +1,4 @@
+import {localeForOrigin, t as tr, translate} from '../../i18n/server.ts';
 // Backups, rollback watchdog, deploy/rollback/restart actions, and post-restart notifications.
 import {instance} from '../../instance.ts';
 import {execFile, spawn} from 'node:child_process';
@@ -91,7 +92,7 @@ function restoreBackupFiles(backupDir: string, manifest: BackupManifest) {
   const target = join(APP_ROOT, validateSelfCodePath(f.rel));
   if (f.existed) {
    const src = join(backupDir, 'files', f.rel);
-   if (!existsSync(src)) throw fail(`备份缺少文件：${f.rel}`, 500);
+   if (!existsSync(src)) throw fail(tr("File missing from backup: {rel}", "备份缺少文件：{rel}", {rel: f.rel}), 500);
    mkdirSync(dirname(target), {recursive: true});
    cpSync(src, target);
   } else {
@@ -152,17 +153,17 @@ function scheduleRestartWatchdog(backupDir?: string, manifest?: BackupManifest) 
   script += '; ok=0; for i in 1 2 3 4 5; do sleep 2; if systemctl is-active --quiet "$HERALD_SERVICE" && curl -fsS --max-time 5 "$HERALD_HEALTH_URL" >/dev/null 2>&1; then ok=1; break; fi; done; if [ "$ok" != "1" ]; then "$HERALD_NODE" -e ' + `'${ROLLBACK_NODE_SCRIPT}'` + ' "$HERALD_ROLLBACK_PLAN"; systemctl restart "$HERALD_SERVICE"; fi';
  }
  const p = spawn('systemd-run', ['--no-block', '--collect', '--unit', `${instance.prefix}-self-restart-${Date.now()}`, ...env, '/bin/bash', '-c', script], {detached: true, stdio: 'ignore'});
- p.on('error', () => event('error', `自部署未能安排重启（systemd-run 失败），需手动重启 ${AGENT}`));
+ p.on('error', () => event('error', tr("Could not schedule a restart with systemd-run. Restart {AGENT} manually.", "自部署未能安排重启（systemd-run 失败），需手动重启 {AGENT}", {AGENT})));
  p.unref();
 }
 
 export async function selfCodeAction(w: any, b: any) {
  const t = w.task;
  if (!ownerSpoke(t) || t.mode !== 'work' || !t.approved) {
-  throw fail(`只有${OWNER}本人发起的已授权工作任务可以管理或部署自身代码`, 403);
+  throw fail(tr("Only an authorized work task initiated by {OWNER} may manage or deploy the service code.", "只有{OWNER}本人发起的已授权工作任务可以管理或部署自身代码", {OWNER}), 403);
  }
  if ((profile as any).selfDeploy === false) {
-  throw fail('当前部署关闭了 selfDeploy', 403);
+  throw fail(tr("Self-deployment is disabled.", "当前部署关闭了 selfDeploy"), 403);
  }
  const op = String(b.op || 'status');
 
@@ -178,26 +179,26 @@ export async function selfCodeAction(w: any, b: any) {
 
  if (op === 'restart') {
   scheduleRestartWatchdog();
-  event('config', `${OWNER}发起的自身安全重启已安排`, t.space_id, t.id);
-  return {ok: true, note: `${AGENT} 将在数秒后通过 restart-safe.sh 安全重启`};
+  event('config', tr("Scheduled a safe restart at {OWNER}’s request.", "{OWNER}发起的自身安全重启已安排", {OWNER}), t.space_id, t.id);
+  return {ok: true, note: tr("{AGENT} will restart safely in a few seconds via restart-safe.sh.", "{AGENT} 将在数秒后通过 restart-safe.sh 安全重启", {AGENT})};
  }
 
  if (op === 'rollback') {
   const backups = listBackups() as any[];
   const targetId = String(b.backupId || backups[0]?.id || '').trim();
-  if (!targetId) throw fail('没有可回滚的备份', 404);
-  if (targetId.includes('/') || targetId.includes('..')) throw fail('无效备份编号', 400);
+  if (!targetId) throw fail(tr("No rollback backup is available.", "没有可回滚的备份"), 404);
+  if (targetId.includes('/') || targetId.includes('..')) throw fail(tr("Invalid backup ID.", "无效备份编号"), 400);
   const backupDir = join(BACKUP_ROOT, targetId);
   const mp = join(backupDir, 'manifest.json');
-  if (!existsSync(mp)) throw fail(`找不到备份：${targetId}`, 404);
+  if (!existsSync(mp)) throw fail(tr("Backup not found: {targetId}", "找不到备份：{targetId}", {targetId}), 404);
   const manifest = JSON.parse(readFileSync(mp, 'utf8')) as BackupManifest;
   restoreBackupFiles(backupDir, manifest);
   const rels = manifest.files.map(f => f.rel);
   if (touchesWeb(rels) && !manifest.hasDist) {
    await exec('npm', ['run', 'build'], {cwd: APP_ROOT, timeout: 120000, maxBuffer: 4 * 1024 * 1024});
   }
-  event('config', `已回滚自身代码到备份 ${targetId}：${rels.join('、')}`, t.space_id, t.id);
-  enqueue(ownerInbox(), `已将 ${AGENT} 代码回滚到备份 ${targetId}（${rels.join('、')}），即将安全重启。`, {kind: 'notice', taskId: t.id});
+  event('config', tr("Restored the service code from backup {targetId}: {second}", "已回滚自身代码到备份 {targetId}：{second}", {targetId, second: rels.join('、')}), t.space_id, t.id);
+  enqueue(ownerInbox(), translate(localeForOrigin({ownerDM:true}), "Restored {AGENT} from backup {targetId} ({third}). A safe restart will follow.", "已将 {AGENT} 代码回滚到备份 {targetId}（{third}），即将安全重启。", {AGENT, targetId, third: rels.join('、')}), {kind: 'notice', taskId: t.id});
   if (b.restart !== false) scheduleRestartWatchdog();
   return {ok: true, rolledBackTo: targetId, files: rels, restarting: b.restart !== false};
  }
@@ -208,18 +209,20 @@ export async function selfCodeAction(w: any, b: any) {
  }
 
  if (op === 'deploy') {
+  const owner = ownerInbox();
+  const locale = localeForOrigin(owner);
   const cands = resolveCandidateFiles(t, b);
   const check = await runChecks(cands, b.skipTests === true);
   if (!check.ok) {
-   throw fail(`自检未通过，未部署：\n${check.checkOutput}`, 400);
+   throw fail(tr("Deployment cancelled. Checks failed:\n{checkOutput}", "自检未通过，未部署：\n{checkOutput}", {checkOutput: check.checkOutput}), 400);
   }
   if (check.sensitiveFiles.length) {
    const summary = [
-    `部署自身敏感核心代码（任务 ${t.id.slice(0, 8)}）：`,
-    `涉及文件：${check.files.join('、')}`,
-    `其中敏感文件：${check.sensitiveFiles.join('、')}`,
-    `指纹：${check.sha256.slice(0, 16)}`,
-    b.note ? `说明：${String(b.note).slice(0, 200)}` : '',
+    translate(locale, "Deploy sensitive service changes for task {first}", "部署自身敏感核心代码（任务 {first}）：", {first: t.id.slice(0, 8)}),
+    translate(locale, "Files: {first}", "涉及文件：{first}", {first: check.files.join('、')}),
+    translate(locale, "Sensitive files: {first}", "其中敏感文件：{first}", {first: check.sensitiveFiles.join('、')}),
+    translate(locale, "Fingerprint: {first}", "指纹：{first}", {first: check.sha256.slice(0, 16)}),
+    b.note ? translate(locale, "Note: {first}", "说明：{first}", {first: String(b.note).slice(0, 200)}) : '',
    ].filter(Boolean).join('\n');
    await requireApproval(t, 'self_code.deploy', check.sha256, summary, 15 * 60e3, {anyTask: true});
   }
@@ -238,10 +241,10 @@ export async function selfCodeAction(w: any, b: any) {
   if (touchesWeb(check.files)) {
    await exec('npm', ['run', 'build'], {cwd: APP_ROOT, timeout: 120000, maxBuffer: 4 * 1024 * 1024});
   }
-  event('config', `已部署自身代码（备份 ${backupId}）：${check.files.join('、')}`, t.space_id, t.id);
+  event('config', tr("Service deployed with backup {backupId}: {second}", "已部署自身代码（备份 {backupId}）：{second}", {backupId, second: check.files.join('、')}), t.space_id, t.id);
   enqueue(
-   ownerInbox(),
-   `已部署 ${AGENT} 自身代码（备份 ${backupId}）：${check.files.join('、')}${b.note ? `\n说明：${String(b.note).slice(0, 200)}` : ''}\n${b.restart === false ? '未重启。' : '将在数秒后安全重启（健康检查未过会自动回滚）。'}回滚：owner_config action=self_code op=rollback backupId=${backupId}`,
+   owner,
+   translate(locale, "Deployed {AGENT} with backup {backupId}: {third}{fourth}\n{fifth}Rollback: owner_config action=self_code op=rollback backupId={arg6}", "已部署 {AGENT} 自身代码（备份 {backupId}）：{third}{fourth}\n{fifth}回滚：owner_config action=self_code op=rollback backupId={arg6}", {AGENT, backupId, third: check.files.join('、'), fourth: b.note ? translate(locale,'\nNote: {note}','\n说明：{note}',{note:String(b.note).slice(0,200)}) : '', fifth: b.restart === false ? translate(locale,'No restart requested. ','未重启。') : translate(locale,'Restarting shortly with automatic rollback if the health check fails. ','将在数秒后安全重启（健康检查未过会自动回滚）。'), arg6: backupId}),
    {kind: 'notice', taskId: t.id},
   );
   if (b.restart !== false) {
@@ -262,11 +265,11 @@ export async function selfCodeAction(w: any, b: any) {
    sha256: check.sha256.slice(0, 16),
    checkOutput: check.checkOutput,
    restarting: b.restart !== false,
-   note: '已更新线上代码（未自动推送 GitHub；如需同步仓库，请再用 git_remote / github 提交推送）。',
+   note: tr("Updated the running service. To synchronize the repository, commit and push via git_remote or github.", "已更新线上代码（未自动推送 GitHub；如需同步仓库，请再用 git_remote / github 提交推送）。"),
   };
  }
 
- throw fail('op 只能是 status / check / deploy / rollback / restart');
+ throw fail(tr("Choose status, check, deploy, rollback or restart.", "op 只能是 status / check / deploy / rollback / restart"));
 }
 
 /** Flush any post-restart source-topic notification queued by op=deploy. */
@@ -280,15 +283,15 @@ export function flushSelfDeployNotices() {
  const rolledBack = existsSync(join(BACKUP_ROOT, String(p.backupId), 'auto-rolled-back'));
  if (rolledBack) {
   const to = ownerInbox();
-  if (to) enqueue(to, `⚠️ 自部署 ${p.backupId} 重启健康检查未通过，已自动回滚。`, {kind: 'notice', taskId: p.taskId});
-  event('error', `自部署 ${p.backupId} 重启后检测到已自动回滚`, null, p.taskId);
+  if (to) enqueue(to, translate(localeForOrigin(to), "⚠️ Deployment {backupId} failed its restart health check and was rolled back automatically.", "⚠️ 自部署 {backupId} 重启健康检查未通过，已自动回滚。", {backupId: p.backupId}), {kind: 'notice', taskId: p.taskId});
+  event('error', tr("Deployment {backupId} was rolled back after restart.", "自部署 {backupId} 重启后检测到已自动回滚", {backupId: p.backupId}), null, p.taskId);
   return true;
  }
  if (p.origin?.chatId) {
   const label = p.note || (Array.isArray(p.files) ? p.files.join('、') : '');
-  const placed = placeReply(p.origin, `已更新上线（备份 ${p.backupId}）：${label}。`);
+  const placed = placeReply(p.origin, translate(localeForOrigin(p.origin), "Update deployed (backup {backupId}): {label}.", "已更新上线（备份 {backupId}）：{label}。", {backupId: p.backupId, label}));
   enqueue(placed.origin, placed.body, {kind: 'notice', taskId: p.taskId});
-  event('config', `已向原话题发送自部署上线通知（${p.backupId}）`, null, p.taskId);
+  event('config', tr("Sent a deployment notice to the original thread ({backupId}).", "已向原话题发送自部署上线通知（{backupId}）", {backupId: p.backupId}), null, p.taskId);
  }
  return true;
 }

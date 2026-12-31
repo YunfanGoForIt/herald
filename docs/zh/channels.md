@@ -621,3 +621,21 @@ export function complete(actor: Actor, spaceId: string, state: string,
 - 渠道可实现 `resolveChat(config, spaceId, chatId)` 确认机器人是否在群中，返回 `{member, name?}`，无法确认时返回 null。管理路由通过 `channelSetup.refreshGroup(actor, spaceId, channel, chatId)` 调用。宿主在查询前后校验权限和连接版本。
 - `RichMessage` 支持短标签 `tag`、原生图片 `{key, alt}` 或链接 `{url, alt}`。链接只接受无凭据的 HTTPS 地址，飞书将它呈现为按钮，宿主不代为下载。时间轴是 `{label, time?, detail?, badge?, items?}[]`。
 - 面向群的只读通知可在 `enqueue` 中指定 `kind: 'message'` 和 `rich.groupCard: true`。附上完整纯文本正文。含回复按钮、表单或审批选择的消息继续使用原有的私聊权限。
+
+### 替换交互卡片
+
+在清单的 `requiresSdk` 中声明 `channel.supersede`，使用 `supportsCard(origin.platform, 'supersede')` 检查通道。飞书私聊支持替换。为同一主题的各版卡片指定相同的 `rich.supersedeKey`（1 至 80 个字符）。
+
+```ts
+enqueue(origin, '请选择日期。', {
+ kind: 'message', cardIssuer: 'calendar',
+ rich: {title: '会议', supersedeKey: 'meeting-42',
+  buttons: [{label: '明天', reply: '明天'}]},
+});
+```
+
+表单自动按 `form.extension` 区分发送方。使用回复按钮时，将扩展名称传入 `cardIssuer`。省略时，按钮只在同一个任务内替换，`send_message` 也遵循此规则。两者都没有时关闭替换功能。各空间、通道连接、私聊接收人和发送方的主题相互独立。审批和提问仍按原有流程处理。
+
+在已确认送达的卡片中，以最后入队的一张为准。消息被拦截、投递失败或降级为文字时，旧卡仍可使用。新卡送达后，队列会跳过更早入队的延迟投递。即使更新显示失败，旧卡的点击和回调重试也会被拒绝。已受理的操作可以继续完成。调用 `redrawSent` 时保持主题、表单所属扩展和回复按钮不变。要改变按钮内容或顺序，请发送新卡片。
+
+通道在 `cards` 中声明 `'supersede'` 后，仅在交互卡片成功投递并拿到平台消息 ID 时调用 `deliver` 的第六个可选参数 `confirmCard?.()`。分发或重放回调前再次检查 `outbox.superseded_by`，该字段有值时应拒绝回调，并在重绘时渲染为只读卡片。

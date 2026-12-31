@@ -36,10 +36,21 @@ export function isAdminId(senderId: string | null | undefined, ownerId?: string 
  *  private space it needs no chat permission (broker/context.ts). */
 export const HOOK_PLATFORM = 'hook';
 export const fromHook = (origin: any) => origin?.platform === HOOK_PLATFORM;
+export const isHookId = (value: unknown): value is string =>
+ typeof value === 'string' && /^[a-z0-9][a-z0-9_.-]{0,79}$/.test(value);
+
+/** Validate a stored receiver identity before granting task tools or an MCP connection. */
+export function validHookOrigin(o: any): boolean {
+ return fromHook(o) && isHookId(o.hook) && (o.hookConnection === undefined || isHookId(o.hookConnection))
+  && o.senderType === 'app' && typeof o.senderId === 'string' && !!o.senderId.trim()
+  && typeof o.messageId === 'string' && !!o.messageId.trim() && !o.test && !o.isOwner && !o.cli;
+}
+
 /** The origin for such a task. extension: the extension's name; sender: the outside agent or person (id, display name);
- *  ref: the item that caused it (a delivery or event id), shown to the model as the message id. */
-export function hookOrigin(extension: string, sender: {id: string, name?: string}, ref: string) {
- return {platform: HOOK_PLATFORM, hook: extension, senderType: 'app', senderId: sender.id, senderName: sender.name || sender.id, messageId: ref};
+ *  ref: the item that caused it. Supply a verified connection ID when an extension has multiple receivers. */
+export function hookOrigin(extension: string, sender: {id: string, name?: string}, ref: string, connection?: string) {
+ return {platform: HOOK_PLATFORM, hook: extension, ...(connection !== undefined ? {hookConnection:connection} : {}),
+  senderType: 'app', senderId: sender.id, senderName: sender.name || sender.id, messageId: ref};
 }
 
 /** True only in the owner's private seat (1v1 DM, dashboard, or owner CLI) — never in a group chat. */

@@ -17,7 +17,7 @@ process.env.HERALD_PROFILE=JSON.stringify({
 writeFileSync(process.env.HERALD_KEY,randomBytes(32),{mode:0o600});
 const {db,now,setSetting,saveCredential,actorForUserId,teamTasks,webChat,teamContext,saveTeamPolicy,memberConfig,
  taskAuthority,bindChannelMember,channelMember,unbindChannelMember,workspaceOf,hash,hookLimits}=await import('../core/sdk.ts');
-const {extensions,mountHooks}=await import('../core/extensions.ts');
+const {extensions,mountHooks,startExtension,stopExtension}=await import('../core/extensions.ts');
 const {worker}=await import('../core/broker/context.ts');
 const {startTaskInner}=await import('../core/tasks/start.ts');
 const {quiescent}=await import('../core/tasks/lifecycle.ts');
@@ -202,3 +202,25 @@ test('supervisor groups keep the workspace policy and private channel sessions f
   assert.equal(task(await submit()).status,'awaiting_approval');
  } finally {setSetting('supervisor',null); await next();}
 }));
+
+test('webhook handlers run only while the receiving extension is ready',async()=>{
+ const gate=Promise.withResolvers();
+ let calls=0;
+ const receiver={name:'receiver',start:()=>gate.promise,hooks:app=>app.post('/',async()=>({calls:++calls}))};
+ const app=Fastify();
+ extensions.push(receiver);
+ try {
+  mountHooks(app);
+  const send=()=>app.inject({method:'POST',url:'/api/hooks/receiver',payload:{}});
+  const started=startExtension(receiver);
+  const early=await send();
+  assert.equal(early.statusCode,503);
+  assert.equal(early.headers['retry-after'],'1');
+  gate.resolve();
+  await started;
+  assert.deepEqual((await send()).json(),{calls:1});
+  await stopExtension(receiver);
+  assert.equal((await send()).statusCode,503);
+  assert.equal(calls,1);
+ } finally { gate.resolve(); await app.close(); extensions.splice(0); }
+});

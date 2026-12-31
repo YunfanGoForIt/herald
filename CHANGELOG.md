@@ -8,6 +8,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-31
+
+### Added
+
+- **Bilingual dashboard.** Choose English or Simplified Chinese at sign-in. Once signed in, each account’s saved preference takes priority, even when several people share a browser.
+- **Reply language.** Choose a separate language for agent replies. Administrators can set a workspace default, and conversation managers can choose a language for a thread.
+- **Extension translations.** The server and dashboard SDKs expose the `i18n` feature. Extensions can supply bilingual messages with placeholders and select a language for the current user or task.
+- **Extension tools.** Add a conversation side panel, request a scoped owner decision, and expose tools to tasks received by a specific webhook. The host filters unavailable tools and waits for the receiver to finish starting.
+- **Chats and cards.** Fetch updates in batches, combine rapid follow-ups and retire superseded interactive cards. Session handoffs keep multiline titles on one line.
+- **CLI.** Use `--lang` or `HERALD_LANG` to select English or Simplified Chinese.
+
+### Configuration
+
+- Use Node.js 26.15.1 or later and pnpm 12.31.0. Reinstall dependencies and rebuild the dashboard before restarting.
+
+- Herald defaults to `en`. Set `"defaultLocale": "zh-CN"` in `config/profile.json` for a Simplified Chinese dashboard by default. The existing `language` setting still controls the agent’s default reply language.
+
 ## [0.2.1] - 2026-12-30
 
 ### Added
@@ -223,7 +240,8 @@ First public release.
 
 - The dashboard and server messages are in Chinese; strings are not yet extracted for translation.
 
-[Unreleased]: https://github.com/jgwy/herald/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/jgwy/herald/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/jgwy/herald/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/jgwy/herald/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/jgwy/herald/compare/v0.1.8...v0.2.0
 [0.1.8]: https://github.com/jgwy/herald/compare/v0.1.7...v0.1.8

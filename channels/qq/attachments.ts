@@ -10,7 +10,7 @@ import {db, EARLIER_MS, writeFileIn} from '../../core/sdk.ts';
 const DOWNLOAD_TIMEOUT_MS = 30000, MAX_DOWNLOAD_BYTES = 30 * 1024 * 1024, MAX_FILES = 12, MAX_BACKFILL_FILES = 20, MAX_TOTAL_BYTES = 60 * 1024 * 1024;
 /** Earlier files from the same chat (anyone: 10 minutes normally; 24h when the user asks about earlier files/images). */
 const ANYONE_EARLIER_MS = 10 * 60e3, BACKFILL_MS = 24 * 3600e3;
-const ASKS_EARLIER_FILES = /文件|图片|照片|附件|docx|pdf|xlsx|pptx|zip|jpg|png|汇总|核对|上(?:面|传)的?(?:文件|图|表|PPT)/i;
+const ASKS_EARLIER_FILES = /文件|图片|照片|附件|files?|images?|photos?|attachments?|docx|pdf|xlsx|pptx|zip|jpg|png|汇总|核对|上(?:面|传)的?(?:文件|图|表|PPT)/i;
 
 /** The file name's extension (".png") when it has a plausible one, else `fallback`. */
 const extOf = (name: string, fallback: string) => name && /\.[a-z0-9]{2,5}$/i.test(name) ? name.slice(name.lastIndexOf('.')) : fallback;

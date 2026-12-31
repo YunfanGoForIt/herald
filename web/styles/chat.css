@@ -17,6 +17,20 @@
 .chat-shell.is-rail-collapsed.has-aside {
   grid-template-columns: minmax(0, 1fr) 288px;
 }
+.chat-aside-toggle { position: relative; }
+.chat-aside-count {
+  position: absolute;
+  top: -2px;
+  right: -3px;
+  min-width: 16px;
+  padding: 0 4px;
+  border-radius: var(--radius-pill);
+  background: var(--bad);
+  color: var(--surface);
+  font-size: 10px;
+  font-weight: 650;
+  line-height: 16px;
+}
 aside#chat-aside { min-height: 0; }
 dialog#chat-aside {
   margin: 0 0 0 auto;

@@ -4,7 +4,8 @@ import { request } from '../api';
 import { Badge, Button, Card, ErrorNote, Facts, Field, Loading, Note } from '../components/ui';
 import { useApp } from '../context';
 import { ExecutionProfiles } from './ExecutionProfiles';
-import type { Tone } from '../format';
+import { formatCount, formatTime, type Tone } from '../format';
+import { tr, harnessLabel, effortLabel, modelText, roleLabel, summarizeChange } from '../lib/model-text';
 
 type HField = {
   key: string;
@@ -44,22 +45,16 @@ type View = {
   changes?: string[];
 };
 
-const EFFORT: Record<string, string> = { low: '低', medium: '中', high: '高', xhigh: '很高', max: '最高' };
-const ROLE_HINT: Record<string, string> = {
-  work: '全部正式对话、@ 提问、动手做事、长任务与旁听转交',
-  listen: '群聊旁听（独立轻量会话，默认静默，娱乐时轻插一句或转交 work）',
-  light: '后台知识库整理、规则整理等维护任务',
-  cli: '成员用命令行发来的请求',
-};
+const roleHints = { work: 'workHint', listen: 'listenHint', light: 'lightHint', cli: 'cliHint' } as const;
 
 function harnessStatus(h: Harness): { label: string; tone: Tone } {
-  if (!h.ready) return { label: h.reason || '未配置', tone: 'muted' };
-  if (h.down) return { label: `异常：${h.down.reason}`, tone: 'bad' };
+  if (!h.ready) return { label: modelText(h.reason) || tr('notConfigured'), tone: 'muted' };
+  if (h.down) return { label: tr('harnessError', { reason: h.down.reason }), tone: 'bad' };
   if (h.limitedUntil) {
-    const until = new Date(h.limitedUntil).toLocaleString('zh-CN', { hour12: false }).slice(-8, -3);
-    return { label: `额度上限（${until} 恢复）`, tone: 'warn' };
+    const until = formatTime(h.limitedUntil);
+    return { label: tr('quotaReached', { time: until }), tone: 'warn' };
   }
-  return { label: '可用', tone: 'ok' };
+  return { label: tr('available'), tone: 'ok' };
 }
 
 function Connection({ h, onSaved }: { h: Harness; onSaved: (v: View) => void }) {
@@ -87,24 +82,24 @@ function Connection({ h, onSaved }: { h: Harness; onSaved: (v: View) => void }) 
 
   return (
     <details className="harness-connection">
-      <summary>模型连接设置</summary>
+      <summary>{tr('connectionSettings')}</summary>
       <div className="model-grid">
         {h.connection.fields.map(f => (
-          <Field key={f.key} label={f.label + (f.required ? '' : '（可选）')}>
+          <Field key={f.key} label={f.required ? modelText(f.label) : tr('optional', { label: modelText(f.label) })}>
             <input
               type={f.secret ? 'password' : f.type === 'number' ? 'number' : 'text'}
               value={form[f.key] ?? ''}
               spellCheck={false}
-              placeholder={f.secret && f.saved ? '已保存，留空不改' : f.placeholder || ''}
+              placeholder={f.secret && f.saved ? tr('keepSaved') : f.placeholder || ''}
               onChange={e => setForm({ ...form, [f.key]: e.target.value })}
             />
           </Field>
         ))}
       </div>
       {error && <ErrorNote>{error}</ErrorNote>}
-      {ok && <Note tone="ok">连接配置已保存</Note>}
+      {ok && <Note tone="ok">{tr('connectionSaved')}</Note>}
       <div className="button-row">
-        <Button small onClick={() => void save()} busy={busy}>保存连接</Button>
+        <Button small onClick={() => void save()} busy={busy}>{tr('saveConnection')}</Button>
       </div>
     </details>
   );
@@ -136,8 +131,8 @@ export function Models() {
     request<View>('/harnesses').then(load).catch(e => setError(String(e?.message || e)));
   }, []);
 
-  if (error && !v) return <Card title="执行器"><ErrorNote>{error}</ErrorNote></Card>;
-  if (!v) return <Card title="执行器"><Loading /></Card>;
+  if (error && !v) return <Card title={tr('harnesses')}><ErrorNote>{error}</ErrorNote></Card>;
+  if (!v) return <Card title={tr('harnesses')}><Loading /></Card>;
 
   const byId = Object.fromEntries(v.harnesses.map(h => [h.id, h]));
   const move = (i: number, d: number) => {
@@ -167,13 +162,13 @@ export function Models() {
     <div className="models">
       {owner && <ExecutionProfiles roles={v.roles} efforts={v.efforts} />}
       <Card
-        title="已注册执行器"
-        subtitle="按优先级依次选择可用执行器。匹配执行档案的任务只使用对应档案，其他任务使用下方的默认连接。"
+        title={tr('registeredHarnesses')}
+        subtitle={tr('harnessPriority')}
       >
         <Facts
           items={[
-            ['当前主用', byId[v.main]?.label || v.main],
-            ['近 7 天任务', v.recent7d.map(r => `${byId[r.executor]?.label || r.executor} ${r.n}`).join(' · ') || '—'],
+            [tr('currentPrimary'), harnessLabel(byId[v.main]?.label) || v.main],
+            [tr('recentTasks'), v.recent7d.map(r => `${harnessLabel(byId[r.executor]?.label) || r.executor} ${formatCount(r.n)}`).join(' · ') || '—'],
           ]}
         />
         <div className="harness-cards">
@@ -191,10 +186,10 @@ export function Models() {
                 <div className="harness-card-head">
                   <div className="harness-title-group">
                     <span className="harness-rank">{i + 1}</span>
-                    <strong>{h.label}</strong>
-                    {isPrimary && <Badge tone="info">主用</Badge>}
+                    <strong>{harnessLabel(h.label)}</strong>
+                    {isPrimary && <Badge tone="info">{tr('primary')}</Badge>}
                     <Badge tone={st.tone} dot>{st.label}</Badge>
-                    <Badge>{h.launch === 'host' ? '宿主机' : '容器'}</Badge>
+                    <Badge>{h.launch === 'host' ? tr('host') : tr('container')}</Badge>
                   </div>
                   <div className="harness-actions">
                     <button
@@ -202,8 +197,8 @@ export function Models() {
                       className="mini-btn"
                       onClick={() => move(i, -1)}
                       disabled={i === 0}
-                      title="上移优先级"
-                      aria-label="上移优先级"
+                      title={tr('increasePriority')}
+                      aria-label={tr('raiseNamedHarness', { name: harnessLabel(h.label) })}
                     >
                       <ArrowUp size={13} />
                     </button>
@@ -212,16 +207,16 @@ export function Models() {
                       className="mini-btn"
                       onClick={() => move(i, 1)}
                       disabled={i === order.length - 1}
-                      title="下移优先级"
-                      aria-label="下移优先级"
+                      title={tr('decreasePriority')}
+                      aria-label={tr('lowerNamedHarness', { name: harnessLabel(h.label) })}
                     >
                       <ArrowDown size={13} />
                     </button>
                   </div>
                 </div>
-                <div className="muted small">{h.description}</div>
+                <div className="muted small">{modelText(h.description)}</div>
                 {!h.perRole && (
-                  <div className="small">默认模型：<span className="mono">{h.models.work || '（未填写）'}</span></div>
+                  <div className="small">{tr('defaultModel')}<span className="mono">{h.models.work || tr('unset')}</span></div>
                 )}
                 <Connection h={h} onSaved={load} />
               </div>
@@ -231,8 +226,8 @@ export function Models() {
       </Card>
 
       <Card
-        title="按任务类型配置模型与思考强度"
-        subtitle="思考强度对全部执行器生效；支持分角色指定模型的执行器可直接在此填写模型名。"
+        title={tr('modelsByRole')}
+        subtitle={tr('roleSettings')}
       >
         {v.harnesses.filter(h => h.perRole).map(h => (
           <datalist key={h.id} id={`models-${h.id}`}>
@@ -242,12 +237,12 @@ export function Models() {
         {v.roles.map(r => (
           <div className="model-row" key={r.id}>
             <div>
-              <strong>{r.label}</strong>
-              <div className="muted small">{ROLE_HINT[r.id]}</div>
+              <strong>{roleLabel(r)}</strong>
+              <div className="muted small">{Object.hasOwn(roleHints, r.id) && tr(roleHints[r.id as keyof typeof roleHints])}</div>
             </div>
             <div className="model-role-models">
               {v.harnesses.filter(h => h.perRole).map(h => (
-                <Field key={h.id} label={h.label}>
+                <Field key={h.id} label={harnessLabel(h.label)}>
                   <input
                     list={`models-${h.id}`}
                     value={models[h.id]?.[r.id] || ''}
@@ -259,21 +254,21 @@ export function Models() {
                 </Field>
               ))}
             </div>
-            <Field label="思考强度">
+            <Field label={tr('effort')}>
               <select value={efforts[r.id]} onChange={e => setEfforts({ ...efforts, [r.id]: e.target.value })}>
                 {v.efforts.map(x => (
-                  <option key={x} value={x}>{EFFORT[x] || x}（{x}）</option>
+                  <option key={x} value={x}>{effortLabel(x)}</option>
                 ))}
               </select>
             </Field>
           </div>
         ))}
         {error && <ErrorNote>{error}</ErrorNote>}
-        {saved && <Note tone="ok">{saved.length ? `已保存：${saved.join('；')}` : '没有改动'}</Note>}
+        {saved && <Note tone="ok">{saved.length ? tr('saved') + ' · ' + saved.map(x => summarizeChange(x, v.roles)).join(' · ') : tr('noChanges')}</Note>}
         <div className="button-row" style={{ marginTop: 12 }}>
-          <Button onClick={() => void save()} busy={busy}>保存优先级和模型</Button>
+          <Button onClick={() => void save()} busy={busy}>{tr('saveModels')}</Button>
         </div>
-        <p className="muted small" style={{ marginTop: 8 }}>模型名需与对应服务商接口一致，填错可能导致任务执行失败。</p>
+        <p className="muted small" style={{ marginTop: 8 }}>{tr('modelWarning')}</p>
       </Card>
     </div>
   );

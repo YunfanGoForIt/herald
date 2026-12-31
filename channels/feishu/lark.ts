@@ -3,6 +3,7 @@
 // (credential feishu_cli), and the home is saved back afterwards (refreshed tokens) — never the app secret in a result.
 //
 // Entry points: runLark(space, args, outDir?, inputs?, opts?) and larkDownload (downloads copied into a session's downloads/).
+import {t as tr} from '../../core/sdk.ts';
 import {spawn} from 'node:child_process';
 import {mkdtemp, mkdir, readFile, writeFile, readdir, rm, chown} from 'node:fs/promises';
 import {join, relative, basename} from 'node:path';
@@ -29,7 +30,7 @@ async function crossLock<T>(space: string, fn: () => Promise<T>): Promise<T> {
     const {mtimeMs} = await import('node:fs').then(m => m.statSync(dir));
     if (Date.now() - mtimeMs > LOCK_STALE_MS) { await rm(dir, {recursive: true, force: true}); continue; }
    } catch { continue; }
-   if (i > LOCK_TRIES) throw Object.assign(new Error('飞书 CLI 正被另一个进程占用'), {statusCode: 409});
+   if (i > LOCK_TRIES) throw Object.assign(new Error(tr('Feishu CLI is in use by another process.','飞书 CLI 正被另一个进程占用')), {statusCode: 409});
    await new Promise(r => setTimeout(r, LOCK_POLL_MS));
   }
  }
@@ -111,7 +112,7 @@ async function handOver(qrDir: string, outDir: string, inputNames: Set<string>) 
 export async function runLark(space: string, args: string[], outDir?: string, inputs?: {path: string, name: string}[], opts?: {timeoutMs?: number}) {
  return serial(space, async () => {
   const c = credential(space, 'feishu');
-  if (!c) throw Object.assign(new Error('该空间尚未配置飞书应用'), {statusCode: 409});
+  if (!c) throw Object.assign(new Error(tr('Configure a Feishu app for this workspace first.','该空间尚未配置飞书应用')), {statusCode: 409});
   const dir = await mkdtemp(instanceShmDir('lark-'));
   const qrcode = args[0] === 'auth' && args[1] === 'qrcode';
   // The CLI's working directory: QR codes, downloads and input files go there (not into the CLI home).
@@ -128,7 +129,7 @@ export async function runLark(space: string, args: string[], outDir?: string, in
    if (saved?.appId === c.appId) await restoreHome(dir, saved.files || {});
    if (!saved || saved.appId !== c.appId || saved.secretFingerprint !== hash(c.appSecret)) {
     const init = await command(['config', 'init', '--app-id', c.appId, '--app-secret-stdin', '--brand', 'feishu'], dir, c.appSecret + '\n');
-    if (init.code !== 0) throw Object.assign(new Error('飞书 CLI 初始化失败，请检查应用配置'), {statusCode: 409});
+    if (init.code !== 0) throw Object.assign(new Error(tr('Could not initialize Feishu CLI. Check your app settings.','飞书 CLI 初始化失败，请检查应用配置')), {statusCode: 409});
    }
    const result = await command(args, dir, undefined, qrDir || dir, opts?.timeoutMs);
    const files = await homeFiles(dir);
@@ -137,7 +138,7 @@ export async function runLark(space: string, args: string[], outDir?: string, in
     db.prepare('INSERT INTO credentials VALUES(?,?,?,?) ON CONFLICT(space_id,kind) DO UPDATE SET value=excluded.value,updated=excluded.updated')
      .run(space, 'feishu_cli', seal({appId: c.appId, secretFingerprint: hash(c.appSecret), files}), now());
    }
-   else event('auth', `飞书 CLI 运行后缺少配置文件，未覆盖已保存的登录（${args.slice(0, 2).join(' ')}）`, space);
+   else event('auth', tr('Feishu CLI returned no configuration. Saved login retained ({command}).','飞书 CLI 运行后缺少配置文件，未覆盖已保存的登录（{command}）',{command:args.slice(0,2).join(' ')}), space);
    // Credentials are never part of a tool result, including echoed errors.
    // Downloads land in a staging cwd and are handed to the task as its own files; nothing else from the CLI home leaves this function.
    const saved_files: string[] = outDir && qrDir && result.code === 0 ? await handOver(qrDir, outDir, inputNames) : [];

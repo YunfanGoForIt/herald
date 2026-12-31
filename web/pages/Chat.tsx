@@ -3,19 +3,23 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ClipboardEvent, type DragEvent } from 'react';
 import {
   ArrowUp, ImagePlus, Loader2, MessageSquare, PanelLeft, PanelLeftClose,
-  Pin, PinOff, Plus, RotateCcw, Trash2, Users, X,
+  Pin, PinOff, Plus, RotateCcw, Settings2, Trash2, Users, X,
 } from 'lucide-react';
 import { request } from '../api';
 import { brand } from '../brand';
 import { canWrite as canWriteSpace, useApp } from '../context';
-import { useChatAside } from '../components/ChatAside';
 import { AgentAvatar } from '../components/Logo';
+import { useChatAside } from '../components/ChatAside';
 import { Markdown } from '../components/Markdown';
 import { QuestionCard } from '../components/TaskRow';
 import { formatTime, taskStatus } from '../format';
 import { messagePayload, type ChatDrafts, type PendingImage } from '../lib/chat-drafts';
-import { Badge, Button, ErrorNote } from '../components/ui';
+import { Badge, Button, Dialog, ErrorNote, Field, useBusy } from '../components/ui';
 import { useImeGuard } from '../lib/ime';
+import { createTranslator, getLocale } from '../i18n';
+import catalog from '../locales/work';
+
+const tr = createTranslator(catalog);
 
 interface ChatThread {
   id: string;
@@ -24,6 +28,7 @@ interface ChatThread {
   canManage: boolean;
   pinned: boolean;
   shared: boolean;
+  replyLocale: 'en' | 'zh-CN' | null;
   spaceId: string;
   title: string;
   running: number;
@@ -85,7 +90,60 @@ function getClientId(): string {
   }
 }
 
+// API results are JSON. Include nested edits, even when the number of attachments or replies is unchanged.
+function sameData(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((item, i) => sameData(item, b[i]));
+  if (Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every(key =>
+    Object.hasOwn(b, key) && sameData((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]));
+}
+
+function ChatSettings({ thread, onClose, onSaved }: {
+  thread: ChatThread;
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+}) {
+  const [replyLocale, setReplyLocale] = useState(thread.replyLocale);
+  const [busy, wrap] = useBusy();
+  const [error, setError] = useState('');
+  return (
+    <Dialog title={tr('chatSettings')} onClose={onClose} hasDraft={() => replyLocale !== thread.replyLocale}>
+      <form className="form" onSubmit={e => {
+        e.preventDefault();
+        void wrap(async () => {
+          try {
+            await request(`/chat/threads/${encodeURIComponent(thread.id)}`, 'PATCH', { replyLocale });
+            await onSaved();
+            onClose();
+          } catch (err: any) {
+            setError(err.message || tr('settingsFailed'));
+          }
+        });
+      }}>
+        <Field label={tr('replyLanguage')} hint={thread.shared ? tr('sharedLanguageHint') : tr('languageHint')}>
+          <select name="replyLocale" value={replyLocale || ''} disabled={busy}
+            onChange={e => setReplyLocale((e.target.value || null) as ChatThread['replyLocale'])}>
+            <option value="">{tr('useDefault')}</option>
+            <option value="en">{tr('english')}</option>
+            <option value="zh-CN">{tr('chinese')}</option>
+          </select>
+        </Field>
+        {error && <ErrorNote>{error}</ErrorNote>}
+        <div className="button-row end">
+          <Button variant="ghost" disabled={busy} onClick={onClose}>{tr('cancel')}</Button>
+          <Button type="submit" busy={busy} disabled={replyLocale === thread.replyLocale}>{tr('save')}</Button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
 export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSpaceId: string }) {
+  const locale = getLocale();
+  const [settingsId, setSettingsId] = useState('');
   const [threads, setThreads] = useState<ChatThread[]>([]);
   const { state, spaces, spaceName, openTask } = useApp();
   const writable = spaces.filter(s => s.id !== 'shared' && s.id !== 'guest' && canWriteSpace(state, s.id));
@@ -97,12 +155,13 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
   const [activeId, setActiveId] = useState('');
   const selection = useRef(drafts.activeId);
   const activeThread = threads.find(t => t.id === activeId);
-  const canWrite = !!activeThread?.canWrite && writable.some(s => s.id === activeThread.spaceId);
-  const listRequest = useRef(0);
-  const messageRequest = useRef(0);
+  const listRequest = useRef<{ again: boolean } | null>(null);
+  const messageRequest = useRef<{ again: boolean } | null>(null);
   const currentThread = useRef('');
-  const [readableId, setReadableId] = useState('');
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [page, setPage] = useState<{ threadId: string; messages: ChatMessage[] } | null>(null);
+  const messagesReady = !!activeThread && page?.threadId === activeId;
+  const messages = messagesReady ? page.messages : [];
+  const canWrite = messagesReady && activeThread.canWrite && writable.some(s => s.id === activeThread.spaceId);
   useSyncExternalStore(drafts.subscribe, drafts.snapshot);
   const draft = drafts.read(activeId);
   const { text, mode, images: pendingImages, sending, reading, newSession } = draft;
@@ -114,20 +173,26 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
   const [mobileRailOpen, setMobileRailOpen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
 
-  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const streamRef = useRef<HTMLDivElement | null>(null);
+  const followLatest = useRef(true);
+  const justSwitched = useRef(true);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const clientId = useMemo(() => getClientId(), []);
   const { onCompositionEnd, isImeConfirming } = useImeGuard();
 
-  const loadThreads = useCallback(async () => {
-    const id = ++listRequest.current;
+  const loadThreads = useCallback(async (background = false) => {
+    if (background && listRequest.current) {
+      listRequest.current.again = true;
+      return;
+    }
+    const id = listRequest.current = { again: false };
     try {
       const res = await request<{ threads: ChatThread[]; sharedSpaces: string[] }>('/chat/threads');
       if (listRequest.current !== id) return;
       const list = res.threads || [];
-      setThreads(list);
-      setSharedSpaces(res.sharedSpaces || []);
+      setThreads(prev => sameData(prev, list) ? prev : list);
+      setSharedSpaces(prev => sameData(prev, res.sharedSpaces || []) ? prev : res.sharedSpaces || []);
       const next = selection.current;
       selection.current = '';
       const fallback = list.find(t => !t.shared)?.id || '';
@@ -135,43 +200,68 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
       if (!fallback && !next && !currentThread.current) setLoading(false);
     } catch (e: any) {
       if (listRequest.current !== id) return;
-      setError(e.message || '加载会话失败');
+      if ([401, 403, 404].includes(e.status)) {
+        setThreads([]);
+        setActiveId('');
+        setPage(null);
+      }
+      setError(e.message || tr('loadChatsFailed'));
       setLoading(false);
+    } finally {
+      if (listRequest.current === id) {
+        listRequest.current = null;
+        if (id.again) void loadThreads(true);
+      }
     }
   }, []);
 
   const loadMessages = useCallback(async (threadId: string) => {
     if (!threadId || threadId !== currentThread.current) return;
-    const id = ++messageRequest.current;
+    // Collapse bursts of updates into one trailing refresh. An earlier visit to the same
+    // thread cannot finish a newer request or consume its pending refresh.
+    if (messageRequest.current) {
+      messageRequest.current.again = true;
+      return;
+    }
+    const id = messageRequest.current = { again: false };
     try {
-      const res = await request<{ messages: ChatMessage[] }>(`/chat/threads/${encodeURIComponent(threadId)}/messages`);
+      const res = await request<{ threadId: string; messages: ChatMessage[] }>(`/chat/threads/${encodeURIComponent(threadId)}/messages`);
       if (messageRequest.current !== id) return;
-      setReadableId(threadId);
-      setMessages(res.messages || []);
+      if (res.threadId !== threadId) throw new Error(tr('loadMessagesFailed'));
+      setPage(prev => sameData(prev, res) ? prev : res);
       setError('');
     } catch (e: any) {
       if (messageRequest.current !== id) return;
-      setReadableId('');
-      setMessages([]);
-      setError(e.message || '加载消息失败');
+      setPage(null);
+      setSettingsId('');
+      setError(e.message || tr('loadMessagesFailed'));
     } finally {
-      if (messageRequest.current === id) setLoading(false);
+      if (messageRequest.current === id) {
+        messageRequest.current = null;
+        setLoading(false);
+        if (id.again) void loadMessages(threadId);
+      }
     }
   }, []);
 
   useEffect(() => {
     void loadThreads();
-    const refresh = () => void loadThreads();
+    const refresh = () => void loadThreads(true);
     window.addEventListener('focus', refresh);
-    return () => window.removeEventListener('focus', refresh);
-  }, [loadThreads]);
+    return () => {
+      window.removeEventListener('focus', refresh);
+      listRequest.current = null;
+    };
+  }, [loadThreads, locale]);
 
   useLayoutEffect(() => {
     currentThread.current = activeId;
-    setReadableId('');
-    setMessages([]);
+    justSwitched.current = true;
+    followLatest.current = true;
+    setPage(null);
     setError('');
     setDragOver(false);
+    setSettingsId('');
     if (!activeId) {
       setLoading(false);
       return;
@@ -181,9 +271,19 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
     void loadMessages(activeId);
     return () => {
       currentThread.current = '';
-      ++messageRequest.current;
+      messageRequest.current = null;
     };
   }, [activeId, loadMessages, drafts]);
+
+  // Refresh translated metadata without resetting the draft or scroll position.
+  const previousLocale = useRef(locale);
+  useLayoutEffect(() => {
+    if (locale !== previousLocale.current && activeId) {
+      messageRequest.current = null;
+      void loadMessages(activeId);
+    }
+    previousLocale.current = locale;
+  }, [locale, activeId, loadMessages]);
 
   // Scoped SSE stream for the active thread.
   useEffect(() => {
@@ -196,10 +296,10 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
       first = false;
       if (initial && !(JSON.parse((event as MessageEvent).data).kinds || []).length) return;
       void loadMessages(activeId);
-      void loadThreads();
+      void loadThreads(true);
     };
     es.addEventListener('update', onUpdate);
-    es.onerror = () => void loadThreads();
+    es.onerror = () => void loadThreads(true);
     return () => {
       es.removeEventListener('update', onUpdate);
       es.close();
@@ -228,9 +328,14 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
     };
   }, [activeId, clientId, state.actor?.role]);
 
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length, activeId]);
+  useLayoutEffect(() => {
+    const stream = streamRef.current;
+    if (!stream || !messagesReady || loading) return;
+    if (followLatest.current) {
+      stream.scrollTo({ top: stream.scrollHeight, behavior: justSwitched.current ? 'instant' : 'smooth' });
+    }
+    justSwitched.current = false;
+  }, [page, messagesReady, loading]);
 
   // Auto-grow composer textarea.
   useEffect(() => {
@@ -245,7 +350,7 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
     const items = Array.from(fileList).filter(file => /^image\/(png|jpeg|webp|gif)$/.test(file.type));
     if (!items.length) return;
     if (pendingImages.length + items.length > MAX_IMAGES || items.some(file => file.size > 8 * 1024 * 1024)) {
-      drafts.update(activeId, { error: '每条消息最多 6 张图片，每张不超过 8 MB。' });
+      drafts.update(activeId, { error: tr('imageLimits') });
       return;
     }
     drafts.update(activeId, { reading: true, error: '' });
@@ -260,12 +365,12 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
       if (!current.reading) return;
       const images = [...current.images, ...next];
       if (images.reduce((sum, img) => sum + img.dataUrl.length, 0) > MAX_IMAGE_DATA) {
-        drafts.update(activeId, { reading: false, error: '图片总大小超出限制，请分开发送。' });
+        drafts.update(activeId, { reading: false, error: tr('combinedSize') });
         return;
       }
       drafts.update(activeId, { reading: false, images });
     } catch {
-      if (drafts.read(activeId).reading) drafts.update(activeId, { reading: false, error: '读取图片失败，请重新选择。' });
+      if (drafts.read(activeId).reading) drafts.update(activeId, { reading: false, error: tr('readFailed') });
     }
   }
 
@@ -306,7 +411,7 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
       }
       await loadThreads();
     } catch (e: any) {
-      setError(e.message || '新建会话失败');
+      setError(e.message || tr('createFailed'));
     } finally {
       setCreating(false);
     }
@@ -317,19 +422,20 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
       await request(`/chat/threads/${encodeURIComponent(thread.id)}`, 'PATCH', { pinned: !thread.pinned });
       await loadThreads();
     } catch (e: any) {
-      setError(e.message || '置顶失败');
+      setError(e.message || tr('pinFailed'));
     }
   }
 
   async function deleteThread(thread: ChatThread) {
     const id = thread.id;
-    if (!confirm(thread.shared ? '确定为所有空间成员删除这个共享对话？' : '确定删除这个支线对话？')) return;
+    if (!confirm(thread.shared ? tr('confirmDeleteShared') : tr('confirmDelete'))) return;
     try {
       await request(`/chat/threads/${encodeURIComponent(id)}`, 'DELETE');
       drafts.remove(id);
+      if (currentThread.current === id) setActiveId('');
       await loadThreads();
     } catch (e: any) {
-      setError(e.message || '删除会话失败');
+      setError(e.message || tr('deleteFailed'));
     }
   }
 
@@ -347,11 +453,12 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
     try {
       await request(`/chat/threads/${encodeURIComponent(activeId)}/messages`, 'POST', payload);
     } catch (e: any) {
-      drafts.finishSend(activeId, e.message || '发送失败');
+      drafts.finishSend(activeId, e.message || tr('sendFailed'));
       return;
     }
     drafts.finishSend(activeId);
     if (currentThread.current === activeId) {
+      followLatest.current = true;
       textareaRef.current?.focus();
       void loadMessages(activeId);
     }
@@ -360,13 +467,13 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
 
   const canSend = canWrite && !!activeThread && !!messagePayload(draft, activeThread.spaceId);
   const spacePicker = writable.length > 1 && (
-    <select aria-label="新对话所属空间" value={newSpaceId} onChange={e => setChosenSpace(e.target.value)} disabled={creating}>
+    <select aria-label={tr('chatSpace')} value={newSpaceId} onChange={e => setChosenSpace(e.target.value)} disabled={creating}>
       {writable.map(space => <option key={space.id} value={space.id}>{space.name}</option>)}
     </select>
   );
-  const asideThread = useMemo(() => activeThread && readableId === activeId
-    ? { id: activeId, spaceId: activeThread.spaceId, canWrite } : undefined,
-    [readableId, activeId, activeThread?.spaceId, canWrite]);
+  const asideThread = useMemo(() => messagesReady
+    ? { threadId: activeId, spaceId: activeThread.spaceId, shared: activeThread.shared, canWrite } : undefined,
+    [messagesReady, activeId, activeThread?.spaceId, activeThread?.shared, canWrite]);
   const aside = useChatAside(state, asideThread);
   const shellClass = `chat-shell${railCollapsed ? ' is-rail-collapsed' : ''}${aside.docked ? ' has-aside' : ''}`;
   const railClass = `chat-rail${mobileRailOpen ? ' is-mobile-open' : ''}`;
@@ -385,18 +492,18 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
       {mobileRailOpen && <div className="chat-rail-scrim" onClick={() => setMobileRailOpen(false)} />}
 
       {!railCollapsed && (
-        <aside className={railClass} aria-label="对话列表">
+        <aside className={railClass} aria-label={tr('chatList')}>
           <div className="chat-rail-head">
             <span className="chat-rail-title">
-              <MessageSquare size={15} />对话
+              <MessageSquare size={15} />{tr('chat')}
             </span>
             <div className="chat-rail-actions">
               <button
                 type="button"
                 className="icon-btn"
                 disabled={!newSpaceId || creating}
-                title="新建个人对话"
-                aria-label="新建个人对话"
+                title={tr('newPrivate')}
+                aria-label={tr('newPrivate')}
                 onClick={() => void createThread()}
               >
                 <Plus size={16} />
@@ -404,8 +511,8 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
               <button
                 type="button"
                 className="icon-btn"
-                title="收起对话栏"
-                aria-label="收起对话栏"
+                title={tr('collapseChats')}
+                aria-label={tr('collapseChats')}
                 onClick={toggleRail}
               >
                 <PanelLeftClose size={16} />
@@ -415,14 +522,14 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
 
           {spacePicker && (
             <label className="chat-space-picker">
-              新对话空间
+              {tr('newChatSpace')}
               {spacePicker}
             </label>
           )}
 
           {canShare && (
             <button className="chat-rail-action" type="button" disabled={creating} onClick={() => void createThread(true)}>
-              <Users size={14} />新建共享对话
+              <Users size={14} />{tr('newShared')}
             </button>
           )}
           <div className="chat-thread-list">
@@ -446,28 +553,28 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
                 >
                   <div className="chat-thread-body">
                     <div className="chat-thread-top">
-                      {t.shared && <Users size={13} aria-label="空间共享" />}
+                      {t.shared && <Users size={13} aria-label={tr('shared')} />}
                       <span className="chat-thread-name">{t.title}</span>
-                      {hasDraft && !saved.sending && t.canWrite && <small className="chat-draft-mark">草稿</small>}
-                      {t.running > 0 && <span className="chat-thread-dot" title={`${t.running} 项执行中`} />}
+                      {hasDraft && !saved.sending && t.canWrite && <small className="chat-draft-mark">{tr('draft')}</small>}
+                      {t.running > 0 && <span className="chat-thread-dot" title={tr('running', { count: t.running })} />}
                     </div>
-                    <div className="chat-thread-preview">{spaceName(t.spaceId)} · {t.preview || '暂无消息'}</div>
+                    <div className="chat-thread-preview">{spaceName(t.spaceId)} · {t.preview || tr('noMessages')}</div>
                   </div>
                   {t.canManage && (
                     <button type="button" className="chat-thread-pin" aria-pressed={t.pinned}
-                      title={t.pinned ? '取消置顶' : '置顶对话'} aria-label={t.pinned ? '取消置顶' : '置顶对话'}
+                      title={t.pinned ? tr('unpin') : tr('pin')} aria-label={t.pinned ? tr('unpin') : tr('pin')}
                       onClick={e => { e.stopPropagation(); void togglePin(t); }}>
                       {t.pinned ? <PinOff size={13} /> : <Pin size={13} />}
                     </button>
                   )}
-                  {t.pinned && !t.canManage && <Pin size={13} aria-label="已置顶" />}
+                  {t.pinned && !t.canManage && <Pin size={13} aria-label={tr('pinned')} />}
                   {t.canManage && (
                     <button
                       type="button"
                       className="chat-thread-del"
                       disabled={saved.sending || saved.reading}
-                      title="删除对话"
-                      aria-label="删除对话"
+                      title={tr('deleteChat')}
+                      aria-label={tr('deleteChat')}
                       onClick={e => { e.stopPropagation(); void deleteThread(t); }}
                     >
                       <Trash2 size={13} />
@@ -486,19 +593,28 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
             <button
               type="button"
               className="icon-btn"
-              aria-label="切换对话列表"
-              title="切换对话列表"
+              aria-label={tr('toggleChats')}
+              title={tr('toggleChats')}
               onClick={toggleRail}
             >
               <PanelLeft size={16} />
             </button>
-            <strong className="chat-header-title">{activeThread?.title || '对话'}</strong>
+            <strong className="chat-header-title">{activeThread?.title || tr('chat')}</strong>
             {activeThread && <span className="badge">{spaceName(activeThread.spaceId)}</span>}
           </div>
           {(canWrite || aside.button) && <div className="chat-header-right">
-            {canWrite && <select value={mode} disabled={sending} onChange={e => drafts.update(activeId, { mode: e.target.value as 'work' | 'qa' })} aria-label="对话模式">
-              <option value="work">执行模式</option>
-              <option value="qa">问答模式</option>
+            {canWrite && activeThread?.canManage && <button
+              type="button"
+              className="icon-btn"
+              title={tr('chatSettings')}
+              aria-label={tr('chatSettings')}
+              onClick={() => setSettingsId(activeId)}
+            >
+              <Settings2 size={16} />
+            </button>}
+            {canWrite && <select value={mode} disabled={sending} onChange={e => drafts.update(activeId, { mode: e.target.value as 'work' | 'qa' })} aria-label={tr('chatMode')}>
+              <option value="work">{tr('workMode')}</option>
+              <option value="qa">{tr('qaMode')}</option>
             </select>}
             {canWrite && (!activeThread?.shared || activeThread.canManage) && <button
               type="button"
@@ -509,16 +625,16 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
                 drafts.update(activeId, { newSession: !newSession });
                 textareaRef.current?.focus();
               }}
-              title="从下一条消息开始新上下文"
+              title={tr('resetHint')}
             >
-              <RotateCcw size={13} />{newSession ? '撤销重置' : '新上下文'}
+              <RotateCcw size={13} />{newSession ? tr('undoReset') : tr('resetContext')}
             </button>}
             {aside.button}
           </div>}
         </header>
         {activeThread?.shared && (
           <div className="chat-shared-note">
-            <Users size={14} />空间成员可查看此对话的消息、图片和公开回复
+            <Users size={14} />{tr('sharedHint')}
           </div>
         )}
 
@@ -528,12 +644,14 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
           </div>
         )}
 
-        <div className="chat-stream">
+        <div className="chat-stream" ref={streamRef} onScroll={({ currentTarget: el }) => {
+          followLatest.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
+        }}>
           {loading ? (
-            <div className="chat-progress"><Loader2 size={15} className="spin" />加载消息中…</div>
+            <div className="chat-progress"><Loader2 size={15} className="spin" />{tr('loadingMessages')}</div>
           ) : !activeThread ? (
             <div className="chat-empty">
-              <h3>{threads.length ? '选择共享对话' : newSpaceId ? '开始新对话' : '暂无可查看的对话'}</h3>
+              <h3>{threads.length ? tr('chooseShared') : newSpaceId ? tr('startChat') : tr('noChats')}</h3>
               {threads.filter(t => t.shared).slice(0, 5).map(t => (
                 <button key={t.id} className="chat-rail-action" type="button" onClick={() => selectThread(t.id)}>
                   <Users size={14} />{spaceName(t.spaceId)} · {t.title}
@@ -541,15 +659,22 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
               ))}
               {newSpaceId && <div className="chat-new-thread">
                 {spacePicker}
-                <Button busy={creating} onClick={() => void createThread()}>新建个人对话</Button>
-                {canShare && <Button busy={creating} onClick={() => void createThread(true)}>新建共享对话</Button>}
+                <Button busy={creating} onClick={() => void createThread()}>{tr('newPrivate')}</Button>
+                {canShare && <Button busy={creating} onClick={() => void createThread(true)}>{tr('newShared')}</Button>}
               </div>}
+            </div>
+          ) : !messagesReady ? (
+            <div className="chat-empty">
+              <Button onClick={() => {
+                setLoading(true);
+                void loadMessages(activeId);
+              }}>{tr('retry')}</Button>
             </div>
           ) : messages.length === 0 ? (
             <div className="chat-empty">
               <AgentAvatar size={46} name={brand.agent} online />
-              <h3>与 {brand.agent} 开始对话</h3>
-              <p>支持 Markdown 回复、粘贴或拖拽图片，按 Enter 发送，Shift + Enter 换行。</p>
+              <h3>{tr('startWith', { name: brand.agent })}</h3>
+              <p>{tr('composerHint')}</p>
             </div>
           ) : (
             messages.map(m => {
@@ -565,8 +690,8 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
               const live = ['queued', 'running'].includes(m.status);
               const showAgent = Boolean(m.assistantText || m.error || m.status !== 'complete' || waiting.length || (!activeThread.shared && userParts.length));
               const status = taskStatus(m.status);
-              const label = m.status === 'awaiting_approval' ? '待所有者批准'
-                : m.status === 'scheduled' && task?.next_wake ? `${formatTime(task.next_wake)} 唤醒`
+              const label = m.status === 'awaiting_approval' ? tr('pendingOwner')
+                : m.status === 'scheduled' && task?.next_wake ? tr('wakeAt', { time: formatTime(task.next_wake) })
                 : status.label;
 
               return (
@@ -574,7 +699,7 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
                   {userParts.map((part, idx) => (
                     <div key={idx} className={activeThread.shared && !mine ? 'chat-msg-row is-peer' : 'chat-msg-row is-user'}>
                       <div className="chat-bubble is-user">
-                        {activeThread.shared && <div className="chat-sender">{m.senderName} · {mine ? '我' : m.userId}</div>}
+                        {activeThread.shared && <div className="chat-sender">{m.senderName} · {mine ? tr('me') : m.userId}</div>}
                         {part.text && <div className="chat-user-text">{part.text}</div>}
                         {part.images?.length > 0 && (
                           <div className="chat-images">
@@ -598,8 +723,8 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
                             <Loader2 size={14} className="spin" />
                             <span>
                               {m.debouncing
-                                ? '合并连发消息中…'
-                                : (m.progress || (m.status === 'queued' ? '排队中…' : '思考与执行中…'))}
+                                ? tr('merging')
+                                : (m.progress || (m.status === 'queued' ? tr('queued') : tr('working')))}
                             </span>
                           </div>
                         )}
@@ -616,7 +741,7 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
                           <div className="chat-turn-meta">
                             {!live && m.status !== 'complete' && <Badge tone={status.tone}>{label}</Badge>}
                             {live && m.assistantText && <Badge tone={status.tone}>{status.label}</Badge>}
-                            {taskId && <button type="button" className="link" onClick={() => openTask(taskId)}>任务详情</button>}
+                            {taskId && <button type="button" className="link" onClick={() => openTask(taskId)}>{tr('taskDetails')}</button>}
                           </div>
                         )}
                       </div>
@@ -626,7 +751,6 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
               );
             })
           )}
-          <div ref={bottomRef} />
         </div>
 
         {canWrite ? <footer className="chat-composer-wrap">
@@ -634,8 +758,8 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
           {newSession && (
             <div className="chat-new-session" role="status">
               <RotateCcw size={14} />
-              <span>{activeThread?.shared ? '下一条消息将为所有参与者开启新上下文，已有记录会保留。' : '下一条消息将开启新上下文，已有记录会保留。'}</span>
-              <button type="button" className="link" disabled={sending} onClick={() => drafts.update(activeId, { newSession: false })}>撤销</button>
+              <span>{activeThread?.shared ? tr('sharedReset') : tr('privateReset')}</span>
+              <button type="button" className="link" disabled={sending} onClick={() => drafts.update(activeId, { newSession: false })}>{tr('undo')}</button>
             </div>
           )}
           <div
@@ -652,7 +776,7 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
                     <button
                       type="button"
                       className="chat-attach-remove"
-                      aria-label="移除图片"
+                      aria-label={tr('removeImage')}
                       disabled={sending}
                       onClick={() => drafts.update(activeId, { images: pendingImages.filter((_, i) => i !== idx) })}
                     >
@@ -664,6 +788,7 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
             )}
             <textarea
               ref={textareaRef}
+              aria-label={tr('message')}
               value={text}
               readOnly={sending}
               maxLength={40000}
@@ -677,7 +802,7 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
                   void send();
                 }
               }}
-              placeholder={activeThread?.shared ? `发送到「${spaceName(activeThread.spaceId)}」共享对话…` : `发消息给 ${brand.agent}…（支持拖拽或粘贴图片）`}
+              placeholder={activeThread?.shared ? tr('sharedPlaceholder', { space: spaceName(activeThread.spaceId) }) : tr('privatePlaceholder', { name: brand.agent })}
               rows={1}
             />
             <div className="chat-composer-bar">
@@ -695,18 +820,18 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
                   type="button"
                   disabled={sending || reading}
                   className="chat-attach-btn"
-                  title="添加图片"
-                  aria-label="添加图片"
+                  title={tr('attachImage')}
+                  aria-label={tr('attachImage')}
                   onClick={() => fileInputRef.current?.click()}
                 >
                   <ImagePlus size={16} />
                 </button>
-                <span className="chat-composer-hint">Enter 发送 · Shift+Enter 换行</span>
+                <span className="chat-composer-hint">{tr('keyboardHint')}</span>
               </div>
               <button
                 type="button"
                 className="chat-send-btn"
-                aria-label="发送"
+                aria-label={tr('send')}
                 disabled={!canSend}
                 onClick={() => void send()}
               >
@@ -714,9 +839,12 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
               </button>
             </div>
           </div>
-        </footer> : activeThread && <footer className="chat-composer-wrap">当前对话只读</footer>}
+        </footer> : messagesReady && <footer className="chat-composer-wrap">{tr('chatReadOnly')}</footer>}
       </section>
       {aside.panel}
+      {messagesReady && activeThread.canManage && settingsId === activeThread.id && (
+        <ChatSettings key={settingsId} thread={activeThread} onClose={() => setSettingsId('')} onSaved={loadThreads} />
+      )}
     </div>
   );
 }

@@ -1,3 +1,4 @@
+import {t as tr} from '../../core/sdk.ts';
 // Antigravity (Google's `agy` CLI, headless: `agy -p --output-format stream-json`): runs inside the task container
 // (run.mjs). It authenticates with a Gemini API key (modelProvider "gemini"; Antigravity's FAQ does not support wrapping
 // the CLI on a consumer Google login), and the key never enters the container: agy talks to this harness's broker relay
@@ -73,15 +74,15 @@ db.prepare("UPDATE usage SET currency=? WHERE provider='gemini' AND currency=''"
 const harness = defineHarness({
  id: 'antigravity',
  label: 'Antigravity',
- description: 'Google Antigravity 的命令行（agy），在任务容器里运行；用 Gemini API Key，经控制服务中转，容器里没有密钥。',
+ get description() { return tr("Run Google Antigravity (agy) in a task container. The host relays Gemini requests and keeps the API key outside the container.", "Google Antigravity 的命令行（agy），在任务容器里运行；用 Gemini API Key，经控制服务中转，容器里没有密钥。"); },
  connection: {kind: 'antigravity', fields: [
   {key: 'apiKey', label: 'Gemini API Key（AI Studio）', secret: true, required: true},
-  {key: 'model', label: '模型（agy models 列出的名字）', placeholder: 'gemini-3-pro'},
-  {key: 'endpoint', label: '接口地址', placeholder: DEFAULT_ENDPOINT},
-  {key: 'inputPrice', label: '输入单价（每百万 token，按计价币种）', type: 'number'},
-  {key: 'outputPrice', label: '输出单价（每百万 token，按计价币种）', type: 'number'},
-  {key: 'cachePrice', label: '缓存命中单价（每百万 token，按计价币种）', type: 'number'},
-  {key: 'currency', label: '计价币种（ISO 代码，默认 USD）', placeholder: 'USD'},
+  {key: 'model', get label() { return tr("Model (as listed by agy models)", "模型（agy models 列出的名字）"); }, placeholder: 'gemini-3-pro'},
+  {key: 'endpoint', get label() { return tr("Endpoint", "接口地址"); }, placeholder: DEFAULT_ENDPOINT},
+  {key: 'inputPrice', get label() { return tr("Input price per million tokens", "输入单价（每百万 token，按计价币种）"); }, type: 'number'},
+  {key: 'outputPrice', get label() { return tr("Output price per million tokens", "输出单价（每百万 token，按计价币种）"); }, type: 'number'},
+  {key: 'cachePrice', get label() { return tr("Cache read price per million tokens", "缓存命中单价（每百万 token，按计价币种）"); }, type: 'number'},
+  {key: 'currency', get label() { return tr("Currency (ISO code, default USD)", "计价币种（ISO 代码，默认 USD）"); }, placeholder: 'USD'},
  ]},
  models: {
   perRole: true,
@@ -92,14 +93,14 @@ const harness = defineHarness({
  launch: {where: 'host', driver: DRIVER},
  driverMarker: 'antigravity/driver.mjs',
  ready() {
-  if (!existsSync(BIN)) return {ok: false, reason: '服务器上还没有安装 agy'};
+  if (!existsSync(BIN)) return {ok: false, reason: tr("agy is not installed on this server.", "服务器上还没有安装 agy")};
   if (credential('private', 'antigravity')?.apiKey) return {ok: true};
   if (agyStatus().agyAuthenticated) return {ok: true};
-  return {ok: false, reason: '没有配置 Gemini API Key，也还没有登录 Google 账号'};
+  return {ok: false, reason: tr("Configure a Gemini API key or sign in with Google.", "没有配置 Gemini API Key，也还没有登录 Google 账号")};
  },
  authFailed(err: string) {
   return /Authentication required|not logged into Antigravity|silent auth failed|not signed in|invalid_grant|accounts\.google\.com\/o\/oauth2\/auth/i.test(String(err || ''))
-   ? 'Google OAuth 登录失效或未加载' : null;
+   ? tr("Google OAuth credentials have expired or are unavailable.", "Google OAuth 登录失效或未加载") : null;
  },
  limitReset(err: string) {
   if (/quota|rate.?limit|resource.?exhausted|429/i.test(String(err || ''))) {
@@ -110,19 +111,19 @@ const harness = defineHarness({
  status: () => agyStatus(),
  connectors: {antigravity: {label: 'Antigravity', scenes: ['private'], status: () => {
   const x = agyStatus();
-  const problem = !x.agyInstalled ? '服务器未安装 agy'
-   : !x.agyAuthenticated ? (x.login?.phase === 'waiting_for_login' ? '等待输入登录码' : '未登录 Google 账号') : '';
+  const problem = !x.agyInstalled ? tr("agy is not installed on this server.", "服务器未安装 agy")
+   : !x.agyAuthenticated ? (x.login?.phase === 'waiting_for_login' ? tr("Waiting for a sign-in code", "等待输入登录码") : tr("Sign in with Google", "未登录 Google 账号")) : '';
   return {
    configured: x.agyAuthenticated, enabled: true, required: false, status: problem ? 'needs_action' : 'ok',
-   detail: problem || ['已登录', x.agyVersion && `agy ${x.agyVersion}`].filter(Boolean).join(' · '),
+   detail: problem || [tr("Signed in", "已登录"), x.agyVersion && `agy ${x.agyVersion}`].filter(Boolean).join(' · '),
   };
  }}},
  routes(app) {
   app.post('/api/execution/antigravity/login', async (req, reply) => {
-   if (!requireRole(req, ['owner', 'admin'])) return reply.code(403).send({error: '无权操作'});
+   if (!requireRole(req, ['owner', 'admin'])) return reply.code(403).send({error: tr("Access denied.", "无权操作")});
    const s = agyStatus();
    if (s.login?.phase === 'waiting_for_login' || s.login?.phase === 'starting') return s.login;
-   if (!s.agyInstalled) return reply.code(409).send({error: 'Antigravity (agy) 尚未安装'});
+   if (!s.agyInstalled) return reply.code(409).send({error: tr("Antigravity (agy) is not installed.", "Antigravity (agy) 尚未安装")});
    mkdirSync(LOGIN_HOME, {recursive: true, mode: 0o700});
    const proxyEnvs = ['HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'all_proxy', 'no_proxy', 'AGY_HTTPS_PROXY']
     .filter(k => process.env[k]).map(k => `--setenv=${k}=${process.env[k]}`);
@@ -131,9 +132,9 @@ const harness = defineHarness({
    return {phase: 'starting'};
   });
   app.post('/api/execution/antigravity/login-code', async (req, reply) => {
-   if (!requireRole(req, ['owner', 'admin'])) return reply.code(403).send({error: '无权操作'});
+   if (!requireRole(req, ['owner', 'admin'])) return reply.code(403).send({error: tr("Access denied.", "无权操作")});
    const p = z.object({code: z.string().trim().min(1).max(4096)}).parse(req.body);
-   if (agyStatus().login?.phase !== 'waiting_for_login') return reply.code(409).send({error: '没有等待登录的 Antigravity 流程'});
+   if (agyStatus().login?.phase !== 'waiting_for_login') return reply.code(409).send({error: tr("No Antigravity sign-in is pending.", "没有等待登录的 Antigravity 流程")});
    mkdirSync(instanceShmDir('agy-login'), {recursive: true, mode: 0o700});
    writeFileSync(join(instanceShmDir('agy-login'), 'code'), p.code, {mode: 0o600});
    return {ok: true};
@@ -150,13 +151,13 @@ const harness = defineHarness({
    const k = req.headers['x-goog-api-key'] || req.query?.key;
    if (k && !req.headers.authorization) req.headers.authorization = `Bearer ${k}`;
    const w = worker(req);
-   if (w.task.executor !== 'antigravity') return reply.code(403).send({error: {message: '当前执行器不允许使用 Gemini 接口'}});
+   if (w.task.executor !== 'antigravity') return reply.code(403).send({error: {message: tr("This harness cannot use the Gemini endpoint.", "当前执行器不允许使用 Gemini 接口")}});
    const config = credential('private', 'antigravity');
-   if (!config?.apiKey) return reply.code(409).send({error: {message: '缺少 Gemini 模型配置'}});
+   if (!config?.apiKey) return reply.code(409).send({error: {message: tr("Missing Gemini configuration.", "缺少 Gemini 模型配置")}});
    // The client's ?key= (its task token) is dropped; the real key goes in the header.
    const rawPath = String(req.url).replace(/^\/gemini/, '').replace(/([?&])key=[^&]*&?/, '$1').replace(/[?&]$/, '');
    if (!rawPath.startsWith('/') || rawPath.includes('\0') || rawPath.includes('\\') || rawPath.includes('..') || /%(?:2e|5c)/i.test(rawPath)) {
-    return reply.code(400).send({error: {message: '非法 Gemini 请求路径'}});
+    return reply.code(400).send({error: {message: tr("Invalid Gemini request path.", "非法 Gemini 请求路径")}});
    }
    let base: URL, target: URL;
    try {
@@ -164,11 +165,11 @@ const harness = defineHarness({
     const baseHref = base.href.endsWith('/') ? base.href : base.href + '/';
     target = new URL(rawPath.replace(/^\/+/, ''), baseHref);
    } catch {
-    return reply.code(400).send({error: {message: '非法 Gemini 请求地址'}});
+    return reply.code(400).send({error: {message: tr("Invalid Gemini endpoint.", "非法 Gemini 请求地址")}});
    }
    const basePath = base.pathname.endsWith('/') ? base.pathname : base.pathname + '/';
    if (target.origin !== base.origin || !target.pathname.startsWith(basePath)) {
-    return reply.code(400).send({error: {message: 'Gemini 请求路径越界'}});
+    return reply.code(400).send({error: {message: tr("Gemini request path is outside the configured endpoint.", "Gemini 请求路径越界")}});
    }
    const path = target.pathname + target.search;
    const url = target.toString();
@@ -214,7 +215,7 @@ const harness = defineHarness({
     cleanup();
     settleUnknown();
     if (closedEarly || reply?.raw?.destroyed) return;
-    return reply.code(502).send({error: {message: '模型服务连接失败'}});
+    return reply.code(502).send({error: {message: tr("Could not connect to the model service.", "模型服务连接失败")}});
    }
    if (!upstream.ok || !upstream.body) {
     const text = await upstream.text().catch(() => '');
@@ -222,7 +223,7 @@ const harness = defineHarness({
     cleanup();
     db.prepare("UPDATE usage SET reserved=0,status='rejected' WHERE id=?").run(id);
     keyRefused('antigravity', upstream.status, text, w.space_id, w.task_id);
-    event('error', `Gemini 模型服务返回 ${upstream.status}：${text.slice(0, 200)}`, w.space_id, w.task_id);
+    event('error', tr("Gemini returned HTTP {status}: {second}", "Gemini 模型服务返回 {status}：{second}", {status: upstream.status, second: text.slice(0, 200)}), w.space_id, w.task_id);
     return reply.code(upstream.status).header('content-type', upstream.headers.get('content-type') || 'application/json').send(text);
    }
    const ctype = upstream.headers.get('content-type') || '';
@@ -234,7 +235,7 @@ const harness = defineHarness({
      cleanup();
      settleUnknown();
      if (closedEarly || reply?.raw?.destroyed) return;
-     return reply.code(502).send({error: {message: '模型服务响应中断'}});
+     return reply.code(502).send({error: {message: tr("The model response was interrupted.", "模型服务响应中断")}});
     }
     finished = true;
     cleanup();

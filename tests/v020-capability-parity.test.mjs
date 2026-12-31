@@ -84,7 +84,8 @@ function seedLegacy018Db(dataDir, keyBuf, password, totpSecret) {
  mkdirSync(join(dataDir, 'spaces', 'c1', 'workspace'), {recursive: true, mode: 0o700});
  mkdirSync(join(dataDir, 'spaces', 'guest', 'workspace'), {recursive: true, mode: 0o700});
  const db = new DatabaseSync(join(dataDir, 'control', 'herald.sqlite'));
- const ts = '2026-12-01T00:00:00.000Z';
+ // The dashboard includes the last 30 days, independent of the database schema version.
+ const ts = new Date(Date.now() - 86400_000).toISOString();
  db.exec(`
   PRAGMA journal_mode=WAL;
   PRAGMA foreign_keys=ON;
@@ -164,7 +165,7 @@ test('1. Cold-start real core/main.ts on legacy 0.1.8 SQLite, login, /api/state,
   agent: {name: 'Herald'},
   owner: {name: 'Owner', full: 'Owner'},
   timezone: {id: 'UTC', label: 'UTC', place: 'UTC'},
-  language: 'zh-CN',
+  defaultLocale: 'zh-CN', language: 'zh-CN',
   publicUrl: `http://127.0.0.1:${dashPort}`,
   extensions: enabledExts,
   scenes: [{id: 'c1', name: 'Main Space', main: true}],
@@ -265,7 +266,7 @@ test('1. Cold-start real core/main.ts on legacy 0.1.8 SQLite, login, /api/state,
  const xdgFriend = join(dir, 'xdg-friend');
  const xdgOwner = join(dir, 'xdg-owner');
  const runCli = (xdg, args, extraEnv = {}) => execFileAsync(process.execPath, [cliPath, ...args], {
-  env: {...process.env, XDG_CONFIG_HOME: xdg, HERALD_SERVER: base, ...extraEnv},
+  env: {...process.env, XDG_CONFIG_HOME: xdg, HERALD_LANG:'en', HERALD_SERVER: base, ...extraEnv},
   timeout: 15000,
  });
 
@@ -349,7 +350,7 @@ test('2. Real mcp/server.mjs <-> real Broker tool matrix across 5 identities + p
   agent: {name: 'Herald'},
   owner: {name: 'Owner', full: 'Owner'},
   timezone: {id: 'UTC', label: 'UTC', place: 'UTC'},
-  language: 'zh-CN',
+  defaultLocale: 'zh-CN', language: 'zh-CN',
   publicUrl: 'http://127.0.0.1:18760',
   extensions: enabledExts,
   scenes: [{id: 'c1', name: 'Main Space', main: true}, {id: 'c2', name: 'Other Space'}],
@@ -666,7 +667,7 @@ test('2. Real mcp/server.mjs <-> real Broker tool matrix across 5 identities + p
 
  // Shared MCP anti-loop & repeated-error breaker (createToolGuard)
  const {createToolGuard} = await import('../mcp/server.mjs');
- const guard = createToolGuard();
+ const guard = createToolGuard({locale:'zh-CN'});
  // 1st & 2nd identical errors warn; 3rd short-circuits locally
  assert.equal(guard.before('github', {action: 'get', path: '/a'}), null);
  const e1 = guard.afterError('github', {path: '/a', action: 'get'}, 'HTTP 404');
@@ -690,7 +691,7 @@ test('2. Real mcp/server.mjs <-> real Broker tool matrix across 5 identities + p
   guard.afterOk('bash', {command: 'ls'});
  }
  // Same tool failing 4 consecutive times with different args appends hint
- const g2 = createToolGuard();
+ const g2 = createToolGuard({locale:'zh-CN'});
  g2.afterError('lark', {args: ['1']}, 'err1');
  g2.afterError('lark', {args: ['2']}, 'err2');
  g2.afterError('lark', {args: ['3']}, 'err3');

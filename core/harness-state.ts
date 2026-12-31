@@ -1,3 +1,4 @@
+import {localeForOrigin, t as tr, translate} from './i18n/server.ts';
 // Which harness runs a task: the owner's order, harnesses out of rotation (key refused) or over their usage limit,
 // his standing routes ("工作台的接入以后都交给 Codex") and pickHarness. Part of the harness facade (harness.ts).
 import {db, getSetting, setSetting, now, event} from './store.ts';
@@ -177,20 +178,20 @@ export function pickHarness(t: any, role?: Role): HarnessPick {
  const tried = origin.executorAuto && t.execution_tried ? JSON.parse(t.execution_tried) : [];
  const assigned = pickExecution(t, role || 'work', preferred, !!ownerPin, tried, s, resume);
  if (assigned) return assigned;
- if (origin.executorAuto && t.execution_profile) return {id: pin || '', problem: '接手任务的执行档案已移除'};
+ if (origin.executorAuto && t.execution_profile) return {id: pin || '', problem: tr("The handoff profile has been removed.", "接手任务的执行档案已移除")};
  if (preferred && (ownerPin || allowsRole(preferred, role, s)) && available(preferred, s)) return {id: preferred};
  const next = selectAvailable(t, role, preferred, s);
  if (next) return {id: next};
  const chosen = preferred || mainHarness(role, s);
- if (!ownerPin && !allowsRole(chosen, role, s)) return {id: chosen, problem: '没有允许执行此任务类型的执行器'};
+ if (!ownerPin && !allowsRole(chosen, role, s)) return {id: chosen, problem: tr("No harness permits this task role.", "没有允许执行此任务类型的执行器")};
  return {id: chosen, problem: pickProblem(chosen)};
 }
 /** Why the chosen harness can't run the task with none to take over ('' when it is something else, e.g. its limit). */
 function pickProblem(chosen: string): string {
  const h = harnessOf(chosen);
- if (!h) return '没有可用的执行器';
- if (harnessDown(chosen)) return `${h.label} 的模型 key 被拒，且没有可接手的执行器`;
- if (!h.ready().ok) return `${h.label}：${h.ready().reason || '未配置'}，且没有可接手的执行器`;
+ if (!h) return tr("No harness is available.", "没有可用的执行器");
+ if (harnessDown(chosen)) return tr("{label} model key was rejected. No other harness is available.", "{label} 的模型 key 被拒，且没有可接手的执行器", {label: h.label});
+ if (!h.ready().ok) return tr("{label}: {second}. No other harness is available.", "{label}：{second}，且没有可接手的执行器", {label: h.label, second: h.ready().reason || tr('Not configured','未配置')});
  return '';
 }
 
@@ -208,8 +209,8 @@ export function keyRefused(id: string, status: number, text: string, space: stri
  const code = (/"code"\s*:\s*"([^"]{1,60})"/.exec(text)?.[1]) || String(status);
  if (!markHarnessDown(id, `${status} ${code}`)) return;
  const l = harnessLabel(id);
- event('error', `${l} 的模型 key 被拒（${status} ${code}），已停用，换 key 后自动恢复`, space, task);
- noticeOwner(task, `${l} 的模型 key 被拒（${status} ${code}），已暂停使用 ${l}，任务改由其他执行器接手（都不可用时等额度恢复后重跑）。换上新 key 后自动恢复。`);
+ event('error', tr("The model key for {l} was rejected ({status} {code}). Access will resume after key rotation.", "{l} 的模型 key 被拒（{status} {code}），已停用，换 key 后自动恢复", {l, status, code}), space, task);
+ noticeOwner(task, translate(localeForOrigin({ownerDM:true}), "The model key for {l} was rejected ({status} {code}). {arg4} is paused until the key is replaced. The task will switch harnesses or retry when quota returns.", "{l} 的模型 key 被拒（{status} {code}），已暂停使用 {arg4}，任务改由其他执行器接手（都不可用时等额度恢复后重跑）。换上新 key 后自动恢复。", {l, status, code, arg4: l}));
 }
 
 // Each profile has a separate failure domain. A rejected key is retried after rotation, whereas
@@ -227,26 +228,26 @@ export function rejectExecutionKey(p: ExecutionProfile, status: number, space: s
  if (s.down[key]?.cred === cred) return;
  s.down[key] = {since: now(), reason: 'HTTP ' + status, cred};
  save(s);
- event('error', `执行档案 ${p.id} 的服务商拒绝凭据（HTTP ${status}），已暂停该档案`, space, task);
+ event('error', tr("The provider rejected credentials for profile {id} (HTTP {status}). The profile is paused.", "执行档案 {id} 的服务商拒绝凭据（HTTP {status}），已暂停该档案", {id: p.id, status}), space, task);
 }
 
 type ProfileStatus = {ready: boolean, reason?: string, limitedUntil?: string, downSince?: string};
 export function executionProfileStatus(p: ExecutionProfile, pool = executionSnapshot(), s = state()): ProfileStatus {
  const status = executionRouteStatus(p, pool, s);
  return status.ready && !pool.hasCredential(pool.providers.get(p.provider)!)
-  ? {ready:false, reason:'缺少匹配的服务商凭据'} : status;
+  ? {ready:false, reason:tr("No matching provider credentials.", "缺少匹配的服务商凭据")} : status;
 }
 
 // The relay reads the live credential itself immediately before the request.
 export function executionRouteStatus(p: ExecutionProfile, pool: ReturnType<typeof executionSnapshot>, s = state()): ProfileStatus {
  const provider = pool.providers.get(p.provider);
- if (!pool.enabled(p)) return {ready: false, reason: '已停用'};
+ if (!pool.enabled(p)) return {ready: false, reason: tr("Disabled", "已停用")};
  if (!provider || !harnessOf(p.harness)?.executionProfiles?.includes(provider.protocol)) {
-  return {ready: false, reason: '执行器未启用或不支持该协议'};
+  return {ready: false, reason: tr("The harness is disabled or does not support this protocol.", "执行器未启用或不支持该协议")};
  }
  const down = executionDown(p.id, p.provider, s), until = limitedUntil(executionKey(p.id), s);
- if (down) return {ready: false, reason: '凭据已被拒绝', downSince: down.since};
- if (until) return {ready: false, reason: '冷却中', limitedUntil: until};
+ if (down) return {ready: false, reason: tr("Credentials rejected", "凭据已被拒绝"), downSince: down.since};
+ if (until) return {ready: false, reason: tr("Cooling down", "冷却中"), limitedUntil: until};
  return {ready: true};
 }
 
@@ -286,7 +287,7 @@ export function pickExecution(task: any, role: Role, preferred?: string, ownerPi
  }
  if (!scoped) return;
  const ids = harnessOrder(s).filter(id => candidates.has(id));
- if (!ids.length) return {id: preferred || scoped.harness, problem: '当前空间和任务类型没有可用的执行档案', retryAt};
+ if (!ids.length) return {id: preferred || scoped.harness, problem: tr("No execution profile is available for this workspace and task role.", "当前空间和任务类型没有可用的执行档案"), retryAt};
  const id = preferred && candidates.has(preferred) ? preferred : extensionSelectHarness(task, role, ids) || ids[0];
  const list = candidates.get(id)!;
  const resumed = resume && list.find(p => p.id === resume);

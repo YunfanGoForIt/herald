@@ -1,3 +1,4 @@
+import {t as tr} from '../i18n/server.ts';
 // The hand-over record a task resumes from (any harness), and its checkpoints. Which harness runs a task: harness.ts.
 import {db, now, root} from '../store.ts';
 import {existsSync, readFileSync, mkdirSync} from 'node:fs';
@@ -36,7 +37,7 @@ export function continuity(t: any, sessionKey: string) {
  mkdirSync(join(file, '..'), {recursive: true, mode: 0o750});
  let recent: any = {};
  if (existsSync(file)) {
-  try { recent = JSON.parse(readFileSync(file, 'utf8')); } catch { recent = {notice: '旧交接文件无法解析，使用数据库记录恢复'}; }
+  try { recent = JSON.parse(readFileSync(file, 'utf8')); } catch { recent = {notice: tr("Could not read the handoff file. Recovering from the database.", "旧交接文件无法解析，使用数据库记录恢复")}; }
  }
  return {
   taskId: t.id,
@@ -51,7 +52,7 @@ export function continuity(t: any, sessionKey: string) {
    lastResult: recent.lastResult,
    records: recent.records?.slice(-12).map((r: any) => ({id: r.id, kind: r.kind, preview: r.preview || r.text?.slice(0, 500)})),
   },
-  rule: '先检查已有产物、已完成工具操作和已提交的作业 ID。不要重复提交结果不明的操作。不同执行器的原生会话不互相导入，以本记录接续。',
+  rule: tr("Check existing files, completed operations and submitted job IDs first. Do not repeat any operation with an unknown result. Native sessions stay separate across harnesses. Continue from this record.", "先检查已有产物、已完成工具操作和已提交的作业 ID。不要重复提交结果不明的操作。不同执行器的原生会话不互相导入，以本记录接续。"),
   ...continuityExtras(t),
  };
 }

@@ -18,6 +18,10 @@ import Collab from './Collab';
 import { Usage } from './Usage';
 import { Users } from './Users';
 import System, { type SystemSection } from './System';
+import { createTranslator, getLocale } from '../i18n';
+import messages from '../locales/settings';
+
+const tr = createTranslator(messages);
 
 export type SettingsKey =
   | 'appearance'
@@ -65,20 +69,20 @@ function AppearanceView() {
 
   return (
     <>
-      <PageHeader title="形象与外观" subtitle="选择界面配色主题与显示偏好，改动即时生效并保存在当前浏览器。" />
-      <Card title="智能体形象">
+      <PageHeader title={tr('appearance')} subtitle={tr('appearanceHelp')} />
+      <Card title={tr('agentIdentity')}>
         <div className="user-cell">
           <AgentAvatar size={56} name={brand.agent} online />
           <div>
             <strong style={{ fontSize: 16 }}>{brand.agent}</strong>
             <div className="muted small">
-              {brand.owner ? `所有者：${brand.owner}` : '个人/团队智能体控制台'} · 时区 {brand.timeZone}
+              {brand.owner ? tr('ownerName', { name: brand.owner }) : tr('agentConsole')} · {tr('zoneLabel', { zone: brand.timeZone })}
             </div>
           </div>
         </div>
       </Card>
-      <Card title="界面主题" subtitle="提供 6 套精选暖纸与暗色皮肤，不会覆盖已加载扩展的自定义主题变量。">
-        <div className="theme-grid" role="radiogroup" aria-label="界面主题">
+      <Card title={tr('theme')} subtitle={tr('themeHelp')}>
+        <div className="theme-grid" role="radiogroup" aria-label={tr('theme')}>
           {THEMES.map(preset => {
             const active = theme === preset.id;
             return (
@@ -119,7 +123,7 @@ function AccountView() {
   const { accountCards } = extensionAuth(state);
   return (
     <>
-      <PageHeader title="账号与安全" subtitle="管理登录绑定、偏好设置与扩展账号卡片。" />
+      <PageHeader title={tr('account')} subtitle={tr('accountHelp')} />
       <div className="connectors">
         <FeishuLoginCard />
         <PreferencesCard />
@@ -154,48 +158,49 @@ export function SettingsShell({
   const showUsers = Boolean(canManageUsers || isTeam());
   const owner = state.actor?.role === 'owner' && state.actor.adminView;
 
+  const locale = getLocale();
   const groups = useMemo<SettingsNavGroup[]>(() => {
     const generalItems: SettingsNavItem[] = [
-      { key: 'appearance', label: '形象与外观', icon: Palette, keywords: '主题 色系 皮肤 深色 浅色 暖纸 外观 形象 appearance theme' },
-      { key: 'account', label: '账号与安全', icon: ShieldCheck, keywords: '登录 密码 飞书 绑定 时区 偏好 account security login' },
+      { key: 'appearance', label: tr('appearance'), icon: Palette, keywords: tr('appearanceKeywords') },
+      { key: 'account', label: tr('account'), icon: ShieldCheck, keywords: tr('accountKeywords') },
     ];
     if (showUsers) {
-      generalItems.push({ key: 'users', label: '团队成员', icon: UsersIcon, keywords: '成员 账号 角色 权限 空间 users team members rbac' });
+      generalItems.push({ key: 'users', label: tr('teamMembers'), icon: UsersIcon, keywords: tr('teamKeywords') });
     }
     const base: SettingsNavGroup[] = [
-      { id: 'general', label: '常规', items: generalItems },
+      { id: 'general', label: tr('general'), items: generalItems },
       {
         id: 'system',
-        label: '智能体与系统',
+        label: tr('agentSystem'),
         items: [
-          { key: 'models', label: '执行器与模型', icon: Cpu, keywords: '执行器 模型 优先级 思考强度 claude codex antigravity opencode pi acp harness models' },
-          { key: 'secrets', label: '凭据', icon: KeyRound, keywords: '凭据 密钥 token api key secret secrets' },
-          { key: 'mcp', label: 'MCP 服务', icon: Plug, keywords: 'mcp 服务 工具 插件 stdio http sse server tools' },
-          { key: 'skills', label: '技能', icon: Puzzle, keywords: '技能 插件 扩展 skill skills' },
-          { key: 'backup', label: '备份与服务', icon: HardDriveDownload, keywords: '备份 快照 导出 加密 服务 node 版本 时区 backup service' },
+          { key: 'models', label: tr('harnessModels'), icon: Cpu, keywords: tr('harnessKeywords') },
+          { key: 'secrets', label: tr('secrets'), icon: KeyRound, keywords: tr('credentialKeywords') },
+          { key: 'mcp', label: tr('mcp'), icon: Plug, keywords: tr('mcpKeywords') },
+          { key: 'skills', label: tr('skills'), icon: Puzzle, keywords: tr('skillKeywords') },
+          { key: 'backup', label: tr('backupService'), icon: HardDriveDownload, keywords: tr('backupKeywords') },
         ],
       },
       {
         id: 'runtime',
-        label: '运行与监控',
+        label: tr('monitoring'),
         items: [
-          { key: 'overview', label: '总览', icon: LayoutDashboard, keywords: '总览 仪表盘 状态 待处理 告警 overview' },
-          { key: 'tasks', label: '任务队列', icon: ListChecks, keywords: '任务 队列 执行 排队 定时 历史 tasks' },
-          { key: 'collab', label: '群协作', icon: MessagesSquare, keywords: '群协作 群聊 巡检 呼叫 旁听 collab' },
-          { key: 'usage', label: '用量', icon: BarChart3, keywords: '用量 token 费用 缓存 命中率 统计 usage' },
-          { key: 'events', label: '运行记录', icon: ScrollText, keywords: '运行记录 日志 事件 报错 events logs' },
+          { key: 'overview', label: tr('overview'), icon: LayoutDashboard, keywords: tr('overviewKeywords') },
+          { key: 'tasks', label: tr('queue'), icon: ListChecks, keywords: tr('taskKeywords') },
+          { key: 'collab', label: tr('collab'), icon: MessagesSquare, keywords: tr('collabKeywords') },
+          { key: 'usage', label: tr('usage'), icon: BarChart3, keywords: tr('usageKeywords') },
+          { key: 'events', label: tr('events'), icon: ScrollText, keywords: tr('eventKeywords') },
         ],
       },
     ];
     if (extraTabs.length > 0) {
       base.push({
         id: 'extensions',
-        label: '扩展设置',
+        label: tr('extensions'),
         items: extraTabs.map(t => ({
           key: t.id,
           label: t.label,
           icon: Puzzle,
-          keywords: `${t.label} ${t.id} 扩展 插件 extension`,
+          keywords: `${t.label} ${t.id} ${tr('extensionKeywords')}`,
         })),
       });
     }
@@ -203,7 +208,7 @@ export function SettingsShell({
       for (const group of base) group.items = group.items.filter(item => item.key !== 'secrets' && item.key !== 'mcp');
     }
     return base;
-  }, [extraTabs, showUsers, owner]);
+  }, [extraTabs, showUsers, owner, locale]);
 
   const decisions = taskAttention(state).count;
   const runningTasks = state.tasks.filter(t => t.status === 'running').length;
@@ -239,7 +244,7 @@ export function SettingsShell({
       const found = g.items.find(i => i.key === activeKey);
       if (found) return { group: g.label, item: found };
     }
-    return { group: '常规', item: groups[0].items[0] };
+    return { group: tr('general'), item: groups[0].items[0] };
   }, [groups, activeKey]);
 
   const renderContent = () => {
@@ -262,25 +267,25 @@ export function SettingsShell({
     <div className="st-shell">
       {drawerOpen && <div className="st-scrim" onClick={() => setDrawerOpen(false)} />}
 
-      <aside className={drawerOpen ? 'st-nav open' : 'st-nav'} aria-label="设置导航">
+      <aside className={drawerOpen ? 'st-nav open' : 'st-nav'} aria-label={tr('settingsNav')}>
         <div className="st-nav-top">
           <button type="button" className="st-back-btn" onClick={onBack}>
             <ArrowLeft size={15} />
-            <span>返回对话</span>
+            <span>{tr('backToChat')}</span>
           </button>
           <label className="st-search">
             <Search size={14} />
             <input
               value={query}
               onChange={e => setQuery(e.target.value)}
-              placeholder="搜索设置…"
-              aria-label="搜索设置"
+              placeholder={tr('settingsPlaceholder')}
+              aria-label={tr('searchSettings')}
             />
             {query && (
               <button
                 type="button"
                 className="st-search-clear"
-                aria-label="清空搜索"
+                aria-label={tr('clearSearch')}
                 onClick={() => setQuery('')}
               >
                 <X size={13} />
@@ -316,7 +321,7 @@ export function SettingsShell({
               })}
             </div>
           ))}
-          {filteredGroups.length === 0 && <div className="st-empty-search">没有匹配的设置项</div>}
+          {filteredGroups.length === 0 && <div className="st-empty-search">{tr('noMatches')}</div>}
         </nav>
 
         <div className="st-nav-foot">
@@ -324,12 +329,12 @@ export function SettingsShell({
             <AgentAvatar size={28} name={brand.agent} online={online} />
             <div className="st-account-meta">
               <strong>{brand.agent}</strong>
-              <small>{online ? '实时连接' : '连接中断'}</small>
+              <small>{online ? tr('online') : tr('offline')}</small>
             </div>
           </div>
-          <button type="button" className="st-logout-btn" onClick={onLogout} title="退出登录">
+          <button type="button" className="st-logout-btn" onClick={onLogout} title={tr('signOut')}>
             <LogOut size={14} />
-            <span>退出</span>
+            <span>{tr('signOutShort')}</span>
           </button>
         </div>
       </aside>
@@ -341,20 +346,20 @@ export function SettingsShell({
               type="button"
               className="st-mobile-toggle"
               onClick={() => setDrawerOpen(v => !v)}
-              aria-label="切换设置目录"
+              aria-label={tr('toggleSettings')}
             >
               <PanelLeft size={15} />
-              <span>目录</span>
+              <span>{tr('menu')}</span>
             </button>
             <div className="st-crumb">
-              <span className="st-crumb-root">设置</span>
+              <span className="st-crumb-root">{tr('settings')}</span>
               <ChevronRight size={13} />
               <span className="st-crumb-group">{currentMeta.group}</span>
               <ChevronRight size={13} />
               <strong>{currentMeta.item.label}</strong>
             </div>
           </div>
-          <button type="button" className="icon-btn" onClick={onBack} title="返回对话" aria-label="返回对话">
+          <button type="button" className="icon-btn" onClick={onBack} title={tr('backToChat')} aria-label={tr('backToChat')}>
             <X size={16} />
           </button>
         </header>

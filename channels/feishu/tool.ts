@@ -2,6 +2,7 @@
 // task uses, how risky a command is, and the command itself. Who may run what is asked of core/access/policy.ts (lark.*).
 //
 // Entry points: larkTool (tool 'lark', one lark-cli command for a task) and larkRisk, used by channel.ts; larkSpaceOf.
+import {t as tr} from '../../core/sdk.ts';
 import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {db, root, credential, getSetting, sessionHome, attachmentsFor, readFileIn, taskRoots, AGENT, OWNER, profile, authorizedWork, ownerReleased, ownerAlias, taint, must} from '../../core/sdk.ts';
@@ -42,7 +43,7 @@ const commandPart = /^\+?[a-z][a-z0-9_.-]*$/i;
 /** The test run may read a messaging resource, inspect its help, or edit an unsent draft. */
 export async function checkTestDelivery(space: string, raw: string[]) {
  const args = withoutIdentity(raw);
- const denied = () => failWith('功能测试不向飞书聊天、邮箱、参会人或任务参与者发送消息和通知', 403);
+ const denied = () => failWith(tr('Test runs cannot send messages or notifications to Feishu chats, mailboxes, attendees, or task participants.','功能测试不向飞书聊天、邮箱、参会人或任务参与者发送消息和通知'), 403);
  if (args.at(-1) === '--help' && args.slice(0, -1).every(part => commandPart.test(part))) return;
  if (!commandPart.test(args[0] || '')) throw denied();
  if (args[0] === 'schema') return;
@@ -87,7 +88,7 @@ function compactLark(r: any) {
   return v;
  };
  const out = strip(r), text = JSON.stringify(out);
- if (text.length > MAX_RESULT_CHARS) return {truncated: true, note: '结果过长已截断；请缩小范围（时间、群、关键词）或分页', head: text.slice(0, MAX_RESULT_CHARS)};
+ if (text.length > MAX_RESULT_CHARS) return {truncated: true, note: tr('Results truncated. Narrow the date range, chat or keywords, or use pagination.','结果过长已截断；请缩小范围（时间、群、关键词）或分页'), head: text.slice(0, MAX_RESULT_CHARS)};
  return out;
 }
 const safeName = (s: string) => s.replace(/[^\w.\-\u4e00-\u9fa5]/g, '_');
@@ -149,16 +150,16 @@ const CREDENTIAL_FLAG = /^--[\w-]*(secret|password|access-token|refresh-token|ap
  */
 export function argProblem(x: string, released: boolean, download: boolean, inputs: {name: string}[], fileToken: boolean) {
  const flag = x.split('=')[0];
- if (CREDENTIAL_FLAG.test(x)) return `${flag}：凭据由控制服务提供，不能由执行容器传入`;
- if (/^--(app-id|config|profile)(=|$)/.test(x)) return `${flag}：飞书应用和配置由控制服务按空间选择`;
- if (/^--token(=|$)/.test(x) && !fileToken) return '--token：只在 docs +media-download/+media-preview 和 drive 文件命令里作文件 token 使用';
- if (/^--output-dir(=|$)/.test(x)) return '--output-dir：保存位置由控制服务决定；下载命令用 --output <文件名>，文件存到 /session/downloads';
- if (!released && /^--yes(=|$)/.test(x)) return `--yes：确认高风险操作只在${OWNER}批准的工作中可用（request_work）`;
- if (!released && /^--file(=|$)/.test(x)) return `--file：上传本地文件只在${OWNER}批准的工作中可用（request_work）`;
- if (!download && /^--(output|download-resources)(=|$)/.test(x)) return `${flag}：只有下载命令（子命令名含 download）能保存文件，其余命令的结果直接返回`;
+ if (CREDENTIAL_FLAG.test(x)) return tr(`The control service supplies credentials for ${flag}.`,`${flag}：凭据由控制服务提供，不能由执行容器传入`);
+ if (/^--(app-id|config|profile)(=|$)/.test(x)) return tr(`The control service chooses ${flag} for this workspace.`,`${flag}：飞书应用和配置由控制服务按空间选择`);
+ if (/^--token(=|$)/.test(x) && !fileToken) return tr('Use --token only for file tokens with docs +media-download, docs +media-preview or drive file commands.','--token：只在 docs +media-download/+media-preview 和 drive 文件命令里作文件 token 使用');
+ if (/^--output-dir(=|$)/.test(x)) return tr('The control service sets --output-dir. Use --output <filename> to download to /session/downloads.','--output-dir：保存位置由控制服务决定；下载命令用 --output <文件名>，文件存到 /session/downloads');
+ if (!released && /^--yes(=|$)/.test(x)) return tr(`--yes requires approval from ${OWNER} through request_work.`,`--yes：确认高风险操作只在${OWNER}批准的工作中可用（request_work）`);
+ if (!released && /^--file(=|$)/.test(x)) return tr(`Uploading with --file requires approval from ${OWNER} through request_work.`,`--file：上传本地文件只在${OWNER}批准的工作中可用（request_work）`);
+ if (!download && /^--(output|download-resources)(=|$)/.test(x)) return tr(`Use ${flag} only on download commands. Other commands return results directly.`,`${flag}：只有下载命令（子命令名含 download）能保存文件，其余命令的结果直接返回`);
  if (x.startsWith('@') && !inputs.some(f => x === '@' + f.name)) {
-  if (!released) return `${x.slice(0, 40)}：@本地文件只在${OWNER}批准的工作中可用`;
-  return `${x.slice(0, 40)}：@ 后须是本地文件的绝对路径（@/…）`;
+  if (!released) return tr(`${x.slice(0,40)} requires approval from ${OWNER} to read a local file.`,`${x.slice(0, 40)}：@本地文件只在${OWNER}批准的工作中可用`);
+  return tr(`Use an absolute file path after @ in ${x.slice(0,40)}.`,`${x.slice(0, 40)}：@ 后须是本地文件的绝对路径（@/…）`);
  }
  return '';
 }
@@ -166,19 +167,19 @@ const MAX_ARGS = 80, MAX_ARG_CHARS = 200000;
 
 /** tool 'lark': run one lark-cli command for a task. */
 export async function larkTool(w: any, body: any) {
- if (!Array.isArray(body.args) || body.args.length > MAX_ARGS || body.args.some((x: any) => typeof x !== 'string' || x.length > MAX_ARG_CHARS)) throw failWith('CLI 参数无效', 400);
+ if (!Array.isArray(body.args) || body.args.length > MAX_ARGS || body.args.some((x: any) => typeof x !== 'string' || x.length > MAX_ARG_CHARS)) throw failWith(tr('Invalid CLI arguments.','CLI 参数无效'), 400);
  const args = withoutIdentity(body.args);
- if (!args.length) throw failWith('CLI 参数无效', 400);
+ if (!args.length) throw failWith(tr('Invalid CLI arguments.','CLI 参数无效'), 400);
  const first = args.slice(0, 2).join(' '), help = args.includes('--help'), schema = args[0] === 'schema';
  const origin = JSON.parse(w.task.origin), source = origin.configSpace;
  const space = w.space_id === 'private' ? (body.spaceId || source || w.space_id) : w.space_id;
- if (!db.prepare('SELECT id FROM spaces WHERE id=?').get(space)) throw failWith('空间不存在', 400);
+ if (!db.prepare('SELECT id FROM spaces WHERE id=?').get(space)) throw failWith(tr('Workspace not found.','空间不存在'), 400);
  // A space without its own Feishu (the QQ space) uses another company's Feishu tools (the main company's). Only the
  // tools are shared: the knowledge library and session memory stay in the task's own space.
  const lspace = larkSpaceOf(space);
  if (origin.test) await checkTestDelivery(lspace, args);
  const owner = origin.isOwner || isDashboardOwner(origin), authorized = w.task.mode === 'work' && !!w.task.approved;
- if (['auth', 'config', 'event', 'profile', 'update', 'completion', 'doctor'].includes(args[0])) throw failWith('该域仅供控制服务管理', 403);
+ if (['auth', 'config', 'event', 'profile', 'update', 'completion', 'doctor'].includes(args[0])) throw failWith(tr('The control service manages this command group.','该域仅供控制服务管理'), 403);
  // Borrowed Feishu runs as the owner over another company's data, and QQ is open to anyone (private chats skip the
  // audience check): only the owner's own requests and work he approved may use it.
  // Same for a WeChat chat with someone other than the owner: the private-chat path skips the audience check.
@@ -194,15 +195,15 @@ export async function larkTool(w: any, body: any) {
  const fileToken = fileTokenCommand(args);
  for (const x of dlArgs) {
   const problem = argProblem(x, released, download, inputs, fileToken);
-  if (problem) throw failWith('此参数不允许由执行容器提供：' + problem, 403);
+  if (problem) throw failWith(tr('A worker cannot supply this argument: ','此参数不允许由执行容器提供：') + problem, 403);
  }
  if (args[0] === 'im' && /^\+messages-(send|reply|edit)$/.test(args[1] || '')) {
-  throw failWith(`发消息请用 send_message（以 ${AGENT} 身份发出），不以${OWNER}身份代发`, 403);
+  throw failWith(tr(`Use send_message to send as ${AGENT}. Sending as ${OWNER} is unavailable.`,`发消息请用 send_message（以 ${AGENT} 身份发出），不以${OWNER}身份代发`), 403);
  }
  if (['mail', 'calendar', 'approval'].includes(args[0]) && !help) must(w.task, 'lark.personalMail');
  // Raw API writes are open to the owner's own work, but never a message in his name (send_message speaks as the agent).
  if (args[0] === 'api' && String(args[1] || '').toUpperCase() !== 'GET' && /\/im\/v\d+\/(messages|batch_messages)/.test(String(args[2] || ''))) {
-  throw failWith(`发消息请用 send_message（以 ${AGENT} 身份发出），不以${OWNER}身份代发`, 403);
+  throw failWith(tr(`Use send_message to send as ${AGENT}. Sending as ${OWNER} is unavailable.`,`发消息请用 send_message（以 ${AGENT} 身份发出），不以${OWNER}身份代发`), 403);
  }
  if (args[0] === 'api') must(w.task, 'lark.openapi', {method: args[1]});
  else if (!help && !schema) {
@@ -235,7 +236,7 @@ if (!help && !schema && args[0] !== 'skills') {
  if (download) {
   const {r, files} = await larkDownload(lspace, [...final, '--as', 'user'], sessionHome(w.task));
   const text = JSON.stringify(r).replace(/\/tmp\/herald-lark-dl-[\w]+\/(?:[^"]*\/)?/g, '/session/downloads/');
-  return {...compactLark(JSON.parse(text)), files, hint: files.length ? '已保存到上述路径；图片用 view_image 查看' : undefined};
+  return {...compactLark(JSON.parse(text)), files, hint: files.length ? tr('Saved to the listed paths. Inspect images with view_image.','已保存到上述路径；图片用 view_image 查看') : undefined};
  }
  // `skills` only prints the CLI's embedded documentation and takes no identity flag.
  if (args[0] === 'skills') return compactLark(await runLark(lspace, final));

@@ -1,3 +1,4 @@
+import {t as tr} from '../../core/sdk.ts';
 // Codex CLI: runs inside the task container (run.mjs); every model request goes through this harness's broker relay
 // (/v1/responses, OpenAI Responses API), which adds the real key and records usage at list price, so no provider
 // credential enters the container. The binary is a shared host tool (/opt/tools/codex).
@@ -70,20 +71,20 @@ db.prepare("UPDATE usage SET currency=? WHERE provider='codex' AND currency=''")
 const harness = defineHarness({
  id: 'codex',
  label: 'Codex',
- description: 'OpenAI 的 Codex CLI，在任务容器里运行；模型调用经控制服务中转计费，容器里没有模型密钥。',
+ get description() { return tr("Run Codex CLI in a task container. The host relays and meters model requests and keeps API keys outside the container.", "OpenAI 的 Codex CLI，在任务容器里运行；模型调用经控制服务中转计费，容器里没有模型密钥。"); },
  connection: {kind: 'codex', fields: [
-  {key: 'endpoint', label: '接口地址（OpenAI Responses 兼容）', required: true},
+  {key: 'endpoint', get label() { return tr("Endpoint (OpenAI Responses compatible)", "接口地址（OpenAI Responses 兼容）"); }, required: true},
   {key: 'apiKey', label: 'API Key', secret: true, required: true},
-  {key: 'model', label: '模型（留空用部署默认 profile.models.defaults.codex）'},
-  {key: 'inputPrice', label: '输入单价（每百万 token，按计价币种）', type: 'number'},
-  {key: 'outputPrice', label: '输出单价（每百万 token，按计价币种）', type: 'number'},
-  {key: 'cachePrice', label: '缓存命中单价（每百万 token，按计价币种）', type: 'number'},
-  {key: 'cacheWritePrice', label: '缓存写入单价（每百万 token，按计价币种）', type: 'number'},
-  {key: 'currency', label: '计价币种（ISO 代码，默认 USD）', placeholder: 'USD'},
+  {key: 'model', get label() { return tr("Model (leave blank for profile.models.defaults.codex)", "模型（留空用部署默认 profile.models.defaults.codex）"); }},
+  {key: 'inputPrice', get label() { return tr("Input price per million tokens", "输入单价（每百万 token，按计价币种）"); }, type: 'number'},
+  {key: 'outputPrice', get label() { return tr("Output price per million tokens", "输出单价（每百万 token，按计价币种）"); }, type: 'number'},
+  {key: 'cachePrice', get label() { return tr("Cache read price per million tokens", "缓存命中单价（每百万 token，按计价币种）"); }, type: 'number'},
+  {key: 'cacheWritePrice', get label() { return tr("Cache write price per million tokens", "缓存写入单价（每百万 token，按计价币种）"); }, type: 'number'},
+  {key: 'currency', get label() { return tr("Currency (ISO code, default USD)", "计价币种（ISO 代码，默认 USD）"); }, placeholder: 'USD'},
  ]},
  mcpTransports: ['stdio', 'http'],
  launch: {where: 'container', runner: 'run.mjs'},
- ready: () => credential('private', 'codex')?.apiKey ? {ok: true} : {ok: false, reason: '没有配置 Codex 模型连接'},
+ ready: () => credential('private', 'codex')?.apiKey ? {ok: true} : {ok: false, reason: tr("Configure a Codex model connection first.", "没有配置 Codex 模型连接")},
  status: () => ({codexVersion: codexVersion()}),
  hasSession: home => existsSync(join(home, 'codex', 'sessions')),
  limitReset: err => /No available channel/i.test(String(err || '')) ? new Date(Date.now() + NO_CHANNEL_PAUSE_MS).toISOString() : null,
@@ -93,9 +94,9 @@ const harness = defineHarness({
  brokerRoutes(broker, {worker}) {
   broker.post('/v1/responses', {bodyLimit: 64 * 1024 * 1024}, async (req: any, reply) => {
    const w = worker(req);
-   if (w.task.executor !== 'codex') return reply.code(403).send({error: '当前执行器不允许使用 Codex 接口'});
+   if (w.task.executor !== 'codex') return reply.code(403).send({error: tr("This harness cannot use the Codex endpoint.", "当前执行器不允许使用 Codex 接口")});
    const config = credential('private', 'codex');
-   if (!config?.apiKey) return reply.code(409).send({error: '缺少 Codex 模型配置'});
+   if (!config?.apiKey) return reply.code(409).send({error: tr("Missing Codex model configuration.", "缺少 Codex 模型配置")});
    const b = req.body || {};
    adjustRequest(b, config, w);
    const id = randomUUID();
@@ -113,7 +114,7 @@ const harness = defineHarness({
     });
    } catch {
     db.prepare("UPDATE usage SET reserved=0,status='outcome_unknown' WHERE id=?").run(id);
-    return reply.code(502).send({error: {message: '模型服务连接失败'}});
+    return reply.code(502).send({error: {message: tr("Could not connect to the model service.", "模型服务连接失败")}});
    }
    if (!upstream.ok || !upstream.body) {
     const text = await upstream.text();
@@ -122,7 +123,7 @@ const harness = defineHarness({
      setLimited('codex', new Date(Date.now() + NO_CHANNEL_PAUSE_MS).toISOString());
     }
     keyRefused('codex', upstream.status, text, w.space_id, w.task_id);
-    event('error', `Codex 模型服务返回 ${upstream.status}：${text.slice(0, 200)}`, w.space_id, w.task_id);
+    event('error', tr("Codex returned HTTP {status}: {second}", "Codex 模型服务返回 {status}：{second}", {status: upstream.status, second: text.slice(0, 200)}), w.space_id, w.task_id);
     return reply.code(upstream.status).header('content-type', upstream.headers.get('content-type') || 'application/json').send(text);
    }
    const ctype = upstream.headers.get('content-type') || '';

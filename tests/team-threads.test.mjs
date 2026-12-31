@@ -131,6 +131,51 @@ test('space members collaborate with independent grants, attachments and shared 
  assert.deepEqual((await send('bob',list)).threads,[]);
 }));
 
+test('localized chat titles and scoped reply preferences survive a language switch', () => quiescent(async () => {
+ const {webChat,actorForUserId} = await import('../core/sdk.ts');
+ const {withLocale,replyLocaleForTask} = await import('../core/i18n/server.ts');
+ const alice = actorForUserId('alice');
+ const owner = actorForUserId('owner');
+ const thread = withLocale('en',() => webChat.createThread(alice,{spaceId:'lab',shared:true}));
+ const path = list+'/'+thread.id;
+ const find = locale => withLocale(locale,() => webChat.listThreads(alice).threads.find(t => t.id === thread.id));
+ assert.equal(thread.title,'New chat');
+ assert.equal(find('zh-CN').title,'新对话');
+ assert.equal(find('en').preview,'No messages yet');
+ assert.equal(find('en').replyLocale,null);
+ await send('reader',path,'PATCH',{replyLocale:'en'},403);
+ await send('owner',list+'/main','PATCH',{replyLocale:'en'},400);
+ const patch = await send('alice',path,'PATCH',{title:'新对话',replyLocale:'zh-CN'});
+ assert.equal(patch.replyLocale,'zh-CN');
+ assert.equal(find('en').title,'新对话');
+ assert.equal(find('en').replyLocale,'zh-CN');
+ const sent = await withLocale('en',() => webChat.sendMessage(alice,thread.id,{text:'中文原文'}));
+ assert.equal(find('en').title,'新对话');
+ assert.equal(find('en').preview,'中文原文');
+ assert.equal(replyLocaleForTask(task(sent.taskId)),'zh-CN');
+ assert.equal(webChat.updateThread(alice,thread.id,{pinned:true}).replyLocale,'zh-CN');
+ assert.throws(() => webChat.updateThread(alice,thread.id,{replyLocale:'fr'}));
+ assert.equal(webChat.updateThread(owner,thread.id,{replyLocale:null}).replyLocale,null);
+ const next = await webChat.sendMessage(alice,thread.id,{text:'Second'});
+ assert.equal(JSON.parse(task(next.taskId).origin).replyLocale,null);
+ assert.equal(replyLocaleForTask(task(sent.taskId)),'zh-CN');
+ webChat.deleteThread(alice,thread.id);
+
+ const own = webChat.createThread(owner,{spaceId:'lab'});
+ webChat.updateThread(owner,own.id,{replyLocale:'en'});
+ const first = await webChat.sendMessage(owner,own.id,{text:'First'});
+ webChat.updateThread(owner,own.id,{replyLocale:'zh-CN'});
+ const second = await webChat.sendMessage(owner,own.id,{text:'Second'});
+ assert.notEqual(first.taskId,second.taskId);
+ assert.equal(replyLocaleForTask(task(first.taskId)),'en');
+ assert.equal(replyLocaleForTask(task(second.taskId)),'zh-CN');
+ webChat.deleteThread(owner,own.id);
+ const {resetWebDebounceForTests} = await import('../core/api/chat-coalesce.ts');
+ resetWebDebounceForTests();
+ // Let scheduled dispatch callbacks drain while the fixture is quiescent.
+ await new Promise(resolve => setImmediate(resolve));
+}));
+
 test('SDK and HTTP use the same thread data and recheck stale or narrowed actors', () => quiescent(async () => {
  const {webChat,actorForUserId} = await import('../core/sdk.ts');
  const alice = actorForUserId('alice');

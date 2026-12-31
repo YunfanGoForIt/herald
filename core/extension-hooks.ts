@@ -1,3 +1,5 @@
+import {requestSource,taskOrigin} from './access/authority.ts';
+import {t as tr} from './i18n/server.ts';
 import {teamContext} from './team/context.ts';
 // The points where the core asks extensions: tools and MCP servers, owner actions and friend ops, prompt text,
 // sections, container extras, connectors, status lines, outbound rewrites and routes. Part of the extensions facade
@@ -9,7 +11,7 @@ import {join, resolve} from 'node:path';
 import {type FastifyInstance} from 'fastify';
 import {extraConnectors} from './store.ts';
 import {configDir} from './profile.mjs';
-import {taskAudience, type Audience} from './access/who.ts';
+import {fromHook, taskAudience, validHookOrigin, type Audience} from './access/who.ts';
 import {savedDataDirs} from './ext-store.ts';
 import {extensionReady} from './extension-start.ts';
 import {builtinRole} from './tasks/role.ts';
@@ -21,21 +23,33 @@ const visible = (tool: {audience?: Audience[]}, a: Audience) => (tool.audience |
 // runtime access checks still enforce visible() strictly inside extensionCall().
 const manifestVisible = (tool: {audience?: Audience[]}, a: Audience) => a === 'guest' ? visible(tool, 'guest') : visible(tool, 'owner') || visible(tool, 'member');
 
+// Hook tools are an explicit opt-in by the receiving extension. A hook name in the
+// request body is never an identity. Recheck this at both discovery and dispatch.
+export function hookToolAllowed(task: any, name: string) {
+ const entry = tools.get(name);
+ if (!entry?.tool.hookOnly || task.status !== 'running' || task.space_id === 'guest' || task.mode === 'distill') return false;
+ const origin = taskOrigin(task);
+ return requestSource(task) === 'hook' && validHookOrigin(origin) && origin.hook === entry.ext.name
+  && visible(entry.tool, taskAudience(task)) && extensionReady(entry.ext);
+}
+
 /** Tool list for the MCP server (GET /tools): what this task may call, plus extension owner_config actions and the search flag. */
 export function toolManifest(task: any) {
  const a = taskAudience(task);
+ const hook=fromHook(taskOrigin(task));
+ const restricted=hook || a==='guest';
  return {
   tools: [
-   ...[...tools].filter(([, x]) => !x.alias && manifestVisible(x.tool, a)).map(([name, {tool}]) => ({name, description: tool.description, inputSchema: tool.inputSchema, ...(tool.mcpResult ? {mcpResult: true} : {}), ...(tool.mcp === false ? {mcp: false} : {}), ...(tool.after ? {after: tool.after} : {}), ...(tool.help !== undefined ? {help: tool.help} : {})})),
-   ...[...mcpTools].filter(([, m]) => manifestVisible(m, a)).map(([name, m]) => ({name, description: m.description, inputSchema: m.inputSchema, ...(m.forward ? {forward: m.forward} : {}), ...(m.dispatch ? {dispatch: true} : {}), ...(m.mcpResult ? {mcpResult: true} : {}), ...(m.after ? {after: m.after} : {})})),
+   ...[...tools].filter(([name, x]) => !x.alias && (x.tool.hookOnly ? hookToolAllowed(task, name) : !hook && manifestVisible(x.tool, a))).map(([name, {tool}]) => ({name, description: tool.description, inputSchema: tool.inputSchema, ...(tool.mcpResult ? {mcpResult: true} : {}), ...(tool.mcp === false ? {mcp: false} : {}), ...(tool.after ? {after: tool.after} : {}), ...(tool.help !== undefined ? {help: tool.help} : {})})),
+   ...[...mcpTools].filter(([, m]) => !hook && manifestVisible(m, a)).map(([name, m]) => ({name, description: m.description, inputSchema: m.inputSchema, ...(m.forward ? {forward: m.forward} : {}), ...(m.dispatch ? {dispatch: true} : {}), ...(m.mcpResult ? {mcpResult: true} : {}), ...(m.after ? {after: m.after} : {})})),
   ],
   // Same description for every non-guest task: the tool definitions are part of the prompt-cache prefix, and when the
   // owner's turns and others' (members, overheard rounds, distillation) saw different text, every switch between them in one
   // conversation rewrote the whole context at full price.
   // Calling the actions stays owner-only (owner-config refuses anyone else).
-  ownerActions: a === 'guest' ? [] : ownerActionList(),
-  friendOps: a === 'guest' ? [] : friendOpList(),
-  sections: a === 'guest' ? {} : {context: sectionList('context'), history: sectionList('history'), ops: sectionList('ops')},
+  ownerActions: restricted ? [] : ownerActionList(),
+  friendOps: restricted ? [] : friendOpList(),
+  sections: restricted ? {} : {context: sectionList('context'), history: sectionList('history'), ops: sectionList('ops')},
   webSearch: !!searchProvider(),
  };
 }
@@ -43,7 +57,7 @@ export function toolManifest(task: any) {
 export function extensionCall(task: any, body: any) {
  const x = tools.get(String(body?.tool || ''));
  if (!x) return null;
- if (!visible(x.tool, taskAudience(task))) throw fail(`当前任务不能使用 ${body.tool} 工具`, 403);
+ if (x.tool.hookOnly ? !hookToolAllowed(task, String(body.tool)) : !visible(x.tool, taskAudience(task))) throw fail(tr('This task cannot use {tool}.','当前任务不能使用 {tool} 工具',{tool:body.tool}), 403);
  const {tool: _name, ...args} = body || {};
  return {name: String(body.tool), tool: x.tool, args, mutating: !!x.tool.mutating?.(args)};
 }

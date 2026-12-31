@@ -1,3 +1,4 @@
+import {t as msg} from '../../core/i18n/server.ts';
 // The requester's own files: resumable uploads (also to an extension's upload target, e.g. a sandbox), listing,
 // download and delete. Part of the CLI server (server.ts).
 import {createHash} from 'node:crypto';
@@ -17,12 +18,12 @@ function lstatOrNull(p: string) {
 }
 function rejectSymlink(p: string) {
  const st = lstatOrNull(p);
- if (st?.isSymbolicLink()) throw fail('Symlinks are not allowed', 403);
+ if (st?.isSymbolicLink()) throw fail(msg('Symlinks are not allowed',"不能使用符号链接"), 403);
  return st;
 }
 function uploadStat(path: string) {
  const st = rejectSymlink(path);
- if (st && !st.isFile()) throw fail('Upload target is not a regular file', 403);
+ if (st && !st.isFile()) throw fail(msg('Upload target is not a regular file',"上传目标必须是普通文件"), 403);
  return st;
 }
 
@@ -63,15 +64,15 @@ export function fileRoutes(app: any) {
   const u = cliUser(req);
   const box = findTarget(u, req.query);
   const dest = String(req.query?.path || '');
-  if (box && !dest.startsWith('/')) throw fail(`With --${box.name} the destination must be an absolute path there`, 400);
+  if (box && !dest.startsWith('/')) throw fail(msg('With --{name} the destination must be an absolute path there','使用 --{name} 时必须指定目标的绝对路径',{name:box.name}), 400);
   const {base, abs, rel} = inWorkspace(u, stagePath(req.query), false, req.query.space);
   const visitor = tierOf(u) === 'visitor';
-  if (visitor && (box || !/^\/?(workspace\/)?inbox\//.test(dest))) throw fail('Visitors can only attach files to a question (herald ask -f)', 403);
+  if (visitor && (box || !/^\/?(workspace\/)?inbox\//.test(dest))) throw fail(msg('Visitors can only attach files to a question (herald ask -f)',"访客只能随提问附加文件，请运行 herald ask -f"), 403);
 
   const offset = Number(req.query?.offset), total = Number(req.query?.total);
   const chunk: Buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
   const validRange = Number.isSafeInteger(offset) && Number.isSafeInteger(total) && offset >= 0 && total >= 0 && offset + chunk.length <= total;
-  if (!validRange) throw fail('Bad offset/total', 400);
+  if (!validRange) throw fail(msg('Bad offset/total',"上传偏移量或总大小无效"), 400);
   checkFileSize(u, total, !!box);
 
   const part = abs + '.part';
@@ -79,7 +80,7 @@ export function fileRoutes(app: any) {
    inWorkspace(u, rel, false, req.query.space);
    const have = uploadStat(part)?.size || 0;
    uploadStat(abs);
-   if (offset !== have) throw Object.assign(fail(`Resume from ${have}`, 409), {partial: have});
+   if (offset !== have) throw Object.assign(fail(msg('Resume from {offset}','请从 {offset} 字节处续传',{offset:have}), 409), {partial: have});
   };
   const writeChunk = () => {
    // Recheck after any quota scan. Only publish a fully written, regular file.
@@ -91,14 +92,14 @@ export function fileRoutes(app: any) {
    const size = offset + chunk.length;
    try {
     const st = fstatSync(fd);
-    if (!st.isFile()) throw fail('Upload target is not a regular file', 403);
-    if (st.size !== offset) throw fail('Upload changed. Resume from the current file size.', 409);
+    if (!st.isFile()) throw fail(msg('Upload target is not a regular file',"上传目标必须是普通文件"), 403);
+    if (st.size !== offset) throw fail(msg('Upload changed. Resume from the current file size.',"上传状态已变化，请从当前文件大小处续传。"), 409);
     for (let pos = 0; pos < chunk.length;) {
      const n = writeSync(fd, chunk, pos, chunk.length - pos);
-     if (!n) throw fail('Upload write stalled. Retry to resume.', 503);
+     if (!n) throw fail(msg('Upload write stalled. Retry to resume.',"文件写入停滞，请重试续传。"), 503);
      pos += n;
     }
-    if (fstatSync(fd).size !== size) throw fail('Upload size changed. Retry to resume.', 409);
+    if (fstatSync(fd).size !== size) throw fail(msg('Upload size changed. Retry to resume.',"上传大小已变化，请重试续传。"), 409);
    } finally {
     closeSync(fd);
     invalidateDuCache(base);
@@ -137,8 +138,8 @@ export function fileRoutes(app: any) {
    inWorkspace(u, rel);
    const st = rejectSymlink(abs);
    const part = rejectSymlink(abs + '.part');
-   if (!st && !part?.isFile()) throw fail('File not found', 404);
-   if (st?.isDirectory() && req.query?.recursive !== '1') throw fail('That is a directory; use herald rm -r', 400);
+   if (!st && !part?.isFile()) throw fail(msg('File not found',"找不到文件"), 404);
+   if (st?.isDirectory() && req.query?.recursive !== '1') throw fail(msg('That is a directory; use herald rm -r',"这是目录，请用 herald rm -r 删除"), 400);
    if (st) rmSync(abs, {recursive: st.isDirectory(), force: true});
    if (part?.isFile()) rmSync(abs + '.part', {force: true});
    releaseUpload(base, rel, st?.isDirectory());
@@ -156,15 +157,15 @@ export function fileRoutes(app: any) {
   let real: string;
   if (!clean) {
    const base = ownWorkspace(u);
-   try { real = realpathSync(base); } catch { throw fail('Workspace unavailable', 500); }
+   try { real = realpathSync(base); } catch { throw fail(msg('Workspace unavailable',"工作区不可用"), 500); }
   } else {
    const {base, abs} = inWorkspace(u, raw, true);
    const realBase = realpathSync(base);
-   try { real = realpathSync(abs); } catch { throw fail('File not found', 404); }
-   if (real !== realBase && !real.startsWith(realBase + '/')) throw fail('Path outside your workspace', 403);
+   try { real = realpathSync(abs); } catch { throw fail(msg('File not found',"找不到文件"), 404); }
+   if (real !== realBase && !real.startsWith(realBase + '/')) throw fail(msg('Path outside your workspace',"路径超出你的工作区范围"), 403);
   }
   const st = lstatSync(real);
-  if (st.isSymbolicLink()) throw fail('Symlinks are not allowed', 403);
+  if (st.isSymbolicLink()) throw fail(msg('Symlinks are not allowed',"不能使用符号链接"), 403);
   if (st.isDirectory()) {
    const entries = readdirSync(real, {withFileTypes: true})
     .filter(e => !e.name.startsWith('.') && !e.isSymbolicLink())
@@ -178,7 +179,7 @@ export function fileRoutes(app: any) {
   let fst;
   try {
    fst = fstatSync(fd);
-   if (!fst.isFile()) throw fail('Not a regular file', 403);
+   if (!fst.isFile()) throw fail(msg('Not a regular file',"请选择普通文件"), 403);
   } catch (e) {
    closeSync(fd);
    throw e;

@@ -3,6 +3,9 @@ import {harnessRoutes} from './api/harnesses.ts';
 import {executionRoutes} from './api/execution.ts';
 import {loadChannels, mountChannelRoutes} from './channel.ts';
 import {stateRoutes} from './api/state.ts';
+import {languageHooks,languageRoutes} from './api/languages.ts';
+import {localizeValidationError} from './i18n/errors.ts';
+import {t} from './i18n/context.ts';
 import {connectionsRoutes} from './api/connections.ts';
 import {collabRoutes} from './api/collab.ts';
 import {tasksRoutes} from './api/tasks.ts';
@@ -48,6 +51,7 @@ import {loadExtensions, mountRoutes, mountHooks, startExtensions, stopExtensions
 // client address (rate limits, the request log) is the real one, not the proxy's.
 const app = Fastify({logger: false, bodyLimit: 2 * 1024 * 1024, trustProxy: '127.0.0.1', genReqId: requestId});
 observe(app, 'web');
+languageHooks(app);
 setInterval(() => void pruneAccessLogs(), 12 * 3600e3).unref();
 void pruneAccessLogs();
 await app.register(cookie);
@@ -89,12 +93,14 @@ app.addHook('onRequest', async (req, reply) => {
 
 app.setErrorHandler((error: any, req, reply) => {
  if (error instanceof z.ZodError) {
-  return reply.code(400).send({error: error.issues.map((x: any) => `${x.path.join('.')}: ${x.message}`).join('；')});
+  return reply.code(400).send(localizeValidationError(error.issues));
  }
  // Upstream failures (502/503/504: an external platform, a model service) carry a message meant for the caller; only
  // our own unexpected errors are hidden behind a generic answer and recorded as events.
  const code = error.statusCode && error.statusCode < 500 ? error.statusCode : [502, 503, 504].includes(error.statusCode) ? error.statusCode : 500;
- reply.code(code).send({error: code === 500 ? `操作未完成，请查看运行事件（请求 ${req.id}）` : error.message});
+ reply.code(code).send(code === 500
+  ? {error:t('Request failed. Check the event log (request {id}).','操作未完成，请查看运行事件（请求 {id}）',{id:req.id}),code:'INTERNAL_ERROR',params:{id:req.id}}
+  : {error:error.message});
  if (code === 500) event('error', `[请求 ${req.id}] ${String(error.message).slice(0, 580)}`);
 });
 
@@ -104,6 +110,7 @@ await loadChannels();
 await loadExtensions();
 await loadHarnesses();
 await authRoutes(app);
+languageRoutes(app);
 avatarRoutes(app);
 mountAuthProviders(app);
 await usersRoutes(app);

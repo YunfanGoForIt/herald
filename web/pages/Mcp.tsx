@@ -1,7 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Pencil, Play, Plug, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
 import { request } from '../api';
 import { AUDIENCE_LABEL, describeImport, willResetCredentials, type ImportOutcome } from '../lib/mcp-editor';
+import { tr, harnessLabel, joinList, modelText } from '../lib/model-text';
+import { formatCount } from '../format';
 import { useApp } from '../context';
 import { Badge, Button, Card, Dialog, Empty, ErrorNote, Field, Loading, Note } from '../components/ui';
 
@@ -18,6 +20,7 @@ interface McpView {
   args?: string[];
   url?: string;
   audience: McpAudience[];
+  sources?: string[];
   spaces: string[];
   envKeys: string[];
   headerKeys: string[];
@@ -51,8 +54,62 @@ interface ProbeResult {
 
 type KvRow = { key: string; value: string; existing?: boolean };
 
-const SOURCE_LABEL: Record<McpView['source'], string> = { managed: '控制台管理', file: 'mcp.json', extension: '扩展内置' };
+const sourceLabel = (source: McpView['source']) =>
+  source === 'file' ? 'mcp.json' : tr(source === 'managed' ? 'managedSource' : 'extensionSource');
 const TRANSPORT_LABEL: Record<McpTransport, string> = { http: 'HTTP', sse: 'SSE', stdio: 'stdio' };
+
+const SOURCE_NAMES = {
+  get chat() { return tr('sourceChat'); },
+  get web() { return tr('sourceWeb'); },
+  get dashboard() { return tr('sourceDashboard'); },
+  cli: 'CLI',
+  get system() { return tr('sourceSystem'); },
+};
+const sourceOptions = Object.keys(SOURCE_NAMES);
+const sourceLabelForTask = (s: string) => SOURCE_NAMES[s as keyof typeof SOURCE_NAMES] ?? s;
+
+function ScopeGroup({label, hint, children}: {label: string; hint: string; children: ReactNode}) {
+  return (
+    <div className="field" role="group" aria-label={label}>
+      <span className="field-label">{label}</span>
+      {children}
+      <small className="field-hint">{hint}</small>
+    </div>
+  );
+}
+
+function useRequestSources(audience: McpAudience[], initial?: string[]) {
+  const [selected, setSelected] = useState(() => initial?.filter(s => sourceOptions.includes(s)) ?? sourceOptions);
+  const [input, setInput] = useState(() => initial?.filter(s => s.startsWith('hook:')).map(s => s.slice(5)).join(', ') ?? '');
+  const hooks = input.split(/[,，\s]+/).filter(Boolean).map(id => 'hook:' + id);
+  const sources = [...selected, ...hooks];
+  const error = hooks.length && !audience.includes('member') ? tr('sourceNeedsMember')
+    : !sources.length ? tr('sourceRequired') : '';
+  const fields = (
+    <>
+      <ScopeGroup label={tr('sourceFilter')} hint={tr('sourceHint')}>
+        <div className="row wrap" style={{ gap: 14 }}>
+          {sourceOptions.map(s => (
+            <label key={s} className="row" style={{ gap: 6 }}>
+              <input type="checkbox" checked={selected.includes(s)} onChange={() => setSelected(prev =>
+                prev.includes(s) ? prev.filter(value => value !== s) : [...prev, s])} />
+              {sourceLabelForTask(s)}
+            </label>
+          ))}
+        </div>
+      </ScopeGroup>
+      {(audience.includes('member') || input) && (
+        <Field label={tr('sourceHooks')} hint={tr('sourceHooksHint')}>
+          <input name="hookIds" spellCheck={false} placeholder="desk:lab, desk:west" value={input} onChange={e => setInput(e.target.value)} />
+        </Field>
+      )}
+      {error && <ErrorNote>{error}</ErrorNote>}
+    </>
+  );
+  // Keep the omitted default on legacy entries and let imported JSON narrow ordinary sources.
+  const useDefault = !initial && !hooks.length && selected.length === sourceOptions.length;
+  return {fields, error, sources: useDefault ? undefined : sources};
+}
 
 function KvEditor({
   title,
@@ -74,13 +131,14 @@ function KvEditor({
       <div className="row wrap" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
         <strong className="small">{title}</strong>
         <Button type="button" small variant="secondary" onClick={() => onChange([...rows, { key: '', value: '' }])}>
-          <Plus size={13} />添加
+          <Plus size={13} />{tr('add')}
         </Button>
       </div>
       <p className="muted small" style={{ margin: 0 }}>{hint}</p>
       {rows.map((row, idx) => (
         <div key={idx} style={{ display: 'grid', gridTemplateColumns: '1fr 1.4fr auto', gap: 8, alignItems: 'center' }}>
           <input
+            aria-label={tr('pairName', { title, index: idx + 1 })}
             value={row.key}
             readOnly={row.existing}
             placeholder={keyPlaceholder}
@@ -91,15 +149,16 @@ function KvEditor({
             type="password"
             autoComplete="new-password"
             spellCheck={false}
+            aria-label={tr('pairValue', { title, index: idx + 1 })}
             value={row.value}
-            placeholder={row.existing ? '已加密保存，留空不改' : '值（支持 ${secret:name}）'}
+            placeholder={row.existing ? tr('encryptedSaved') : tr('valueHint')}
             onChange={e => onChange(rows.map((r, i) => (i === idx ? { ...r, value: e.target.value } : r)))}
           />
           <Button
             type="button"
             small
             variant="ghost"
-            aria-label="删除"
+            aria-label={tr('removePair', { title, index: idx + 1 })}
             onClick={() => {
               if (row.existing && row.key) onRemoveExisting(row.key);
               onChange(rows.filter((_, i) => i !== idx));
@@ -118,20 +177,20 @@ function ProbeBanner({ result }: { result: ProbeResult }) {
   return (
     <div className="boxed" style={{ marginTop: 10 }}>
       <Note tone={unverified ? 'info' : result.ok ? 'ok' : 'bad'}>
-        <strong>{unverified ? '容器命令尚未验证' : result.ok ? '控制服务握手成功' : '连接失败'}</strong>
+        <strong>{unverified ? tr('unverified') : result.ok ? tr('connected') : tr('connectionFailed')}</strong>
         {result.latencyMs !== undefined && ` · ${result.latencyMs} ms`}
         {result.status !== undefined && ` · HTTP ${result.status}`}
         {result.serverInfo?.name && ` · ${result.serverInfo.name}${result.serverInfo.version ? ' v' + result.serverInfo.version : ''}`}
-        {result.toolsCount !== undefined && ` · 发现 ${result.toolsCount} 个工具`}
-        {result.note && ` · ${result.note}`}
-        {result.error && `：${result.error}`}
+        {result.toolsCount !== undefined && ` · ${tr('toolsFound', { count: formatCount(result.toolsCount) })}`}
+        {result.note && ` · ${modelText(result.note)}`}
+        {result.error && ` · ${modelText(result.error)}`}
       </Note>
       {result.tools && result.tools.length > 0 && (
         <div className="badge-row" style={{ marginTop: 8, flexWrap: 'wrap' }}>
           {result.tools.slice(0, 24).map(t => (
             <Badge key={t.name} tone="muted">{t.name}</Badge>
           ))}
-          {result.tools.length > 24 && <span className="muted small">+{result.tools.length - 24} 个工具</span>}
+          {result.tools.length > 24 && <span className="muted small">{tr('moreTools', { count: formatCount(result.tools.length - 24) })}</span>}
         </div>
       )}
     </div>
@@ -168,6 +227,7 @@ function McpFormDialog({
   const [removeHeaderKeys, setRemoveHeaderKeys] = useState<string[]>([]);
   const [removeEnvKeys, setRemoveEnvKeys] = useState<string[]>([]);
   const [audience, setAudience] = useState<McpAudience[]>(initial?.audience || ['owner']);
+  const scope = useRequestSources(audience, initial?.sources);
   const [selectedSpaces, setSelectedSpaces] = useState<string[]>(initial?.spaces || []);
   const [enabled, setEnabled] = useState(initial ? initial.enabled : true);
   const [busy, setBusy] = useState(false);
@@ -199,6 +259,7 @@ function McpFormDialog({
         ? { url: url.trim(), headers: pairsFrom(headers), removeHeaderKeys }
         : { command: command.trim(), args, env: pairsFrom(envRows), removeEnvKeys }),
       audience,
+      sources: scope.sources,
       spaces: selectedSpaces,
     };
   };
@@ -221,8 +282,8 @@ function McpFormDialog({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (collision) return;
-    if (changedTarget && !window.confirm('更换服务目标将清除原凭据，只有本次新填的值会保留。确认保存？')) return;
+    if (collision || scope.error) return;
+    if (changedTarget && !window.confirm(tr('confirmReset'))) return;
     setBusy(true);
     setError('');
     try {
@@ -240,45 +301,45 @@ function McpFormDialog({
   };
 
   return (
-    <Dialog title={isEdit ? `编辑 MCP：${initial!.name}` : '新增 MCP 服务'} onClose={onClose}>
+    <Dialog title={isEdit ? tr('editMcp', { name: initial!.name }) : tr('addMcp')} onClose={onClose}>
       <form className="form" onSubmit={handleSubmit} onChange={() => setProbe(null)}>
         {collision && <Note tone="warn">
-          {collision.editable ? '标识已存在。请关闭此窗口并编辑原服务，或换一个标识。' : '该标识已由文件或扩展使用，请更换标识。'}
+          {collision.editable ? tr('idInUse') : tr('idReserved')}
         </Note>}
         <div className="form-grid">
-          <Field label="服务标识" hint="小写字母、数字、_、-（1–32 位），不能为 herald">
+          <Field label={tr('serverId')} hint={tr('serverIdHint')}>
             <input value={name} readOnly={isEdit} required spellCheck={false} placeholder="context7" onChange={e => setName(e.target.value)} />
           </Field>
-          <Field label="显示名称（可选）">
-            <input value={label} placeholder="Context7 文档" onChange={e => setLabel(e.target.value)} />
+          <Field label={tr('displayName')}>
+            <input value={label} placeholder={tr('exampleName')} onChange={e => setLabel(e.target.value)} />
           </Field>
-          <Field label="传输协议">
+          <Field label={tr('transport')}>
             <select value={transport} onChange={e => setTransport(e.target.value as McpTransport)}>
-              <option value="http">HTTP（Streamable HTTP）</option>
-              <option value="sse">SSE（Server-Sent Events）</option>
-              <option value="stdio">stdio（容器内启动）</option>
+              <option value="http">{tr('streamHttp')}</option>
+              <option value="sse">{tr('serverSentEvents')}</option>
+              <option value="stdio">{tr('stdioTransport')}</option>
             </select>
           </Field>
-          <Field label="状态">
+          <Field label={tr('status')}>
             <select value={enabled ? 'on' : 'off'} onChange={e => setEnabled(e.target.value === 'on')}>
-              <option value="on">已启用</option>
-              <option value="off">已停用</option>
+              <option value="on">{tr('enabled')}</option>
+              <option value="off">{tr('disabled')}</option>
             </select>
           </Field>
         </div>
 
-        <Field label="说明（可选）">
-          <input value={description} placeholder="提供库文档检索工具" onChange={e => setDescription(e.target.value)} />
+        <Field label={tr('description')}>
+          <input value={description} placeholder={tr('exampleDescription')} onChange={e => setDescription(e.target.value)} />
         </Field>
 
         {transport !== 'stdio' ? (
           <>
-            <Field label="服务 URL" hint="支持 http:// 或 https://，自动阻止云元数据地址">
+            <Field label={tr('serverUrl')} hint={tr('serverUrlHint')}>
               <input value={url} required spellCheck={false} placeholder="https://mcp.example.com/mcp" onChange={e => setUrl(e.target.value)} />
             </Field>
             <KvEditor
-              title="请求头（Headers）"
-              hint="值加密保存，不会回显；支持 ${secret:name} 或 ${secret:name.field} 引用凭据库。"
+              title={tr('headers')}
+              hint={tr('valueStorage')}
               rows={headers}
               keyPlaceholder="Authorization"
               onChange={setHeaders}
@@ -287,15 +348,15 @@ function McpFormDialog({
           </>
         ) : (
           <>
-            <Field label="启动命令（command）" hint="在隔离任务容器内通过 stdio 启动">
+            <Field label={tr('command')} hint={tr('commandHint')}>
               <input value={command} required spellCheck={false} placeholder="npx" onChange={e => setCommand(e.target.value)} />
             </Field>
-            <Field label="参数（每行一个）">
+            <Field label={tr('arguments')}>
               <textarea rows={3} spellCheck={false} value={argsText} placeholder={'-y\n@modelcontextprotocol/server-filesystem\n/workspace'} onChange={e => setArgsText(e.target.value)} />
             </Field>
             <KvEditor
-              title="环境变量（Env）"
-              hint="值加密保存，不会回显；支持 ${secret:name} 或 ${secret:name.field} 引用凭据库。"
+              title={tr('environment')}
+              hint={tr('valueStorage')}
               rows={envRows}
               keyPlaceholder="API_KEY"
               onChange={setEnvRows}
@@ -305,9 +366,9 @@ function McpFormDialog({
         )}
 
         {changedTarget && (
-          <Note tone="warn">服务地址、启动命令或参数已变更。请重新填写认证值，保存后原有值将清除。</Note>
+          <Note tone="warn">{tr('changedTarget')}</Note>
         )}
-        <Field label="可用受众" hint="引用私人凭据时仅限本人。成员或 CLI 好友请使用专用权限。普通访客无法使用外部 MCP。">
+        <ScopeGroup label={tr('audience')} hint={tr('audienceHint')}>
           <div className="row wrap" style={{ gap: 14 }}>
             {(['owner', 'member', 'guest'] as McpAudience[]).map(a => (
               <label key={a} className="row" style={{ gap: 6, cursor: 'pointer' }}>
@@ -316,9 +377,10 @@ function McpFormDialog({
               </label>
             ))}
           </div>
-        </Field>
+        </ScopeGroup>
 
-        <Field label="限定空间（可选）" hint="不勾选表示全部空间可用">
+        {scope.fields}
+        <ScopeGroup label={tr('restrictSpaces')} hint={tr('restrictSpacesHint')}>
           <div className="row wrap" style={{ gap: 14 }}>
             {spaces.map(s => (
               <label key={s.id} className="row" style={{ gap: 6, cursor: 'pointer' }}>
@@ -327,17 +389,17 @@ function McpFormDialog({
               </label>
             ))}
           </div>
-        </Field>
+        </ScopeGroup>
 
         {error && <ErrorNote>{error}</ErrorNote>}
         {probe && <ProbeBanner result={probe} />}
 
         <div className="button-row">
-          <Button type="submit" disabled={!!collision || testing} busy={busy}>保存</Button>
-          <Button type="button" variant="secondary" disabled={!!collision || busy} busy={testing} onClick={() => void handleTest()}>
-            <Play size={14} />{transport === 'stdio' ? '检查配置' : '测试握手'}
+          <Button type="submit" disabled={!!collision || !!scope.error || testing} busy={busy}>{tr('save')}</Button>
+          <Button type="button" variant="secondary" disabled={!!collision || !!scope.error || busy} busy={testing} onClick={() => void handleTest()}>
+            <Play size={14} />{transport === 'stdio' ? tr('checkConfig') : tr('testHandshake')}
           </Button>
-          <Button type="button" variant="ghost" onClick={onClose}>取消</Button>
+          <Button type="button" variant="ghost" onClick={onClose}>{tr('cancel')}</Button>
         </div>
       </form>
     </Dialog>
@@ -349,13 +411,14 @@ function McpImportDialog({
   onImported,
 }: {
   onClose: () => void;
-  onImported: (servers: McpView[], results: ReturnType<typeof describeImport>) => void;
+  onImported: (servers: McpView[], results: ImportOutcome) => void;
 }) {
   const [text, setText] = useState('');
   const [overwrite, setOverwrite] = useState(false);
   const [audience, setAudience] = useState<McpAudience[]>(['owner']);
+  const scope = useRequestSources(audience);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<string | ImportOutcome>('');
 
   const toggleAud = (a: McpAudience) => {
     setAudience(prev => (prev.includes(a) ? (prev.length > 1 ? prev.filter(x => x !== a) : prev) : [...prev, a]));
@@ -363,22 +426,23 @@ function McpImportDialog({
 
   const handleImport = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (scope.error) return;
     setBusy(true);
     setError('');
     try {
       const data = await request<ImportOutcome & { servers: McpView[] }>('/mcp/import', 'POST', {
-        json: text, audience, overwrite,
+        json: text, audience, sources: scope.sources, overwrite,
       });
       const results = describeImport(data);
       if (!results.length) {
-        setError('没有可导入的服务，请检查 JSON 内容。');
+        setError('nothingToImport');
         return;
       }
       if (results.every(item => item.skipped)) {
-        setError(results.map(item => item.name + ' · ' + item.status).join('；'));
+        setError(data);
         return;
       }
-      onImported(data.servers, results);
+      onImported(data.servers, data);
       onClose();
     } catch (err: any) {
       setError(String(err?.message || err));
@@ -388,9 +452,9 @@ function McpImportDialog({
   };
 
   return (
-    <Dialog title="粘贴 JSON 导入 MCP 服务" onClose={onClose}>
+    <Dialog title={tr('importDialog')} onClose={onClose}>
       <form className="form" onSubmit={handleImport}>
-        <Field label="mcpServers JSON" hint="兼容 Claude Desktop / Cursor / Antigravity / VS Code 格式（含 url / serverUrl / command）">
+        <Field label="mcpServers JSON" hint={tr('importFormats')}>
           <textarea
             rows={10}
             required
@@ -400,7 +464,7 @@ function McpImportDialog({
             onChange={e => { setText(e.target.value); setOverwrite(false); setError(''); }}
           />
         </Field>
-        <Field label="新增服务的受众" hint="普通访客无法使用外部 MCP。已有服务保留原来的受众和空间。">
+        <ScopeGroup label={tr('newServerAudience')} hint={tr('importAudienceHint')}>
           <div className="row wrap" style={{ gap: 14 }}>
             {(['owner', 'member', 'guest'] as McpAudience[]).map(a => (
               <label key={a} className="row" style={{ gap: 6, cursor: 'pointer' }}>
@@ -409,29 +473,36 @@ function McpImportDialog({
               </label>
             ))}
           </div>
-        </Field>
+        </ScopeGroup>
+        {scope.fields}
         <label className="row">
           <input type="checkbox" checked={overwrite} onChange={e => { setOverwrite(e.target.checked); setError(''); }} />
-          允许更新同名的控制台服务
+          {tr('allowOverwrite')}
         </label>
-        <p className="small muted">默认跳过同名服务。更新时保留未填写的凭据。如要更换已有凭据的服务目标，请单独编辑确认。</p>
-        {error && <ErrorNote>{error}</ErrorNote>}
+        <p className="small muted">{tr('overwriteHint')}</p>
+        {error && <ErrorNote>{typeof error === 'string'
+          ? error === 'nothingToImport' ? tr('nothingToImport') : error
+          : describeImport(error).map((item, i) => <div key={i}>{item.name} · {item.status}</div>)}</ErrorNote>}
         <div className="button-row">
-          <Button type="submit" busy={busy}><Upload size={14} />{overwrite ? '导入并更新同名服务' : '仅导入新服务'}</Button>
-          <Button type="button" variant="ghost" onClick={onClose}>取消</Button>
+          <Button type="submit" disabled={!!scope.error} busy={busy}><Upload size={14} />{overwrite ? tr('importOverwrite') : tr('importNew')}</Button>
+          <Button type="button" variant="ghost" onClick={onClose}>{tr('cancel')}</Button>
         </div>
       </form>
     </Dialog>
   );
 }
 
+type Notice = { key: 'serverEnabled' | 'serverDisabled' | 'serverDeleted'; name: string }
+  | { key: 'serverUpdated' | 'serverAdded' };
+
 export function Mcp() {
   const { spaces, spaceName, refresh } = useApp();
   const [servers, setServers] = useState<McpView[] | null>(null);
   const [harnesses, setHarnesses] = useState<HarnessMcp[]>([]);
   const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
-  const [importResults, setImportResults] = useState<ReturnType<typeof describeImport>>([]);
+  const [notice, setNotice] = useState<Notice>();
+  const [importOutcome, setImportOutcome] = useState<ImportOutcome>();
+  const importResults = importOutcome ? describeImport(importOutcome) : [];
   const [editing, setEditing] = useState<McpView | null | undefined>(undefined);
   const [importing, setImporting] = useState(false);
   const [testingName, setTestingName] = useState<string | null>(null);
@@ -451,11 +522,11 @@ export function Mcp() {
 
   useEffect(() => { void load(); }, []);
 
-  const syncSaved = (next: McpView[], msg?: string) => {
+  const syncSaved = (next: McpView[], msg?: Notice) => {
     setServers(next);
     setProbes({});
-    setNotice(msg || '');
-    setImportResults([]);
+    setNotice(msg);
+    setImportOutcome(undefined);
     void refresh();
   };
 
@@ -476,41 +547,41 @@ export function Mcp() {
     setError('');
     try {
       const data = await request<{ servers: McpView[] }>(`/mcp/${encodeURIComponent(s.name)}/toggle`, 'PATCH', { enabled: !s.enabled });
-      syncSaved(data.servers, `${s.name} 已${!s.enabled ? '启用' : '停用'}`);
+      syncSaved(data.servers, { key: s.enabled ? 'serverDisabled' : 'serverEnabled', name: s.name });
     } catch (e: any) {
       setError(String(e?.message || e));
     }
   };
 
   const handleDelete = async (s: McpView) => {
-    if (!window.confirm(`删除 MCP 服务「${s.label || s.name}」？对应的加密环境变量/请求头会一并清除。`)) return;
+    if (!window.confirm(tr('deleteServer', { name: s.label || s.name }))) return;
     setError('');
     try {
       const data = await request<{ servers: McpView[] }>(`/mcp/${encodeURIComponent(s.name)}`, 'DELETE');
-      syncSaved(data.servers, `已删除 ${s.name}`);
+      syncSaved(data.servers, { key: 'serverDeleted', name: s.name });
     } catch (e: any) {
       setError(String(e?.message || e));
     }
   };
 
-  if (error && !servers) return <Card title="MCP 服务"><ErrorNote>{error}</ErrorNote></Card>;
-  if (!servers) return <Card title="MCP 服务"><Loading /></Card>;
+  if (error && !servers) return <Card title={tr('mcpServers')}><ErrorNote>{error}</ErrorNote></Card>;
+  if (!servers) return <Card title={tr('mcpServers')}><Loading /></Card>;
 
   return (
     <>
       <div className="row wrap" style={{ gap: 8, marginBottom: 12, justifyContent: 'space-between', alignItems: 'center' }}>
         <div className="row wrap" style={{ gap: 8 }}>
-          <Button onClick={() => setEditing(null)}><Plus size={14} />新增 MCP 服务</Button>
-          <Button variant="secondary" onClick={() => setImporting(true)}><Upload size={14} />粘贴 JSON 导入</Button>
+          <Button onClick={() => setEditing(null)}><Plus size={14} />{tr('addMcp')}</Button>
+          <Button variant="secondary" onClick={() => setImporting(true)}><Upload size={14} />{tr('pasteJson')}</Button>
         </div>
-        <Button variant="ghost" small onClick={() => void load()}><RefreshCw size={14} />刷新</Button>
+        <Button variant="ghost" small onClick={() => void load()}><RefreshCw size={14} />{tr('refresh')}</Button>
       </div>
 
       {importResults.length > 0 && (
         <div className="boxed" style={{ marginBottom: 12 }}>
           <div className="row" style={{ justifyContent: 'space-between' }}>
-            <strong>导入结果</strong>
-            <Button small variant="ghost" onClick={() => setImportResults([])}>收起</Button>
+            <strong>{tr('importResults')}</strong>
+            <Button small variant="ghost" onClick={() => setImportOutcome(undefined)}>{tr('collapse')}</Button>
           </div>
           {importResults.map((item, i) => (
             <div key={i} className="row wrap">
@@ -520,30 +591,30 @@ export function Mcp() {
           ))}
         </div>
       )}
-      {notice && <div style={{ marginBottom: 12 }}><Note tone="ok">{notice}</Note></div>}
+      {notice && <div style={{ marginBottom: 12 }}><Note tone="ok">{tr(notice.key, notice)}</Note></div>}
       {error && <div style={{ marginBottom: 12 }}><ErrorNote>{error}</ErrorNote></div>}
 
       {harnesses.length > 0 && (
         <details style={{ marginBottom: 12 }}>
-          <summary>查看执行器协议与网络要求</summary>
+          <summary>{tr('requirements')}</summary>
           {harnesses.map(h => (
             <div key={h.id} className="row wrap small" style={{ marginTop: 8 }}>
-              <strong>{h.label}</strong>
+              <strong>{harnessLabel(h.label)}</strong>
               {h.transports.map(t => <Badge key={t}>{TRANSPORT_LABEL[t]}</Badge>)}
-              <span className="muted">{h.where === 'host' ? '宿主连接远程服务' : '经容器出口'}</span>
-              {h.id === 'pi' && <span>命令行桥接</span>}
-              {(h.id === 'acp' || h.id === 'opencode') && <span>ACP 远程协议需对端声明支持</span>}
-              {!h.transports.length && <span>尚未声明支持的协议</span>}
+              <span className="muted">{h.where === 'host' ? tr('hostConnection') : tr('containerEgress')}</span>
+              {h.id === 'pi' && <span>{tr('cliBridge')}</span>}
+              {(h.id === 'acp' || h.id === 'opencode') && <span>{tr('acpSupport')}</span>}
+              {!h.transports.length && <span>{tr('noTransports')}</span>}
             </div>
           ))}
-          <p className="small muted">握手测试在控制服务执行。容器访问远程 MCP 需要出口允许对应的 POST 请求。SSE 还需允许服务返回的消息端点。</p>
+          <p className="small muted">{tr('networkHint')}</p>
         </details>
       )}
 
       {!servers.length ? (
-        <Card title="MCP 服务">
-          <Empty title="还没有外部 MCP 服务">
-            点击「新增 MCP 服务」或导入 Claude / Cursor 格式的 mcpServers JSON。保存后按协议分配给支持的执行器。
+        <Card title={tr('mcpServers')}>
+          <Empty title={tr('noServers')}>
+            {tr('addServerHint')}
           </Empty>
         </Card>
       ) : (
@@ -556,44 +627,47 @@ export function Mcp() {
               actions={(
                 <div className="row wrap" style={{ gap: 6 }}>
                   <Badge tone="info">{TRANSPORT_LABEL[s.transport]}</Badge>
-                  <Badge tone="muted">{SOURCE_LABEL[s.source]}{s.extension ? ` · ${s.extension}` : ''}</Badge>
-                  <Badge tone={s.enabled ? 'ok' : 'muted'} dot>{s.enabled ? '已启用' : '已停用'}</Badge>
+                  <Badge tone="muted">{sourceLabel(s.source)}{s.extension ? ` · ${s.extension}` : ''}</Badge>
+                  <Badge tone={s.enabled ? 'ok' : 'muted'} dot>{s.enabled ? tr('enabled') : tr('disabled')}</Badge>
                 </div>
               )}
             >
               <div className="badge-row" style={{ flexWrap: 'wrap', marginBottom: 10 }}>
                 <Plug size={13} className="muted" />
-                <span className="muted small">受众：{s.audience.map(a => AUDIENCE_LABEL[a]).join(' / ')}</span>
-                <span className="muted small">· 空间：{s.spaces.length ? s.spaces.map(spaceName).join('、') : '全部'}</span>
-                {s.headerKeys.length > 0 && <Badge tone="muted">Headers: {s.headerKeys.join(', ')}</Badge>}
-                {s.envKeys.length > 0 && <Badge tone="muted">Env: {s.envKeys.join(', ')}</Badge>}
+                <span className="muted small">{tr('serverAudience', { audience: s.audience.map(a => AUDIENCE_LABEL[a]).join(' / ') })}</span>
+                <span className="muted small">· {tr('serverSources', { sources: s.sources
+                  ? joinList(s.sources.map(sourceLabelForTask)) || tr('sourceInvalid') : tr('sourceDefault') })}</span>
+                <span className="muted small">· {tr('serverSpaces', { spaces: s.spaces.length ? joinList(s.spaces.map(spaceName)) : tr('all') })}</span>
+                {s.headerKeys.length > 0 && <Badge tone="muted">{tr('serverHeaders', { keys: joinList(s.headerKeys) })}</Badge>}
+                {s.envKeys.length > 0 && <Badge tone="muted">{tr('serverEnv', { keys: joinList(s.envKeys) })}</Badge>}
               </div>
 
               {s.shadows && (
-                <Note tone="warn">此配置优先于 {SOURCE_LABEL[s.shadows]} 中的同名服务。停用时两者都不挂载，删除此配置后会恢复下层服务。</Note>
+                <Note tone="warn">{tr('shadowedServer', { source: sourceLabel(s.shadows) })}</Note>
               )}
               {s.enabled && harnesses.length > 0 && (
                 <p className="small muted">
-                  支持该协议的执行器 · {harnesses.filter(h => h.transports.includes(s.transport)).map(h => h.id === 'pi' ? h.label + '（命令行桥接）' : h.label).join('、') || '暂无'}
+                  {tr('supportedHarnesses', { names: joinList(harnesses.filter(h => h.transports.includes(s.transport))
+                    .map(h => h.id === 'pi' ? tr('viaCli', { name: h.label }) : harnessLabel(h.label))) || tr('none') })}
                 </p>
               )}
               {s.enabled && s.url && !s.proxyDeclared && (
-                <Note tone="warn">只读容器代理配置中未找到这个端点。请核对出口规则，保存服务不会自动开放网络权限。</Note>
+                <Note tone="warn">{tr('missingEgress')}</Note>
               )}
               <div className="button-row">
                 <Button small variant="secondary" busy={testingName === s.name} onClick={() => void handleTest(s.name)}>
-                  <Play size={13} />{s.transport === 'stdio' ? '检查配置' : '测试握手'}
+                  <Play size={13} />{s.transport === 'stdio' ? tr('checkConfig') : tr('testHandshake')}
                 </Button>
                 {s.editable && (
                   <>
                     <Button small variant="secondary" onClick={() => void handleToggle(s)}>
-                      {s.enabled ? '停用' : '启用'}
+                      {s.enabled ? tr('disable') : tr('enable')}
                     </Button>
                     <Button small variant="secondary" onClick={() => setEditing(s)}>
-                      <Pencil size={13} />编辑
+                      <Pencil size={13} />{tr('edit')}
                     </Button>
                     <Button small variant="ghost" onClick={() => void handleDelete(s)}>
-                      <Trash2 size={13} />删除
+                      <Trash2 size={13} />{tr('remove')}
                     </Button>
                   </>
                 )}
@@ -611,13 +685,13 @@ export function Mcp() {
           existing={servers}
           spaces={spaces.filter(s => s.kind !== 'shared')}
           onClose={() => setEditing(undefined)}
-          onSaved={next => syncSaved(next, editing ? '已更新 MCP 服务' : '已添加 MCP 服务')}
+          onSaved={next => syncSaved(next, { key: editing ? 'serverUpdated' : 'serverAdded' })}
         />
       )}
       {importing && (
         <McpImportDialog
           onClose={() => setImporting(false)}
-          onImported={(next, results) => { syncSaved(next); setImportResults(results); }}
+          onImported={(next, results) => { syncSaved(next); setImportOutcome(results); }}
         />
       )}
     </>

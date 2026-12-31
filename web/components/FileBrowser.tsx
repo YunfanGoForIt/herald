@@ -6,6 +6,10 @@ import { api } from '../api';
 import { bytes } from '../format';
 import { useAsync } from '../hooks';
 import { ErrorNote, Loading } from './ui';
+import { createTranslator } from '../i18n';
+import catalog from '../locales/work';
+
+const tr = createTranslator(catalog);
 
 /** Browse the scene's work directory and download files. Loads only when rendered. */
 export function FileBrowser({ space }: { space: string }) {
@@ -14,8 +18,8 @@ export function FileBrowser({ space }: { space: string }) {
   const [mine, setMine] = useState(separate);
   return <>
     {separate && <div className="button-row">
-      <button className="link" aria-pressed={mine} onClick={() => setMine(true)}>我的文件</button>
-      <button className="link" aria-pressed={!mine} onClick={() => setMine(false)}>空间共享文件</button>
+      <button className="link" aria-pressed={mine} onClick={() => setMine(true)}>{tr('myFiles')}</button>
+      <button className="link" aria-pressed={!mine} onClick={() => setMine(false)}>{tr('sharedFiles')}</button>
     </div>}
     <Directory key={space + ':' + mine} space={space} mine={mine} />
   </>;
@@ -29,7 +33,7 @@ function Directory({space, mine}: {space: string; mine: boolean}) {
   return (
     <div className="files">
       <div className="files-path">
-        <button type="button" className="link" onClick={() => setPath('.')}>{mine ? '我的文件' : '空间根目录'}</button>
+        <button type="button" className="link" onClick={() => setPath('.')}>{mine ? tr('myFiles') : tr('spaceRoot')}</button>
         {parts.map((p, i) => (
           <span key={i}>
             <ChevronRight size={12} />
@@ -43,7 +47,7 @@ function Directory({space, mine}: {space: string; mine: boolean}) {
         {path !== '.' && (
           <button type="button" className="file" onClick={up}>
             <CornerLeftUp size={15} />
-            <span>上级目录</span>
+            <span>{tr('parentFolder')}</span>
           </button>
         )}
         {data?.map(f =>
@@ -53,7 +57,7 @@ function Directory({space, mine}: {space: string; mine: boolean}) {
               <span>{f.name}</span>
             </button>
           ) : (
-            <a className="file" key={f.name} href={api.fileUrl(space, `${path}/${f.name}`, mine)} download>
+            <a className="file" key={f.name} aria-label={tr('download', { name: f.name })} href={api.fileUrl(space, `${path}/${f.name}`, mine)} download>
               <FileText size={15} />
               <span>{f.name}</span>
               <small className="muted">{bytes(f.size)}</small>
@@ -61,7 +65,7 @@ function Directory({space, mine}: {space: string; mine: boolean}) {
             </a>
           ),
         )}
-        {data && !data.length && <p className="muted small">此目录为空。</p>}
+        {data && !data.length && <p className="muted small">{tr('emptyFolder')}</p>}
       </div>
     </div>
   );

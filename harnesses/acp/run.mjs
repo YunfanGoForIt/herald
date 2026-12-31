@@ -97,7 +97,7 @@ export async function runMain({worker = '/opt/worker', session = '/session', tmp
    body: body ? JSON.stringify(body) : undefined,
   });
   const d = await r.json();
-  if (!r.ok) throw new Error(d.error || '控制服务请求失败');
+  if (!r.ok) throw new Error(d.error || (task.locale === 'en' ? `Control service request failed` : '控制服务请求失败'));
   return d;
  };
  const checkpoint = (kind, text) => call('/checkpoint', {executor: 'acp', kind, text}).catch(() => {});
@@ -113,11 +113,11 @@ export async function runMain({worker = '/opt/worker', session = '/session', tmp
   continuity: `${session}/continuity.json`, guides: task.guides, knowledge: task.knowledge,
  }, null, 2));
  writeFileSync(`${session}/continuity.json`, JSON.stringify(task.continuity || {}, null, 2));
- if (!existsSync(`${session}/notes.md`)) writeFileSync(`${session}/notes.md`, '# 会话笔记\n\n');
+ if (!existsSync(`${session}/notes.md`)) writeFileSync(`${session}/notes.md`, (task.locale === 'en' ? `# Session notes\n\n` : '# 会话笔记\n\n'));
 
  const command = process.env.HERALD_ACP_BIN || task.command;
  if (!command) {
-  await call('/failure', {error: 'ACP 执行器缺少 command 配置'});
+  await call('/failure', {error: (task.locale === 'en' ? `ACP configuration requires a command.` : 'ACP 执行器缺少 command 配置')});
   process.exitCode = 1;
   return;
  }
@@ -184,7 +184,7 @@ export async function runMain({worker = '/opt/worker', session = '/session', tmp
  });
 
  try {
-  await client.initialize({name: 'herald', version: '0.2.1'});
+  await client.initialize({name: 'herald', version: '0.2.2'});
   if (savedSession) {
    try {
     await client.loadSession({sessionId: savedSession, cwd: workspace, mcpServers});
@@ -204,8 +204,8 @@ export async function runMain({worker = '/opt/worker', session = '/session', tmp
   if (stopping) {
    process.exitCode = 1;
   } else if (!text) {
-   const tail = redact(stderr || '没有输出').slice(-1200);
-   await call('/failure', {error: `ACP 执行器未返回答复：${tail}`});
+   const tail = redact(stderr || (task.locale === 'en' ? `No output` : '没有输出')).slice(-1200);
+   await call('/failure', {error: (task.locale === 'en' ? `ACP returned no reply: ${tail}` : `ACP 执行器未返回答复：${tail}`)});
    process.exitCode = 1;
   } else {
    saveSessionId(sessionFile, activeSessionId);

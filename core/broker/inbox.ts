@@ -1,3 +1,4 @@
+import {localeForOrigin, localeForTask, t as tr, translate} from '../i18n/server.ts';
 import {answeredOrigin} from '../access/authority.ts';
 // Owner inbox routing, question/request announcements, request expiry sweep, and answer handling.
 // Split out from core/broker/desk.ts (which re-exports everything here).
@@ -18,7 +19,7 @@ const short = (s: any, n: number) => {
 };
 
 /** Who changed a value, for the event log: the owner, or the main-company member whose task it is (runtime sets configBy). */
-export const changedBy = (w: any) => w?.task?.configBy ? `成员 ${w.task.configBy} ` : '本人';
+export const changedBy = (w: any) => w?.task?.configBy ? tr("Member {first} ", "成员 {first} ", {first: w.task.configBy}) : tr("Owner", "本人");
 
 /** A company bot that can message the owner directly (Channel.ownerDM), other than the supervisor. */
 function companyBot(b?: {space: string, kind: string, config: any} | null) {
@@ -61,11 +62,12 @@ export function ownerInboxVia(via: string) {
 /** A task's blocking question (herald-tool question) also goes to the owner's chat; replying to it answers it. */
 export function announceQuestion(task: any, questionId: string, body: any) {
  const to = ownerInboxFor(task);
+ const locale = localeForOrigin(to);
  const text = typeof body === 'string' ? body : String(body?.question || body?.text || JSON.stringify(body));
- const instructions = origin(task).test ? `问题编号 ${questionId}，可在任务详情中作答。` : '直接回复本条即可，任务会拿到你的回答接着做。';
+ const instructions = origin(task).test ? translate(locale, "Question {questionId}. You can answer on the task page.", "问题编号 {questionId}，可在任务详情中作答。", {questionId}) : translate(locale, "Reply to this message to continue the task.", "直接回复本条即可，任务会拿到你的回答接着做。");
  enqueue(
   to,
-  `${AGENT} 在等你回答（任务「${short(task.title, 40)}」，${task.space_id}）：\n${text.slice(0, 2500)}\n\n${instructions}`,
+  translate(locale, "{AGENT} needs your answer for “{second}” in {space_id}.\n{fourth}\n\n{instructions}", "{AGENT} 在等你回答（任务「{second}」，{space_id}）：\n{fourth}\n\n{instructions}", {AGENT, second: short(task.title, 40), space_id: task.space_id, fourth: text.slice(0, 2500), instructions}),
   {taskId: task.id, kind: 'ask', ref: questionId},
  );
 }
@@ -74,7 +76,8 @@ export function announceQuestion(task: any, questionId: string, body: any) {
 export function announceRequest(taskId: string, who: string, where: string, text: string, fallback?: {space: string, kind: string, config: any} | null) {
  const to = ownerInbox(fallback);
  if (!to) return;
- const body = `${who} 在「${where}」请求：\n${text.slice(0, 1500)}\n\n回复本条「批准」或「拒绝」。任务 ${taskId.slice(0, 8)}`;
+ const locale = localeForOrigin(to);
+ const body = translate(locale, "{who} sent a request in “{where}”\n{third}\n\nReply “approve” or “reject” to this message. Task {fourth}", "{who} 在「{where}」请求：\n{third}\n\n回复本条「批准」或「拒绝」。任务 {fourth}", {who, where, third: text.slice(0, 1500), fourth: taskId.slice(0, 8)});
  enqueue(to, body, {taskId, kind: 'approval', ref: taskId});
 }
 
@@ -83,7 +86,7 @@ export function announceRequest(taskId: string, who: string, where: string, text
 export async function startGranted(taskId: string, space: string) {
  const g = grantRequest(taskId);
  if (!g) return '';
- event('approval', `按预先授权「${g.name}」直接批准了请求`, space, taskId);
+ event('approval', tr("Approved under standing grant “{name}”.", "按预先授权「{name}」直接批准了请求", {name: g.name}), space, taskId);
  await spaceInit(space);
  return g.name;
 }
@@ -100,12 +103,12 @@ export function sweepRequests() {
  }
 }
 function expireRequest(t: any) {
- db.prepare("UPDATE tasks SET status='cancelled',error=?,updated=? WHERE id=? AND status='awaiting_approval'").run('两天内没有得到批准，已自动关闭', now(), t.id);
- event('task', '请求两天内没有得到批准，已自动关闭', t.space_id, t.id);
+ db.prepare("UPDATE tasks SET status='cancelled',error=?,updated=? WHERE id=? AND status='awaiting_approval'").run(translate(localeForTask(t), "Automatically closed after two days without approval.", "两天内没有得到批准，已自动关闭"), now(), t.id);
+ event('task', translate(localeForTask(t), "The request was closed after two days without approval.", "请求两天内没有得到批准，已自动关闭"), t.space_id, t.id);
  const o = origin(t);
  // Only notify the requester of expiry in a direct conversation.
  if (!o.chatId || o.test || o.isOwner || !o.isPrivate) return;
- enqueue(o, `这项请求暂时没有处理，已关闭：「${short(t.title, 40)}」。还需要的话请再说一声。`, {taskId: null, kind: 'notice'});
+ enqueue(o, translate(localeForOrigin(o,t.space_id), "“{first}” was closed without action. Send the request again if you still need it.", "这项请求暂时没有处理，已关闭：「{first}」。还需要的话请再说一声。", {first: short(t.title, 40)}), {taskId: null, kind: 'notice'});
 }
 
 /** An answer provides context only. Approval is a separate decision on a pending request. */
@@ -114,25 +117,25 @@ export function recordAnswer(q: {id: string, task_id: string}, answer: string) {
  try {
   const result = db.prepare('UPDATE questions SET answer=? WHERE id=? AND task_id=? AND answer IS NULL')
    .run(answer.slice(0, 10000), q.id, q.task_id);
-  if (!result.changes) throw fail('这个问题已经回答过了', 409);
+  if (!result.changes) throw fail(tr("This question already has an answer.", "这个问题已经回答过了"), 409);
   const task = db.prepare('SELECT space_id,mode,approved,origin FROM tasks WHERE id=?').get(q.task_id);
-  if (!task) throw fail('任务不存在', 404);
+  if (!task) throw fail(tr("Task not found.", "任务不存在"), 404);
   db.prepare('UPDATE tasks SET origin=? WHERE id=?').run(JSON.stringify(answeredOrigin(task)), q.task_id);
   db.exec('RELEASE question_answer');
  } catch (err) {
   db.exec('ROLLBACK TO question_answer; RELEASE question_answer');
   throw err;
  }
- event('answer', '本人已回复任务问题', null, q.task_id);
+ event('answer', tr("The owner answered the task question.", "本人已回复任务问题"), null, q.task_id);
 }
 
 export function answerQuestion(id: string, answer: string) {
- if (!id) throw fail('缺少问题编号');
+ if (!id) throw fail(tr("Question ID required.", "缺少问题编号"));
  let q: any = db.prepare('SELECT * FROM questions WHERE id=?').get(id);
  if (!q) {
   const matches = db.prepare('SELECT * FROM questions WHERE instr(id,?)=1 LIMIT 2').all(id);
-  if (!matches.length) throw fail('没有这个问题', 404);
-  if (matches.length > 1) throw fail('前缀对应多个问题，请多给几位', 409);
+  if (!matches.length) throw fail(tr("Question not found.", "没有这个问题"), 404);
+  if (matches.length > 1) throw fail(tr("This prefix matches several questions. Enter more characters.", "前缀对应多个问题，请多给几位"), 409);
   q = matches[0];
  }
  recordAnswer(q, answer);

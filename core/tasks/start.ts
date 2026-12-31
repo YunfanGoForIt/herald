@@ -1,3 +1,4 @@
+import {withLocale,t as tr,taskLanguages} from '../i18n/server.ts';
 import {teamContext} from '../team/context.ts';
 import {requireCurrentMembership} from '../team/policy.ts';
 import {effectiveTask} from '../access/authority.ts';
@@ -50,7 +51,13 @@ export async function startTask(space:string,t:any){
 }
 
 export async function startTaskInner(space:string,t:any){
- t=effectiveTask(t);
+ const task=effectiveTask(t);
+ const {locale,replyLocale}=taskLanguages(task);
+ return withLocale(locale,()=>startLocalized(space,task,locale,replyLocale));
+}
+
+async function startLocalized(space:string,t:any,locale:import('../i18n/shared.ts').Locale,replyLocale?:import('../i18n/shared.ts').Locale){
+
  const origin=JSON.parse(t.origin);
  const memberRequest=origin.platform==='web'||origin.teamAdmission||origin.teamUserId||origin.globalGroup;
  function admitted(){
@@ -62,7 +69,7 @@ export async function startTaskInner(space:string,t:any){
   }catch(error:any){
    if(error.statusCode!==403)throw error;
    const cancelled=db.prepare("UPDATE tasks SET status='cancelled',next_wake=NULL,pending_schedule=NULL,error=?,updated=? WHERE id=? AND status IN ('queued','scheduled','running')").run(error.message,now(),t.id);
-   if(cancelled.changes)event('task','成员授权已变更，任务已取消',space,t.id);
+   if(cancelled.changes)event('task',tr('Task cancelled after a membership change.','成员授权已变更，任务已取消'),space,t.id);
    return false;
   }
  }
@@ -81,7 +88,7 @@ export async function startTaskInner(space:string,t:any){
   return false;
  }
  if(!h||pick.problem){
-  const error=pick.problem||'没有可用的执行器';
+  const error=pick.problem||tr('No harness is available.','没有可用的执行器');
   db.prepare("UPDATE tasks SET status='blocked',error=?,updated=? WHERE id=?").run(error,now(),t.id);
   event('blocked',error,space,t.id);
   return false;
@@ -126,7 +133,7 @@ export async function startTaskInner(space:string,t:any){
    // The owner's own authorised work may get the owner-write proxy instead (profile.network.ownerWrite, egress.ts).
    ...egressArgs(guest,await ownerWriteProxy(t,name)),
    // The deployment profile (owner, time zone, …) for the rules and tools inside the container.
-   '-e',`HERALD_PROFILE=${profileEnv().HERALD_PROFILE}`,'-e',`TZ=${TZ}`,...scratch,
+   '-e',`HERALD_PROFILE=${profileEnv(locale,replyLocale).HERALD_PROFILE}`,'-e',`TZ=${TZ}`,...scratch,
    // Package caches shared within the space's pool (dep-cache.ts), after the work scratch's cache variables.
    ...depCacheArgs(space),
    // Repos cloned by the git helper (uid 10003) live in the session; trust them for the agent's own git commands.
@@ -203,7 +210,7 @@ export async function startTaskInner(space:string,t:any){
   if(deadline!==null)cliTimer=armCliLimit(t.id,space,attempt,deadline);
   if(!t.attempts&&t.mode!=='distill')noticeSiblings(t,origin);
   const images=await preloadAttachments(t,origin,home).catch(error=>{
-   if(origin.webImages?.length)throw new Error('无法加载本轮上传的图片，请重新上传',{cause:error});
+   if(origin.webImages?.length)throw new Error(tr('Could not load uploaded images. Upload them again.','无法加载本轮上传的图片，请重新上传'),{cause:error});
    return [] as string[];
   });
   const knowledge=kbOverview(libraryAs).filter((d:any)=>d.space_id!=='private'||privateLibrary);
@@ -215,16 +222,17 @@ export async function startTaskInner(space:string,t:any){
   // What the rules and extension prompt hooks see (worker/policy.mjs builds the system prompt from the same fields).
   const member=memberConfig(t);
   const team=teamContext(t);
-  const promptTask={space,mode:t.mode,executor,team,requestSource:team.source,authority:team.authority,audience:taskAudience(t),ownerControl:ownerSpoke(t),ownerApproved:ownerApproved(t),memberConfig:member,memberValues:member?memberValueText():'',chat};
+  const promptTask={locale,replyLocale,space,mode:t.mode,executor,team,requestSource:team.source,authority:team.authority,audience:taskAudience(t),ownerControl:ownerSpoke(t),ownerApproved:ownerApproved(t),memberConfig:member,memberValues:member?memberValueText():'',chat};
   const memoryDir=memoryDirFor(t);
   try{snapshotMemory(memoryDir,t.id);}catch(e:any){console.error('[memory snapshot]',String(e?.message||e).slice(0,200));}
   // Once per conversation (its first turn): resumed turns already have it, and it is up to 25k characters.
   const kept=!h.nativeMemory&&fresh?memoryIndex(memoryDir):'';
-  const keptNote=kept?`【你的长期记忆（MEMORY.md，只读）】\n${kept}`:'';
+  const keptNote=kept?tr('Long-term memory (MEMORY.md, read only)\n{kept}','【你的长期记忆（MEMORY.md，只读）】\n{kept}',{kept}):'';
   const note=[turnNote({...promptTask,extensionTurn:promptText('turn',promptTask)}),memoryNote(t,fresh),keptNote].filter(Boolean).join('\n\n');
   const choice=modelChoice(executor,t,origin,sessionKey,forkFrom,role,pick.profile);
   const runnerOptions=h.input?.(t,space,pick.protocol)||{};
   input={
+   locale,replyLocale,
    id:t.id,
    space,
    mode:t.mode,
@@ -244,7 +252,7 @@ export async function startTaskInner(space:string,t:any){
    images,
    prompt:(h.handoff!==false&&!h.hasSession(home,sessionKey,sessionScope)?handoff(t,executor):'')
     +buildPrompt(t,note)
-    +(images.length?`\n\n【消息里的图片】已下载：${images.join('、')}。用 view_image 查看。`:''),
+    +(images.length?tr('\n\nDownloaded images: {files}. Use view_image to inspect them.','\n\n【消息里的图片】已下载：{files}。用 view_image 查看。',{files:images.join(locale==='en'?', ':'、')}):''),
    ...(pick.profile?{...runnerOptions,...choice,sessionScope}:{...choice,...runnerOptions}),
    maxOutputTokens:st.maxOutputTokens,
    mcpServers:mcpServersFor(t,h.mcpTransports ?? []),
@@ -265,13 +273,13 @@ export async function startTaskInner(space:string,t:any){
    const prep=spawn('docker',['exec','-i',name,'node','/opt/worker/prepare.mjs'],{stdio:['pipe','ignore','pipe']});
    prep.stdin.end(JSON.stringify(input));
    prep.on('error',reject);
-   prep.on('close',code=>code===0?resolve():reject(new Error('Claude 工作目录准备失败')));
+   prep.on('close',code=>code===0?resolve():reject(new Error(tr('Could not prepare the Claude workspace.','Claude 工作目录准备失败'))));
   });
   // Membership may have changed during attachment loading or container setup.
   if(!admitted()){await discard();return false;}
  }catch(e:any){
   console.error('[startTask]',t.id,String(e?.message||e).slice(0,300));
-  return abandon(h.launch.where==='host'?`${h.label} 工具容器准备失败`:'执行容器启动失败');
+  return abandon(h.launch.where==='host'?tr('Could not prepare the {label} tool container.','{label} 工具容器准备失败',{label:h.label}):tr('The task container failed to start.','执行容器启动失败'));
  }
  // Cancelled or paused while the container was being prepared.
  if((db.prepare('SELECT status FROM tasks WHERE id=?').get(t.id) as any)?.status!=='running'){await discard();return false;}
@@ -282,19 +290,19 @@ export async function startTaskInner(space:string,t:any){
   }catch(e:any){
    console.error('[startTask]',t.id,String(e?.message||e).slice(0,300));
    rmSync(join(home,INPUT_FILE),{force:true});
-   return abandon('执行容器启动失败');
+   return abandon(tr('The task container failed to start.','执行容器启动失败'));
   }
   const w=watchContainer(name,{executor,taskId:t.id,attempt,sessionKey,space,background:t.mode==='distill'});
   w.cliTimer=cliTimer;
   running.set(t.id,w);
   w.on('close',(code:any,tail:string)=>driverExited(t.id,space,w,code,String(tail||'').replaceAll(token,'[redacted]')));
   saveCheckpoint(t.id,executor,'start',input.prompt);
-  event('running','已启动隔离执行容器',space,t.id);
+  event('running',tr('Task container started.','已启动隔离执行容器'),space,t.id);
   return true;
  }
  const driverArgs = [h.launch.driver];
  if (h.dir !== resolve('harnesses',h.id)) driverArgs.unshift('--import',new URL('../sdk/register.ts',import.meta.url).href);
- const p:any=spawn('/usr/local/bin/node',driverArgs,{detached:true,env:{...process.env,...profileEnv()},stdio:['pipe','pipe','pipe']});
+ const p:any=spawn('/usr/local/bin/node',driverArgs,{detached:true,env:{...process.env,...profileEnv(locale,replyLocale)},stdio:['pipe','pipe','pipe']});
  p.executor=executor;
  p.taskId=t.id;
  p.attempt=attempt;
@@ -308,10 +316,10 @@ export async function startTaskInner(space:string,t:any){
  const keepTail=(b:any)=>{tail=(tail+b.toString()).slice(-TAIL_CHARS);};
  p.stdout.on('data',keepTail);
  p.stderr.on('data',keepTail);
- p.on('error',()=>event('error','执行容器启动失败',space,t.id));
+ p.on('error',()=>event('error',tr('The task container failed to start.','执行容器启动失败'),space,t.id));
  p.cliTimer=cliTimer;
  p.on('close',(code:any)=>driverExited(t.id,space,p,code,tail.replaceAll(token,'[redacted]')));
  p.stdin.end(JSON.stringify(input));
- event('running','已启动隔离执行容器',space,t.id);
+ event('running',tr('Task container started.','已启动隔离执行容器'),space,t.id);
  return true;
 }

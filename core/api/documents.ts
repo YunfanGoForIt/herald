@@ -3,6 +3,7 @@ import {z} from 'zod';
 import {db} from '../store.ts';
 import {kbWrite} from '../knowledge/kb.ts';
 import {requireSpaceAccess} from '../auth/guard.ts';
+import {t} from '../i18n/server.ts';
 
 import type {FastifyInstance} from 'fastify';
 const fail = (message: string, statusCode: number) => Object.assign(new Error(message), {statusCode});
@@ -22,7 +23,7 @@ const docSchema = z.object({
  spaceId: z.string(),
  title: z.string().trim().min(1).max(150),
  body: z.string().max(200000),
- source: z.string().max(2000).default('看板'),
+ source: z.string().max(2000).default(() => t('Dashboard', '看板')),
  summary: z.string().max(500).optional(),
  tags: z.union([z.string().max(500), z.array(z.string().max(60)).max(30)]).optional(),
 });

@@ -24,6 +24,7 @@
   "agent": {"name": "Herald"},
   "owner": {"name": "Alex", "nickname": ""},
   "timezone": {"id": "UTC", "label": "UTC"},
+  "defaultLocale": "en",
   "language": "English",
   "publicUrl": "https://agent.example.com",
   "github": {"account": "your-github-login", "orgs": ["your-org"]},
@@ -37,13 +38,32 @@
 | 字段 | 默认值 | 说明 |
 |---|---|---|
 | `agent.name` | `Herald` | 智能体的名字：自我介绍、消息署名、群里被提到时识别；也是动态验证码的发行方名称。 |
-| `owner.name` | `主人` | 提示词、私信和审批请求里对主人的称呼。 |
+| `owner.name` | `Owner` | 提示词、私信和审批请求里对主人的称呼。 |
 | `owner.nickname` | `""` | 主人的另一个称呼，提示词里写成 `name（nickname）`。 |
 | `owner.aliases` | `[]` | 别人称呼主人的其他方式（拼音、缩写）。和智能体名、`owner.name`、`owner.nickname` 一起作为群里没 @ 时触发旁听的关键词。看板群协作设置里保存的值优先。 |
 | `timezone.id` | 主机时区 | IANA 时区名（如 `Asia/Tokyo`）。定时唤醒、每日简报、每晚快照和提示词里的「现在几点」都按它。 |
 | `timezone.label` | 同 `id` | 消息里对这个时区的叫法（如「东京时间」）。 |
-| `language` | `English` | 智能体默认的回复语言（对方用别的语言提问时仍按对方的语言答）。看板界面无论如何都是中文。 |
+| `defaultLocale` | `en` | 看板和系统消息的默认语言，可选 `en` 或 `zh-CN`。 |
+| `language` | `English` | 智能体默认的回复语言，可填写 `English` 或 `简体中文` 等语言名称。 |
 | `publicUrl` | `http://127.0.0.1:18760` | 看板的公网地址，不带结尾斜杠。用于飞书登录回调（`<publicUrl>/api/auth/feishu/callback`）、命令行的下载 / 安装 / 登录链接，以及消息里的链接。看板设置里保存的值优先。命令行安装要求它是 HTTPS（本机可以是 HTTP）。 |
+
+### 界面与回复语言
+
+登录页可以选择 **简体中文** 或 **English**。页面优先采用手动选择的语言，其次采用浏览器支持的首选语言，最后使用部署配置中的 `defaultLocale`。登录后，当前账号已保存的偏好优先。同一浏览器里的多个账号可以使用不同的界面语言。
+
+**回复语言**可以单独设置。例如，保持中文看板，让智能体在一个共享对话里用英文回答，其他对话继续自动选择语言。自动模式下，智能体会跟随本次提问的语言，难以判断时使用部署配置中的 `language`。切换界面语言会保留已有消息的原文。
+
+在网页会话中打开「对话设置 → 回复语言」即可修改后续回复的语言。共享对话中的设置对所有成员生效。选择「跟随默认设置」可清除会话偏好。
+
+智能体依次查找会话偏好、接收者的账号偏好、空间默认语言。聊天平台的群聊采用所在空间的设置，成员的私人偏好只影响个人回复。各层均未指定时，智能体跟随本次提问的语言。部署方可在 `config/profile.json` 的 `team.spaces.<空间 ID>.locale` 中设置初始值，看板保存的空间设置优先。
+
+看板通过以下接口保存偏好，调用时需要登录。语言值可以是 `en` 或 `zh-CN`，传入 `null` 可清除相应偏好。
+
+| 范围 | 请求 | 谁能修改 |
+|---|---|---|
+| 账号 | `PUT /api/me/locale`，请求体 `{"locale":"zh-CN","replyLocale":"en"}` | 当前登录用户。省略 `replyLocale` 可保留原回复设置。 |
+| 空间默认语言 | `PATCH /api/spaces/:space/locale`，请求体 `{"locale":"zh-CN"}` | 对该空间有写权限的所有者或管理员。 |
+| 网页会话 | `PATCH /api/chat/threads/:id`，请求体 `{"replyLocale":"en"}` | 私人会话的所有者或共享会话的管理者。主对话沿用上层设置。 |
 
 ### GitHub 与 GitLab
 

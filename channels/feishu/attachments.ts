@@ -13,7 +13,7 @@ const MAX_PER_KIND=6;
 // File names as stored: "[文件 名称 file_v3_…]" (pushed events) or "<file key="file_v3_…" name="名称"/>" (lark-cli, polled).
 function fileName(text:string,key:string){
  const esc=key.replace(/[-]/g,'\\-');
- const pushed=text.match(new RegExp(`\\[文件 (.+?) ${esc}\\]`))?.[1];
+ const pushed=text.match(new RegExp(`\\[(?:文件|File) (.+?) ${esc}\\]`))?.[1];
  const keyFirst=text.match(new RegExp(`<file[^>]*key="${esc}"[^>]*name="([^"]+)"`))?.[1];
  const nameFirst=text.match(new RegExp(`<file[^>]*name="([^"]+)"[^>]*key="${esc}"`))?.[1];
  return (pushed||keyFirst||nameFirst||'').trim();
