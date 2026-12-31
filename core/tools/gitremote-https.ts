@@ -93,6 +93,7 @@ export type HttpsJobSpec = {
  canUseAuth: boolean;
  githubToken: string | null;
  ttlMs: number;
+ authorized?: () => boolean;
 };
 
 type ActiveJob = {
@@ -103,6 +104,8 @@ type ActiveJob = {
  authenticated: boolean;
  expiresAt: number;
  expiryTimer: NodeJS.Timeout;
+ monitor?: NodeJS.Timeout;
+ current: () => boolean;
  controllers: Set<AbortController>;
 };
 
@@ -263,9 +266,11 @@ async function openUpstreamBound(
  req: http.IncomingMessage,
  authHeader: string | null,
  signal: AbortSignal,
+ current: () => boolean,
 ): Promise<{upReq: http.ClientRequest; upRes: http.IncomingMessage} | {denied: string}> {
  let target = initialUrl;
  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+  if (!current()) return {denied: 'Git authorization expired'};
   const {upReq, upRes} = await openUpstreamStream(
    target,
    method,
@@ -306,6 +311,7 @@ export async function startGitHttpsProxy(opts: GitHttpsProxyOptions): Promise<Gi
   if (!job) return;
   jobs.delete(jobToken);
   clearTimeout(job.expiryTimer);
+  clearInterval(job.monitor);
   for (const ac of job.controllers) {
    try { ac.abort(); } catch {}
   }
@@ -320,7 +326,7 @@ export async function startGitHttpsProxy(opts: GitHttpsProxyOptions): Promise<Gi
     continue;
    }
    if (job.tokenBuf.length === candidate.length && timingSafeEqual(job.tokenBuf, candidate)) {
-    return job;
+    return job.current() ? job : null;
    }
   }
   return null;
@@ -392,7 +398,7 @@ export async function startGitHttpsProxy(opts: GitHttpsProxyOptions): Promise<Gi
     method,
     req,
     shouldAuthFirst ? buildGithubAuthHeader(job.githubToken!) : null,
-    ac.signal,
+    ac.signal, job.current,
    );
 
    if ('denied' in opened) {
@@ -422,7 +428,7 @@ export async function startGitHttpsProxy(opts: GitHttpsProxyOptions): Promise<Gi
      method,
      req,
      buildGithubAuthHeader(job.githubToken),
-     ac.signal,
+     ac.signal, job.current,
     );
     if ('denied' in opened) {
      if (!res.headersSent && !ac.signal.aborted) {
@@ -498,7 +504,21 @@ export async function startGitHttpsProxy(opts: GitHttpsProxyOptions): Promise<Gi
    const ttl = Math.max(50, spec.ttlMs);
    const expiryTimer = setTimeout(() => revokeJob(jobToken), ttl);
    expiryTimer.unref();
+   const current=()=>{
+    const job=jobs.get(jobToken);
+    if (!job) return false;
+    try {
+     if (job.expiresAt>Date.now() && (!spec.authorized || spec.authorized())) return true;
+    } catch { /* Fail closed if access can no longer be established. */ }
+    revokeJob(jobToken);
+    return false;
+   };
+   // A streaming exchange may outlive the worker's membership or task attempt.
+   const monitor=spec.authorized ? setInterval(()=>{
+    if (jobs.get(jobToken)?.controllers.size) current();
+   },1000).unref() : undefined;
    jobs.set(jobToken, {
+    current,monitor,
     tokenBuf: Buffer.from(jobToken, 'utf8'),
     repo: spec.repo.toLowerCase(),
     canUseAuth: spec.canUseAuth,

@@ -53,12 +53,16 @@ function pktLine(str) {
 function createBareFixtureRepo(repoDir) {
  mkdirSync(repoDir, {recursive: true});
  execFileSync('git', ['init', '--bare', '-b', 'main', repoDir]);
+ execFileSync('git',['-C',repoDir,'config','uploadpack.allowFilter','true']);
+ execFileSync('git',['-C',repoDir,'config','uploadpack.allowAnySHA1InWant','true']);
  const seed = mkdtempSync(join(root, 'seed-'));
  execFileSync('git', ['init', '-b', 'main', seed]);
  execFileSync('git', ['-C', seed, 'config', 'user.email', 'test@example.com']);
  execFileSync('git', ['-C', seed, 'config', 'user.name', 'Tester']);
  writeFileSync(join(seed, 'README.md'), 'hello from fixture\n');
- execFileSync('git', ['-C', seed, 'add', 'README.md']);
+ mkdirSync(join(seed,'docs'));
+ writeFileSync(join(seed,'docs','guide.md'),'scoped checkout');
+ execFileSync('git', ['-C', seed, 'add', 'README.md','docs/guide.md']);
  execFileSync('git', ['-C', seed, 'commit', '-m', 'init']);
  execFileSync('git', ['-C', seed, 'push', repoDir, 'main']);
  rmSync(seed, {recursive: true, force: true});
@@ -223,7 +227,7 @@ after(async () => {
  rmSync(root, {recursive: true, force: true});
 });
 
-function runHelperFixture({action, repo, dest, ref = '', cmd, jobToken, tmpDir, targetProxy = proxy}) {
+function runHelperFixture({action, repo, dest, ref = '', paths = '', cmd, jobToken, tmpDir, targetProxy = proxy}) {
  const proxyOrigin = `http://${targetProxy.host}:${targetProxy.port}`;
  const url = `${proxyOrigin}/${repo}.git`;
  const credFile = join(tmpDir, 'cred');
@@ -243,7 +247,7 @@ function runHelperFixture({action, repo, dest, ref = '', cmd, jobToken, tmpDir, 
   REPO: repo,
   DEST: dest || '',
   REF: ref,
-  PATHS: '',
+  PATHS: paths,
  };
  const allEnvValues = Object.values(env).join('\n');
  assert.ok(!allEnvValues.includes(FAKE_HOST_TOKEN), 'real GitHub token must never appear in helper env');
@@ -729,4 +733,62 @@ test('sync honors the advertised branch and returns clone failures',async()=>{
    assert.equal(readFileSync(join(work,'checkout','README.md'),'utf8'),'hello from fixture\n');
   }
  } finally {lease.release();}
+});
+
+test('a filtered sparse clone can lazily fetch before restoring the canonical remote',async()=>{
+ const work=mkdtempSync(join(root,'sparse-'));
+ const lease=proxy.registerJob({repo:'alice/public-repo',canUseAuth:false,githubToken:null,ttlMs:30000});
+ const dest=join(work,'checkout');
+ try {
+  const result=await runHelperFixture({action:'clone',repo:'alice/public-repo',dest,paths:'docs',
+   cmd:['clone','--filter=blob:none','--no-checkout','--','__URL__',dest],jobToken:lease.jobToken,tmpDir:join(work,'client')});
+  assert.equal(result.code,0,result.out);
+  assert.equal(readFileSync(join(dest,'docs','guide.md'),'utf8'),'scoped checkout');
+  const remote=execFileSync('git',['-C',dest,'remote','get-url','origin'],{encoding:'utf8'});
+  assert.equal(remote.trim(),'https://github.com/alice/public-repo.git');
+ } finally {lease.release();}
+});
+
+test('a stopped worker loses an active ticket before the next request',async()=>{
+ const id='stopped-after-handshake';
+ const prev=process.env.HERALD_GIT_HTTPS;
+ process.env.HERALD_GIT_HTTPS='1';
+ setGitHttpsProxyForTests(proxy);
+ db.prepare(`INSERT INTO tasks(id,space_id,title,prompt,status,mode,origin,created,updated)
+  VALUES(?,'private','test','p','running','work','{"isOwner":true}',?,?)`).run(id,now(),now());
+ setGitHelperRunnerForTests(async input=>{
+  const options={headers:{authorization:'Basic '+Buffer.from('x-herald-job:'+input.stdinPayload).toString('base64')}};
+  const url=input.url+'/info/refs?service=git-upload-pack';
+  const response=await fetch(url,options);
+  assert.equal(response.status,200);
+  await response.arrayBuffer();
+  const before=upstreamRequests.length;
+  db.prepare("UPDATE tasks SET status='cancelled' WHERE id=?").run(id);
+  const stopped=await fetch(url,options);
+  assert.equal(stopped.status,403);
+  await stopped.arrayBuffer();
+  assert.equal(upstreamRequests.length,before);
+  assert.equal(proxy.activeJobCount(),0);
+  return {code:1,out:'task stopped'};
+ });
+ try {
+  const task=db.prepare('SELECT * FROM tasks WHERE id=?').get(id);
+  const r=await gitRemoteTool({task_id:id,space_id:'private',task},{host:'github',action:'ls-remote',repo:'alice/public-repo'});
+  assert.equal(r.exitCode,1);
+ } finally {
+  if(prev===undefined)delete process.env.HERALD_GIT_HTTPS;else process.env.HERALD_GIT_HTTPS=prev;
+  setGitHelperRunnerForTests(null);
+  setGitHttpsProxyForTests(null);
+ }
+});
+
+test('local checkout locking follows member and session mounts',async()=>{
+ const {checkoutLockKey}=await import('../core/tools/gitremote.ts');
+ const task=(userId,session_key)=>({id:session_key,session_key,space_id:'team',
+  origin:JSON.stringify({platform:'web',memberWorkspace:true,userId})});
+ const one=task('first','a'),two=task('second','b'),another=task('first','c');
+ const checkout='/workspace/repos/project';
+ assert.equal(checkoutLockKey(one,checkout),checkoutLockKey(another,'/workspace/repos/./project'));
+ assert.notEqual(checkoutLockKey(one,checkout),checkoutLockKey(two,checkout));
+ assert.notEqual(checkoutLockKey(one,'/session/git/project'),checkoutLockKey(another,'/session/git/project'));
 });

@@ -2,8 +2,7 @@ import {localeForUser, translate} from '../i18n/server.ts';
 import {requireWebTaskAccess} from '../auth/web-task.ts';
 import {requireConnection} from '../access/connections.ts';
 import {requireCurrentMembership} from '../team/policy.ts';
-import {taskOrigin} from '../access/authority.ts';
-import {authorizedWork} from '../access/authority.ts';
+import {authorizedWork,effectiveTask,taskOrigin} from '../access/authority.ts';
 // Git over SSH to the configured GitLab (profile.gitlab.host) and to GitHub, with explicit opt-in
 // streaming repo-scoped read-only HTTPS fallback for GitHub when SSH keys are absent.
 // Task containers have no route out, so forwarders on Herald's internal gateway mediate all git traffic.
@@ -40,6 +39,11 @@ const HOSTS:Record<string,{keys:string,port:number,alias:string,label:string}>={
 };
 // One git operation at a time per local repository (a second sync waits instead of writing alongside).
 const locks=new Map<string,Promise<unknown>>();
+// The same checkout may serve several remotes. Separate member mounts may use identical container paths.
+export function checkoutLockKey(task:any,dir:string) {
+ const [mount,...parts]=dir.slice(1).split('/');
+ return join(mount==='workspace'?workspaceOf(task):sessionHome(task),...parts);
+}
 const PROTECTED=/^(main|master|develop|release.*|prod.*|production|stable|hotfix.*)$/i;
 let httpsProxy:GitHttpsProxyHandle|null=null;
 let httpsStartupError:string|null=null;
@@ -168,8 +172,15 @@ if [ "$ACTION" = sync ]; then
 fi
 [ "$ACTION" = clone ] && mkdir -p "$(dirname "$DEST")"
 git "$@" || exit $?
-if [ "$ACTION" = clone ]; then ${normalizeRemote}; fi
-if [ "$ACTION" = clone ] && [ -n "$PATHS" ]; then cd "$DEST" && printf '%s\\n' "$PATHS" | git sparse-checkout set --cone --stdin && git checkout -q && echo "checked out: $(printf '%s ' $PATHS)"; fi`;
+if [ "$ACTION" = clone ]; then
+ # Partial clones may need the internal transport to fetch missing blobs.
+ status=0
+ if [ -n "$PATHS" ]; then
+  (cd "$DEST" && printf '%s\\n' "$PATHS" | git sparse-checkout set --cone --stdin && git checkout -q) || status=$?
+ fi
+ ${normalizeRemote}
+ exit "$status"
+fi`;
 }
 
 /** Re-loads the live task record (when present in DB) and verifies it is still actively running after waiting on a lock. */
@@ -185,7 +196,7 @@ function reloadActiveTask(w:any){
  requireConnection(live,origin);
  requireCurrentMembership(live,origin);
  if(origin.platform==='web')requireWebTaskAccess(live,origin);
- return live;
+ return effectiveTask(live);
 }
 
 export async function gitRemoteTool(w:any,b:any){
@@ -222,12 +233,18 @@ export async function gitRemoteTool(w:any,b:any){
  }
 
  const timeoutMs=Math.min(3600,Math.max(30,Number(b.timeoutSeconds)||900))*1000;
- const lockKey=action==='ls-remote'?null:`${host}:${w.task.space_id}:${dir.startsWith('/workspace')?'':sessionHome(w.task)}:${dir}`;
+ const lockKey=action==='ls-remote'?null:checkoutLockKey(w.task,dir);
  const previous=lockKey?locks.get(lockKey):undefined;
 
  const exec1=async ():Promise<{code:number,out:string,proxyOrigin:string,secrets:(string|null|undefined)[]}>=>{
   // Acquire the repo lock first, then recheck task status/authorization and issue a fresh short-lived job ticket.
   const liveTask=reloadActiveTask(w);
+  if (lockKey && checkoutLockKey(liveTask,dir)!==lockKey) {
+   throw Object.assign(new Error(translate(ownerLocale,'The checkout location changed.','工作目录已变化。')),{statusCode:409});
+  }
+  if (action!=='sync' && dir.startsWith('/workspace/') && liveTask.mode!=='work') {
+   throw Object.assign(new Error(translate(ownerLocale,'The workspace is now read-only.','当前工作区已变为只读。')),{statusCode:403});
+  }
   if (action==='push' && (!authorizedWork(liveTask) || (isProtected && !canPushProtectedBranch(liveTask,host))))
    throw Object.assign(new Error(translate(ownerLocale,'Push authorization changed.','推送授权已变化。')),{statusCode:403});
   let httpsLease:{jobToken:string,release:()=>void}|null=null;
@@ -248,6 +265,10 @@ export async function gitRemoteTool(w:any,b:any){
     repo,
     canUseAuth,
     githubToken,
+    authorized:()=>{
+     const current=reloadActiveTask(w);
+     return current.mode===liveTask.mode && (!lockKey || checkoutLockKey(current,dir)===lockKey) && (!canUseAuth || canReadPrivateGithubRepo(current,repoOwner));
+    },
     ttlMs:httpsTicketTtlOverrideMs??(timeoutMs+30_000),
    });
   }
