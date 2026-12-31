@@ -753,13 +753,13 @@ deploy/restart-safe.sh         # 等不能被打断的工作结束后重启
 
 扩展运行在主机上。任务容器里能跑什么由执行镜像（`image/`）决定；扩展只能用 `container` 加挂载、环境变量和 PATH。
 
-### 15.4 herald-devkit（可选）
+### 15.4 检查外部扩展
 
-herald-devkit 是一套独立的可选工具，不在本仓库里。如果你手上有它，它提供项目模板（工具、webhook 接收、MCP 桥接）、`herald-check`（清单与 `herald` 范围、只经 SDK、没有密钥、路由命名空间、能力行已定义、真实加载一次、和 `scripts/check` 一样的类型检查）和 `herald-dev`（在临时数据目录上起一个真实内核、把扩展复制进去，给测试提供测试任务、工具调用、MCP 调用、签名 webhook 推送和批准）。它做的事都可以按第 2 节和 [development.md](development.md) 手工完成。
+在宿主仓库运行 `node scripts/sdk.mjs init ../team-portal` 创建扩展。已有项目直接用 `node scripts/sdk.mjs check ../team-portal` 检查实际目录的清单、语法和类型。再将 `HERALD_EXTENSIONS` 指向同一目录，在隔离实例验证加载和投递。详见[开发指南](development.md)。
 
 ## 16. SDK 参考
 
-组件只引用 `../../core/sdk.ts`；在自己进程里运行的代码（执行器的主机驱动、登录助手）引用 `../../core/sdk-base.ts`。`core/` 里的其他东西都是内部实现。
+外部扩展使用 `@herald/sdk`，看板组件使用 `@herald/sdk/web`，宿主驱动使用 `@herald/sdk/driver`。运行时模块由宿主提供。
 
 ### 16.1 定义与类型
 

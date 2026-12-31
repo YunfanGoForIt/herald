@@ -753,13 +753,13 @@ Runtime imports resolve upward from the file's real directory:
 
 The extension runs on the host. What the task container can run is decided by the worker image (`image/`); an extension only adds mounts, environment and PATH (`container`).
 
-### 15.4 herald-devkit (optional)
+### 15.4 Checking an external extension
 
-herald-devkit is a separate, optional toolkit, not part of this repository. If you have it, it offers project templates (a tool, a webhook receiver, an MCP bridge), `herald-check` (manifest and `herald` range, SDK-only imports, no secrets, route namespaces, defined capabilities, a real load and the same type check as `scripts/check`) and `herald-dev` (starts a real kernel on a temporary data directory with your extension copied in, and gives tests a test task, tool calls, MCP calls, signed webhook posts and approvals). Everything it does can be done by hand as shown in section 2 and in [development.md](development.md#testing).
+Run `node scripts/sdk.mjs init ../team-portal` from the host checkout to create an extension. For an existing project, run `node scripts/sdk.mjs check ../team-portal` with its actual directory. The checker validates the manifest, syntax and types. Test loading and delivery in an isolated instance with `HERALD_EXTENSIONS` set to that same directory. See [Development](development.md).
 
 ## 16. SDK reference
 
-Components import only `../../core/sdk.ts`; code running in its own process (a harness's host driver, a login helper) imports `../../core/sdk-base.ts`. Everything else in `core/` is internal.
+External extensions use `@herald/sdk`, dashboard components use `@herald/sdk/web`, and host drivers use `@herald/sdk/driver`. The host supplies the runtime modules.
 
 ### 16.1 Definitions and types
 
