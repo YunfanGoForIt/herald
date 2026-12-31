@@ -3,7 +3,7 @@
 import {t as tr, getLocale, withLocale, localeForOrigin} from '../../core/sdk.ts';
 import {db, credential, event, now, seal, unseal, hash, isOwnerDestination, choiceKind, choicesOf, choiceState,
  currentChannelRecipient, parseCardValues, type ChannelContext} from '../../core/sdk.ts';
-import {cardLocale, closedCard, formName, richOf, settledCard, submittedCard, SETTLED_LABEL, TAP_PREFIX, MAX_REPLY_BUTTONS} from './cards.ts';
+import {cardLocale, closedCard, closureLabel, formName, richOf, settledCard, submittedCard, SETTLED_LABEL, TAP_PREFIX, MAX_REPLY_BUTTONS} from './cards.ts';
 
 db.exec(`CREATE TABLE IF NOT EXISTS feishu_card_taps(
  outbox TEXT PRIMARY KEY REFERENCES outbox(id) ON DELETE CASCADE, space TEXT, app TEXT, payload TEXT, retry_at INTEGER);
@@ -46,6 +46,7 @@ export function cardActions(space: string, appId: string, ctx: ChannelContext, s
       (origin.senderId || origin.openId) !== senderId) return error(tr('Only the recipient can use this card.','只有收到卡片的人可以操作'));
   const choices = choicesOf(o);
   const r = richOf(o);
+  if (o.card_closed && r) return redraw('info',closureLabel(o.card_closed),closedCard(r,o.card_closed));
   if (o.superseded_by && r) return redraw('info', tr('Use the latest card.','请使用最新卡片。'), closedCard(r));
   const identity = {messageId, chatId, senderId, tenantId, unionId};
   if (!choices.length && r?.form) {
@@ -92,8 +93,9 @@ export function cardActions(space: string, appId: string, ctx: ChannelContext, s
   try {
    const answer = await handle();
    db.prepare('UPDATE feishu_card_taps SET payload=NULL WHERE outbox=?').run(o.id);
-   if (o.card_scope && db.prepare('SELECT superseded_by FROM outbox WHERE id=?').get(o.id)?.superseded_by) {
-    return toast('info', tr('Use the latest card.','请使用最新卡片。'));
+   const latest=o.card_scope && db.prepare('SELECT superseded_by,card_closed FROM outbox WHERE id=?').get(o.id);
+   if (latest?.superseded_by || latest?.card_closed) {
+    return toast('info',latest.card_closed?closureLabel(latest.card_closed):tr('Use the latest card.','请使用最新卡片。'));
    }
    if (background && answer.card) {
     await patch(o.platform_message_id, answer.card.data).catch(() => event('error', tr('Action completed, but the card could not be refreshed.','卡片已处理，更新显示失败'), space));

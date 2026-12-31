@@ -13,7 +13,7 @@ process.env.HERALD_DATA = join(root, 'data');
 process.env.HERALD_KEY = join(root, 'key');
 process.env.HERALD_PROFILE = JSON.stringify({agent: {name: 'Helper'}, mode:'team', extensions: []});
 writeFileSync(process.env.HERALD_KEY, randomBytes(32), {mode: 0o600});
-const {db, now, saveCredential, restartConnectors, enqueue, record, defineExtension, supportsCard, parseCardValues, redrawSent} = await import('../core/sdk.ts');
+const {db, now, saveCredential, restartConnectors, enqueue, record, defineExtension, supportsCard, parseCardValues, redrawSent, closeCards} = await import('../core/sdk.ts');
 const {deliverOutbox} = await import('../core/conversation/connectors.ts');
 const {addChannel} = await import('../core/channel.ts');
 const {extensions} = await import('../core/extension-loader.ts');
@@ -446,6 +446,68 @@ test('replacement wins a pending redraw, and stale forms cannot submit or replay
  const latest = cardFor(row(replacement),origin).body.elements.at(-1).elements.at(-1).name;
  assert.equal((await tap(row(replacement).platform_message_id,{...action,name:latest})).toast.type,'success');
  assert.equal(forms.length,before+1);
+});
+
+test('explicit closure uses exact private delivery receipts and invalidates cached actions before editing',async()=>{
+ assert.ok(supportsCard('feishu','close'));
+ const rich={title:'Choose',buttons:[{label:'Yes',reply:'Yes'}]};
+ const sendTo=(to=origin,opts={})=>enqueue(to,'Choose',{kind:'notice',rich,cardIssuer:'survey',...opts});
+ const first=sendTo(), second=sendTo(), unrelated=sendTo(origin,{cardIssuer:'other'});
+ const foreign=sendTo({...origin,chatId:'foreign'});
+ const held=sendTo(origin,{hold:['policy']});
+ const later=sendTo(origin,{notBefore:'2099-01-01T00:00:00Z'});
+ await deliverOutbox();
+ const fallback=sendTo();
+ rejectCard=true;
+ try{await deliverOutbox();}finally{rejectCard=false;}
+ const target={origin,issuer:'survey',state:'expired',outboxIds:[second,first,first,held,later,foreign,unrelated,fallback]};
+ await assert.rejects(closeCards({...target,state:'custom'}),{statusCode:400});
+ assert.deepEqual((await closeCards({...target,spaceId:'elsewhere'})).closedIds,[]);
+ const count=messages.length;
+ const gate=Promise.withResolvers();
+ waitForPatch=gate.promise;
+ const pending=closeCards(target);
+ try{
+  for(const id of [first,second]) {
+   assert.equal(row(id).card_closed,'expired');
+   assert.equal(JSON.parse(row(id).rich).buttons,undefined);
+   const stale=await tap(row(id).platform_message_id,{value:{outbox:id,reply:0}});
+   assert.equal(stale.card.data.header.template,'grey');
+   assert.match(stale.toast.content,/expired|过期/);
+  }
+  for(const id of [held,later,foreign,unrelated,fallback]) assert.equal(row(id).card_closed,null);
+  assert.equal(messages.length,count);
+ }finally{waitForPatch=null;gate.resolve();}
+ assert.deepEqual(await pending,{closedIds:[first,second],patched:2,patchFailed:0});
+ assert.deepEqual((await closeCards(target)).closedIds,[]);
+ assert.equal(await redrawSent(first,rich,'Choose'),false);
+});
+
+test('failed redraw and queued form replay cannot revive closed cards or decide approvals',async()=>{
+ const id=enqueue(origin,'Feedback',{kind:'message',rich:survey});
+ const ref='protected-decision';
+ const protectedId=enqueue(origin,'Approve',{kind:'approval',ref,rich:survey});
+ await deliverOutbox();
+ const mid=row(id).platform_message_id;
+ const name=cardFor(row(id),origin).body.elements.at(-1).elements.at(-1).name;
+ const input={name,form_value:{note:'test'}};
+ const before=forms.length;
+ offline=true;
+ try{await tap(mid,input);}finally{offline=false;}
+ assert.ok(db.prepare('SELECT payload FROM feishu_card_taps WHERE outbox=?').get(id)?.payload);
+ failPatch=true;
+ try{
+  const result=await closeCards({origin,issuer:'survey',outboxIds:[id,protectedId],state:'cancelled'});
+  assert.deepEqual(result,{closedIds:[id],patched:0,patchFailed:1});
+ }finally{failPatch=false;}
+ assert.equal(row(protectedId).card_closed,null);
+ assert.equal(row(protectedId).ref,ref);
+ db.prepare('UPDATE feishu_card_taps SET retry_at=0 WHERE outbox=?').run(id);
+ await connect();
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(forms.length,before);
+ assert.equal(db.prepare('SELECT payload FROM feishu_card_taps WHERE outbox=?').get(id).payload,null);
+ assert.match((await tap(mid,input)).toast.content,/cancelled|取消/);
 });
 
 test('unsupported components, invalid defaults, oversized cards and explicit refusals use the supplied body',async()=>{

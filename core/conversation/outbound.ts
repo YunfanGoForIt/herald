@@ -218,20 +218,25 @@ type EnqueueOpts={taskId?:string|null,kind?:string,ref?:string|null,replyTo?:str
  /** For standalone reply buttons, the sending extension's name. Forms use form.extension. */
  cardIssuer?:string};
 
+export function cardDestination(o:any) {
+ const recipient = o.ownerDM ? o.openId : o.senderId;
+ if (!recipient || !o.isPrivate || (!o.chatId && !o.ownerDM)) return null;
+ // A direct message to the owner can be addressed by open ID or by the bot's private chat ID.
+ const owner = credential(o.configSpace,o.platform)?.ownerId === recipient;
+ return owner ? ['owner',recipient] : ['chat',o.chatId,recipient,o.teamUserId || null];
+}
+
 /** Scope only interactive private messages. Approvals, decisions and questions have their own lifecycles. */
 function cardScope(o:any, rich:RichMessage|undefined, opts:EnqueueOpts, task:any) {
- if (!rich?.supersedeKey || !o.isPrivate || !o.configSpace || !o.appId || opts.ref ||
+ if (!rich || !o.isPrivate || !o.configSpace || !o.appId || opts.ref ||
      !['result','notice','message'].includes(opts.kind || 'result') ||
-     !channelOf(o.platform)?.cards?.includes('supersede')) return null;
- const recipient = o.ownerDM ? o.openId : o.senderId;
- if (!recipient || (!o.chatId && !o.ownerDM)) return null;
+     !channelOf(o.platform)?.cards?.includes(rich.supersedeKey?'supersede':'close')) return null;
  const issuer = rich.form ? ['form',rich.form.extension]
   : !rich.buttons?.length ? null
   : opts.cardIssuer ? ['extension',opts.cardIssuer] : task ? ['task',task.id] : null;
- if (!issuer) return null;
- // A direct message to the owner can be addressed by open ID or by the bot's private chat ID.
- const owner = credential(o.configSpace,o.platform)?.ownerId === recipient;
- const destination = owner ? ['owner',recipient] : ['chat',o.chatId,recipient,o.teamUserId || null];
+ if (!issuer || (!rich.supersedeKey && issuer[0]==='task')) return null;
+ const destination=cardDestination(o);
+ if (!destination) return null;
  return JSON.stringify([o.configSpace,o.platform,o.appId,destination,task?.space_id || o.configSpace,issuer,rich.supersedeKey]);
 }
 

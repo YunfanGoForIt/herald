@@ -8,7 +8,7 @@
 // redrawn with the outcome. Only the owner may tap; a tap on a request already decided (typed, tapped or expired) only
 // redraws the card.
 // Entry points: cardFor (the card for one outbox row, or null), card-taps.ts (card.action.trigger), TAP_PREFIX.
-import {t as tr, getLocale, localeForOrigin, withLocale, hash, isOwnerDestination, choiceKind, choicesOf, localTime, type CardForm, type Choice, type ChoiceState, type RichMessage, type TimelineItem} from '../../core/sdk.ts';
+import {t as tr, getLocale, localeForOrigin, withLocale, hash, isOwnerDestination, choiceKind, choicesOf, localTime, type CardCloseState, type CardForm, type Choice, type ChoiceState, type RichMessage, type TimelineItem} from '../../core/sdk.ts';
 const TONE_TEMPLATE: Record<string, string> = {info: 'blue', decide: 'orange', done: 'green', fail: 'red', warn: 'yellow'};
 const SETTLED_TEMPLATE: Record<ChoiceState, string> = {open: 'orange', approved: 'green', rejected: 'grey', void: 'grey'};
 export const SETTLED_LABEL: Record<ChoiceState, string> = {
@@ -212,7 +212,7 @@ function renderFor(o:any,origin:any) {
  if (!r) return null;
  if (!forPeople(origin) && !(r.groupCard === true && origin?.chatId && !origin.isPrivate &&
      o.kind === 'message' && !r.form && !r.buttons?.length && !choicesOf(o).length)) return null;
- if (o.superseded_by) return closedCard(r);
+ if (o.superseded_by || o.card_closed) return closedCard(r,o.card_closed);
  const choices = isOwnerDestination(origin) ? choicesOf(o) : [];
  const formId = !choices.length && r.form ? o.id : undefined;
  const replies = (formId || choices.length ? [] : r.buttons || []).slice(0, MAX_REPLY_BUTTONS).map((b, i) => replyButton(b, i, o.id));
@@ -244,6 +244,14 @@ export function submittedCard(r: RichMessage, label: string) {
 }
 
 /** A stale client receives a compact, localized card without the previous actions. */
-export function closedCard(r: RichMessage) {
- return renderCard({title: r.title}, [], tr('Replaced by a newer card.','已由新卡片替代。'), 'grey');
+export function closureLabel(state?:CardCloseState) {
+ switch (state) {
+  case 'expired': return tr('This card has expired.','此卡片已过期。');
+  case 'cancelled': return tr('This card was cancelled.','此卡片已取消。');
+  case 'resolved': return tr('This card has been resolved.','此卡片已处理。');
+  default: return tr('Replaced by a newer card.','已由新卡片替代。');
+ }
+}
+export function closedCard(r: RichMessage,state?:CardCloseState) {
+ return renderCard({title: r.title}, [], closureLabel(state), 'grey');
 }
