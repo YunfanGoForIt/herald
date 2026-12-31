@@ -42,7 +42,7 @@ const {
  setGitHttpsTicketTtlForTests,
 } = await import('../core/tools/gitremote.ts');
 
-const FAKE_HOST_TOKEN = 'example-host-token';
+const FAKE_HOST_TOKEN = randomBytes(24).toString('hex');
 const EXPECTED_UPSTREAM_AUTH = 'Basic ' + Buffer.from(`x-access-token:${FAKE_HOST_TOKEN}`).toString('base64');
 
 function pktLine(str) {
@@ -71,7 +71,10 @@ function runGitUploadPack(repoDir, input, advertise = false) {
    if (err) reject(new Error(`upload-pack failed: ${stderr.toString()}`));
    else resolve(stdout);
   });
-  p.stdin.end(input || Buffer.alloc(0));
+  // An advertisement process may exit without reading stdin. Its exit status
+  // is authoritative for a peer closing the pipe after reading a complete RPC.
+  p.stdin.on('error',err=>{if (err.code!=='EPIPE') reject(err);});
+  p.stdin.end(input || undefined);
  });
 }
 
@@ -103,6 +106,10 @@ before(async () => {
    authorization: req.headers.authorization || null,
   });
 
+  if (url.pathname==='/alice/paused.git/info/refs') {
+   held.resolve();
+   return;
+  }
   // Slow streaming fixture for client disconnect / cancellation tests
   if (url.pathname === '/alice/slow-stream.git/git-upload-pack' && req.method === 'POST') {
    req.resume();
@@ -253,6 +260,7 @@ function runHelperFixture({action, repo, dest, ref = '', cmd, jobToken, tmpDir, 
     out: sanitizeHttpsGitOutput(`${stdout}${stderr ? '\n' + stderr : ''}`, proxyOrigin, [jobToken, FAKE_HOST_TOKEN]),
    });
   });
+  p.stdin.on('error',()=>p.kill());
   p.stdin.end(jobToken);
  });
 }
@@ -472,7 +480,6 @@ test('queued job waiting longer than initial ticket TTL gets a fresh post-lock t
  setGitHttpsTicketTtlForTests(250); // Short 250ms ticket TTL
  writeFileSync(join(process.env.HERALD_DATA, 'secrets', 'github-token'), FAKE_HOST_TOKEN, {mode: 0o600});
 
- const work = mkdtempSync(join(root, 'work-queue-'));
  const runOrder = [];
  let runnerCalls = 0;
 
@@ -491,16 +498,13 @@ test('queued job waiting longer than initial ticket TTL gets a fresh post-lock t
   runnerCalls++;
   const callNo = runnerCalls;
   runOrder.push(callNo);
-  const dest = join(work, `clone-${callNo}`);
-  const tmpDir = join(work, `tmp-${callNo}`);
-  const r = await runHelperFixture({
-   action: 'clone',
-   repo: input.repo,
-   dest,
-   cmd: ['clone', '--', '__URL__', dest],
-   jobToken: input.stdinPayload,
-   tmpDir,
+  // Check the ticket immediately. Git process startup is timed separately.
+  const response=await fetch(input.url+'/info/refs?service=git-upload-pack',{
+   headers:{authorization:'Basic '+Buffer.from('x-herald-job:'+input.stdinPayload).toString('base64')},
+   signal:AbortSignal.timeout(5000),
   });
+  await response.arrayBuffer();
+  const r={code:response.ok?0:1,out:String(response.status)};
   if (callNo === 1) {
    // Hold the repository lock for 450ms (> 250ms ticket TTL) while q-task-2/3/4 wait in the queue.
    // Meanwhile mutate q-task-3 -> cancelled and revoke ownerApproved on q-task-4 to verify post-lock re-authorization.
@@ -540,7 +544,7 @@ test('queued job waiting longer than initial ticket TTL gets a fresh post-lock t
   setGitHelperRunnerForTests(null);
   setGitHttpsTicketTtlForTests(null);
   setGitHttpsProxyForTests(null, null);
-  rmSync(work, {recursive: true, force: true});
+
  }
 });
 
@@ -682,4 +686,47 @@ test('streams a pack larger than the previous 128 MiB buffer limit with backpres
  } finally {
   lease.release();
  }
+});
+
+const held=Promise.withResolvers();
+test('releasing a job closes a client waiting for upstream headers',{timeout:5000},async()=>{
+ const lease=proxy.registerJob({repo:'alice/paused',canUseAuth:false,githubToken:null,ttlMs:15000});
+ const outcome=fetch(`http://${proxy.host}:${proxy.port}/alice/paused.git/info/refs?service=git-upload-pack`,{
+  headers:{authorization:'Basic '+Buffer.from('x-herald-job:'+lease.jobToken).toString('base64')},
+  signal:AbortSignal.timeout(4000),
+ }).then(()=>null,err=>err);
+ await held.promise;
+ lease.release();
+ assert.equal((await outcome)?.name,'TypeError');
+});
+
+test('both helper modes parse, and missing tasks cannot start jobs',async()=>{
+ for (const mode of ['ssh','https']) execFileSync('sh',['-n','-c',buildHelperScript(mode)]);
+ assert.equal(parseGitSmartPath('GET','//other/alice/project/info/refs?service=git-upload-pack'),null);
+ const prev=process.env.HERALD_GIT_HTTPS;
+ process.env.HERALD_GIT_HTTPS='1';
+ setGitHttpsProxyForTests(proxy);
+ try {
+  await assert.rejects(gitRemoteTool({task_id:'missing',space_id:'private',task:{mode:'work'}},
+    {host:'github',action:'ls-remote',repo:'alice/project'}),{statusCode:409});
+  assert.equal(proxy.activeJobCount(),0);
+ } finally {
+  if(prev===undefined)delete process.env.HERALD_GIT_HTTPS;else process.env.HERALD_GIT_HTTPS=prev;
+  setGitHttpsProxyForTests(null);
+ }
+});
+
+test('sync honors the advertised branch and returns clone failures',async()=>{
+ const work=mkdtempSync(join(root,'sync-'));
+ const lease=proxy.registerJob({repo:'alice/public-repo',canUseAuth:false,githubToken:null,ttlMs:30000});
+ const run=ref=>runHelperFixture({action:'sync',repo:'alice/public-repo',dest:join(work,'checkout'),ref,
+   cmd:[],jobToken:lease.jobToken,tmpDir:join(work,'client')});
+ try {
+  assert.notEqual((await run('missing')).code,0);
+  for (const ref of ['main','']) {
+   const result=await run(ref);
+   assert.equal(result.code,0,result.out);
+   assert.equal(readFileSync(join(work,'checkout','README.md'),'utf8'),'hello from fixture\n');
+  }
+ } finally {lease.release();}
 });

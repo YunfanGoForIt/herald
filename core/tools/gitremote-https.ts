@@ -52,7 +52,7 @@ export type ParsedGitSmartRoute = {
 export function parseGitSmartPath(method: string, rawUrl: string): ParsedGitSmartRoute | null {
  const m = String(method || '').toUpperCase();
  if (m !== 'GET' && m !== 'POST') return null;
- if (!rawUrl || !rawUrl.startsWith('/') || rawUrl.length > 512) return null;
+ if (!rawUrl || !rawUrl.startsWith('/') || rawUrl.startsWith('//') || /[\s#]/.test(rawUrl) || rawUrl.length > 512) return null;
  if (rawUrl.includes('\0') || rawUrl.includes('\\') || rawUrl.includes('..') || ENCODED_TRAVERSAL.test(rawUrl)) return null;
  let parsed: URL;
  try { parsed = new URL(rawUrl, 'http://herald.local'); } catch { return null; }
@@ -296,7 +296,8 @@ async function openUpstreamBound(
 export async function startGitHttpsProxy(opts: GitHttpsProxyOptions): Promise<GitHttpsProxyHandle> {
  const upstreamUrl = new URL(opts.upstreamBase || 'https://github.com');
  const upstreamOrigin = upstreamUrl.origin;
- const maxConcurrent = Math.max(1, Number(opts.maxConcurrent) || DEFAULT_MAX_CONCURRENT_REQUESTS);
+ const maxConcurrent = opts.maxConcurrent ?? DEFAULT_MAX_CONCURRENT_REQUESTS;
+ if (!Number.isSafeInteger(maxConcurrent) || maxConcurrent < 1) throw Error('Invalid Git concurrency limit');
  const jobs = new Map<string, ActiveJob>();
  let inFlight = 0;
 
@@ -363,6 +364,9 @@ export async function startGitHttpsProxy(opts: GitHttpsProxyOptions): Promise<Gi
   const ac = new AbortController();
   job.controllers.add(ac);
 
+  // Revocation must close the downstream socket even before upstream headers exist.
+  const cancelResponse = () => { if (!res.destroyed) res.destroy(); };
+  ac.signal.addEventListener('abort', cancelResponse, {once: true});
   const abortOnDisconnect = () => {
    if (!res.writableEnded) ac.abort();
   };
@@ -458,6 +462,7 @@ export async function startGitHttpsProxy(opts: GitHttpsProxyOptions): Promise<Gi
   } finally {
    req.removeListener('aborted', abortOnDisconnect);
    res.removeListener('close', abortOnDisconnect);
+   ac.signal.removeEventListener('abort', cancelResponse);
    job.controllers.delete(ac);
    inFlight--;
   }
@@ -513,6 +518,7 @@ export async function startGitHttpsProxy(opts: GitHttpsProxyOptions): Promise<Gi
   close: () => new Promise<void>((resolve, reject) => {
    for (const id of [...jobs.keys()]) revokeJob(id);
    server.close(err => err ? reject(err) : resolve());
+   server.closeAllConnections();
   }),
  };
 }

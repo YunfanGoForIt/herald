@@ -69,6 +69,7 @@
 
 | 字段 | 默认值 | 说明 |
 |---|---|---|
+| `github.https` | `false` | 未配置 GitHub SSH 密钥时允许通过 HTTPS 只读访问。优先匿名读取公开仓库，读取私有仓库需具备相应权限及宿主令牌。推送仍需 SSH。 |
 | `github.account` | `""` | 主人的 GitHub 登录名。`github` 工具对主人的个人仓库用细粒度令牌，其余用组织令牌。 |
 | `github.orgs` | `[]` | 组织令牌可以操作的组织（写进工具说明）。 |
 | `github.orgSpaces` | 未设置 | `{"<组织>": ["<场景 id>", …]}`：这些公司场景的成员（在开了成员办事的地方）可以读该组织的私有仓库，问答里也可以。 |
@@ -77,6 +78,8 @@
 | `gitlab.label` | `GitLab` | GitLab 在消息和工具说明里的显示名。 |
 | `gitlab.scene` | `""` | 一个公司场景 id，它的连接页总会显示 GitLab 卡片。 |
 | `gitlab.note` | `""` | 随 profile 传给任务进程；目前核心提示词没有用到它。 |
+
+用 `HERALD_GIT_HTTPS=1` 开启或用 `0` 关闭，优先于实例配置。修改后重启。内部网关端口由 `HERALD_GIT_HTTPS_PORT` 指定，默认 2224，只供隔离网络内的辅助容器访问。每次操作获取一张限定仓库、带有效期的票据，宿主通过 HTTPS 与 GitHub 流式传输。
 
 GitHub 令牌是文件：`<数据目录>/secrets/github-token`（细粒度，个人）和 `<数据目录>/secrets/github-token-org`（经典令牌，组织）。见 [integrations.md](integrations.md)。
 

@@ -1,4 +1,7 @@
 import {localeForUser, translate} from '../i18n/server.ts';
+import {requireWebTaskAccess} from '../auth/web-task.ts';
+import {requireCurrentMembership} from '../team/policy.ts';
+import {taskOrigin} from '../access/authority.ts';
 import {authorizedWork} from '../access/authority.ts';
 // Git over SSH to the configured GitLab (profile.gitlab.host) and to GitHub, with explicit opt-in
 // streaming repo-scoped read-only HTTPS fallback for GitHub when SSH keys are absent.
@@ -101,13 +104,13 @@ export async function startGitForwarder(opts?:{httpsHost?:string,httpsPort?:numb
    const close=()=>{client.destroy();up.destroy();};up.on('error',close);client.on('error',close);up.on('close',()=>client.destroy());client.on('close',()=>up.destroy());
    up.setTimeout(30000,()=>{if(!open)close();});
   });
-  server.on('error',()=>setTimeout(()=>void startGitForwarder({skipSsh:false}).catch(()=>{}),30000));
+  server.on('error',()=>setTimeout(()=>{ if (!server.listening) server.listen(PORT,GATEWAY); },30000).unref());
   server.listen(PORT,GATEWAY);}
   const gh=net.createServer(client=>{const up=net.connect(22,'github.com');client.pipe(up);up.pipe(client);const close=()=>{client.destroy();up.destroy();};up.on('error',close);client.on('error',close);up.setTimeout(30000,()=>{if(!up.bytesRead)close();});});
   gh.on('error',()=>{});gh.listen(GITHUB_PORT,GATEWAY);
  }
 
- if(!isGitHttpsEnabled())return;
+ if(!isGitHttpsEnabled()||httpsProxy)return;
  const bindHost=opts?.httpsHost||GATEWAY;
  const bindPort=opts?.httpsPort??gitHttpsPort();
  const ownerLocale=localeForUser('owner');
@@ -139,18 +142,26 @@ export function buildHelperScript(mode:'ssh'|'https',tmp='/tmp/k'){
   ? `umask 077; mkdir -p ${tmp} && cat > ${tmp}/id && printf '%s' "$1" > ${tmp}/known_hosts && shift || exit 1`
   : `umask 077; mkdir -p ${tmp} && cat > ${tmp}/cred && shift || exit 1`;
  const normalizeRemote=mode==='https'
-  ? `git -C "$DEST" remote set-url origin "https://github.com/$REPO.git" >/dev/null 2>&1 || true`
-  : '';
+  ? `git -C "$DEST" remote set-url origin "https://github.com/$REPO.git" || exit 1`
+  : ':';
  return `${setup}
 umask 002
 if [ "$ACTION" = sync ]; then
  if [ -d "$DEST/.git" ]; then
   cd "$DEST" && git fetch --prune "$URL" '+refs/heads/*:refs/remotes/origin/*' || exit $?
   ${normalizeRemote}
-  git remote set-head origin -a >/dev/null 2>&1; T=origin/HEAD; [ -n "$REF" ] && T="origin/$REF"
+  if [ -n "$REF" ]; then
+   T="refs/remotes/origin/$REF"
+  else
+   branch=$(git ls-remote --symref -- "$URL" HEAD | awk '$1=="ref:" && $3=="HEAD" {sub(/^refs\\/heads\\//, "", $2); print $2; exit}')
+   [ -n "$branch" ] && git remote set-head origin "$branch" || exit 1
+   T=refs/remotes/origin/HEAD
+  fi
   git checkout -q -f --detach "$T" && git clean -fdq && echo "updated: $(git log -1 --format='%h %cd %s' --date=iso)"
  else
-  mkdir -p "$(dirname "$DEST")" && git clone \${REF:+--branch "$REF"} -- "$URL" "$DEST" && cd "$DEST" && ${normalizeRemote ? `${normalizeRemote} && ` : ''}echo "cloned: $(git log -1 --format='%h %cd %s' --date=iso)"
+  mkdir -p "$(dirname "$DEST")" && git clone \${REF:+--branch "$REF"} -- "$URL" "$DEST" && cd "$DEST" || exit 1
+  ${normalizeRemote}
+  echo "cloned: $(git log -1 --format='%h %cd %s' --date=iso)"
  fi
  exit $?
 fi
@@ -163,15 +174,20 @@ if [ "$ACTION" = clone ] && [ -n "$PATHS" ]; then cd "$DEST" && printf '%s\\n' "
 /** Re-loads the live task record (when present in DB) and verifies it is still actively running after waiting on a lock. */
 function reloadActiveTask(w:any){
  const live:any=w.task_id?db.prepare('SELECT * FROM tasks WHERE id=?').get(w.task_id):null;
- if(live&&String(live.status||'')!=='running'){
+ if(!live || live.status!=='running' || live.space_id!==w.space_id ||
+    (w.task?.attempts!=null && live.attempts!==w.task.attempts) ||
+    (w.token && !db.prepare('SELECT 1 FROM worker_tokens WHERE token=? AND task_id=? AND expires>?').get(w.token,w.task_id,Date.now()))){
   const ownerLocale=localeForUser('owner');
-  throw Object.assign(new Error(translate(ownerLocale,'Task {id} is no longer active ({status}); git operation aborted','任务 {id} 已不再运行（{status}），已中止 git 操作',{id:String(w.task_id).slice(0,8),status:live.status})),{statusCode:409});
+  throw Object.assign(new Error(translate(ownerLocale,'Task {id} is no longer active ({status}); git operation aborted','任务 {id} 已不再运行（{status}），已中止 git 操作',{id:String(w.task_id).slice(0,8),status:live?.status??'missing'})),{statusCode:409});
  }
- return live||w.task;
+ const origin=taskOrigin(live);
+ requireCurrentMembership(live,origin);
+ if(origin.platform==='web')requireWebTaskAccess(live,origin);
+ return live;
 }
 
 export async function gitRemoteTool(w:any,b:any){
- const host=String(b.host||'gitlab');const H=HOSTS[host];if(!H)throw Object.assign(new Error('host 只能是 gitlab 或 github'),{statusCode:400});const KEYS=H.keys;
+ const host=String(b.host||'gitlab');const H=HOSTS[host];if(!Object.hasOwn(HOSTS,host))throw Object.assign(new Error('host 只能是 gitlab 或 github'),{statusCode:400});const KEYS=H.keys;
  if(host==='gitlab'&&!GITLAB)throw Object.assign(new Error('未配置 GitLab 主机（profile.gitlab.host）'),{statusCode:409});
  const action=String(b.action||''),repo=String(b.repo||'').replace(/^\/+|\.git$/g,'');
  if(!['clone','sync','fetch','push','ls-remote'].includes(action))throw Object.assign(new Error('action 只能是 clone、sync、fetch、push、ls-remote'),{statusCode:400});
@@ -180,7 +196,7 @@ export async function gitRemoteTool(w:any,b:any){
  const useHttps=!hasSshKey&&host==='github'&&action!=='push'&&isGitHttpsEnabled();
  if(!hasSshKey&&!useHttps)throw Object.assign(new Error(`${host==='github'?'GitHub':'GitLab'} SSH 密钥未配置`),{statusCode:409});
  const repoRe=host==='github'?/^[\w.-]+\/[\w.-]+$/:/^[\w.-]+(\/[\w.-]+)+$/;
- if(!repoRe.test(repo))throw Object.assign(new Error(host==='github'?'GitHub repo 形如 owner/repo':'repo 形如 group/project 或 group/sub/project'),{statusCode:400});
+ if(!repoRe.test(repo)||repo.split('/').some(segment=>segment==='.'||segment.includes('..')))throw Object.assign(new Error(host==='github'?'GitHub repo 形如 owner/repo':'repo 形如 group/project 或 group/sub/project'),{statusCode:400});
  // sync keeps one long-lived copy per space under /workspace/repos; other actions default to the session.
  const dir=action==='sync'?`/workspace/repos/${repo}`:typeof b.dir==='string'?b.dir.replace(/\/+$/,''):`/session/git/${repo.split('/').pop()}`;
  if(!/^\/(session|workspace)(\/[\w.@+-]+)+$/.test(dir)||dir.includes('..'))throw Object.assign(new Error('dir 必须在 /session 或 /workspace 下'),{statusCode:400});
@@ -210,6 +226,8 @@ export async function gitRemoteTool(w:any,b:any){
  const exec1=async ():Promise<{code:number,out:string,proxyOrigin:string,secrets:(string|null|undefined)[]}>=>{
   // Acquire the repo lock first, then recheck task status/authorization and issue a fresh short-lived job ticket.
   const liveTask=reloadActiveTask(w);
+  if (action==='push' && (!authorizedWork(liveTask) || (isProtected && !canPushProtectedBranch(liveTask,host))))
+   throw Object.assign(new Error(translate(ownerLocale,'Push authorization changed.','推送授权已变化。')),{statusCode:403});
   let httpsLease:{jobToken:string,release:()=>void}|null=null;
   let githubToken:string|null=null;
   let proxyOrigin='';
@@ -262,7 +280,7 @@ export async function gitRemoteTool(w:any,b:any){
    }else{
     // --init so a timeout's SIGTERM actually ends git (sh as PID 1 would ignore it); a stuck container is removed by name.
     const name=instance.prefix+'-git-'+randomBytes(6).toString('hex');
-    res=await new Promise<{code:number,out:string}>(resolve=>{const p=execFile('docker',['run','--rm','-i','--init','--name',name,'--network',instance.netInternal,'--read-only','--tmpfs','/tmp:rw,noexec,mode=1777,size=64m','--cap-drop','ALL','--security-opt','no-new-privileges','--pids-limit','128','--memory','1g','--cpus','1',...mounts,...env,'herald-git:1','sh','-c',script,'sh',firstArg,...cmd],{timeout:timeoutMs,maxBuffer:8*1024*1024},(e:any,stdout,stderr)=>{if(e?.killed)execFile('docker',['rm','-f',name],()=>{});resolve({code:e?(e.code??1):0,out:`${stdout}${stderr?'\n'+stderr:''}`.split(stdinPayload).join('[redacted]')});});p.stdin?.end(stdinPayload);});
+    res=await new Promise<{code:number,out:string}>(resolve=>{const p=execFile('docker',['run','--rm','-i','--init','--name',name,'--network',instance.netInternal,'--read-only','--tmpfs','/tmp:rw,noexec,mode=1777,size=64m','--cap-drop','ALL','--security-opt','no-new-privileges','--pids-limit','128','--memory','1g','--cpus','1',...mounts,...env,'herald-git:1','sh','-c',script,'sh',firstArg,...cmd],{timeout:timeoutMs,maxBuffer:8*1024*1024},(e:any,stdout,stderr)=>{if(e?.killed)execFile('docker',['rm','-f',name],()=>{});resolve({code:e?(e.code??1):0,out:`${stdout}${stderr?'\n'+stderr:''}`.split(stdinPayload).join('[redacted]')});});p.stdin?.on('error',()=>p.kill());p.stdin?.end(stdinPayload);});
    }
    return {...res,proxyOrigin,secrets:[httpsLease?.jobToken,githubToken]};
   }finally{
