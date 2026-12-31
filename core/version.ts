@@ -18,7 +18,7 @@ export const SDK_FEATURES = Object.freeze([
  'identity.claim', 'identity.invite', 'execution.profiles', 'execution.cache-ttl',
  'harness.replace', 'harness.external', 'harness.driver', 'execution.select-profile', 'execution.usage', 'execution.gemini', 'auth.task-resume',
  'channel.replace', 'channel.group-membership', 'channel.message-admission', 'channel.group-card', 'channel.image-link', 'skills.validate', 'instance.scratch',
- 'channel.rich', 'channel.supersede', 'channel.form-options', 'channel.setup', 'channel.external',
+ 'channel.rich', 'channel.supersede', 'channel.close', 'channel.form-options', 'channel.setup', 'channel.external',
  'channel.events', 'channel.forms', 'skills.scoped', 'container.append-path',
  'mcp.sources', 'team.decisions', 'web.conditional-slots', 'hooks.tools',
  'hooks.limits', 'web.full-bleed', 'web.rail', 'web.avatar', 'web.chat-aside',

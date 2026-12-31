@@ -45,13 +45,14 @@ test('external checkout → typecheck → same SDK registry → restricted route
  assert.deepEqual(JSON.parse(readFileSync(join(dest,'package.json'),'utf8')).engines,hostPackage.engines);
  for(const dep of ['@types','fastify','react','zod']) symlinkSync(join(process.cwd(),'node_modules',dep),join(modules,dep),'dir');
  writeFileSync(join(portal,'card-test.ts'),`
-  import {enqueue,supportsCard,decisions,hookOrigin,type Actor,type DecisionInput,type ExtensionMcpServer,type ExtensionTool,type SdkFeature} from '@herald/sdk';
-  export const required: SdkFeature[] = ['web.chat-aside','channel.supersede','hooks.tools','team.decisions','mcp.sources','web.conditional-slots'];
+  import {enqueue,closeCards,supportsCard,decisions,hookOrigin,type Actor,type DecisionInput,type ExtensionMcpServer,type ExtensionTool,type SdkFeature} from '@herald/sdk';
+  export const required: SdkFeature[] = ['web.chat-aside','channel.supersede','channel.close','hooks.tools','team.decisions','mcp.sources','web.conditional-slots'];
   export const hook = hookOrigin('desk',{id:'sender'},'event','west');
   export const server:ExtensionMcpServer = {name:'docs',command:'node',audience:['member'],sources:['hook:desk:west']};
   export const tool:ExtensionTool = {hookOnly:true,description:'Acknowledge',inputSchema:{type:'object'},run:async w=>w.task_id};
   export const submit = (actor:Actor,value:DecisionInput)=>decisions.submit(actor,value).decidedAt;
   export const pending = (actor:Actor)=>decisions.list(actor).items.map(row=>decisions.get(actor,row));
+  export const expire = (id:string) => closeCards({origin:{platform:'chat',configSpace:'a',appId:'bot',senderId:'u',chatId:'x',isPrivate:true},issuer:'calendar',outboxIds:[id],state:'expired'});
   export const notify = (origin: {platform:string}) => supportsCard(origin.platform,'supersede') &&
    enqueue(origin,'Choose',{cardIssuer:'calendar',rich:{
     title:'Choose',supersedeKey:'meeting',buttons:[{label:'Tomorrow',reply:'Tomorrow'}],

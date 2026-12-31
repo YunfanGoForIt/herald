@@ -2,7 +2,7 @@ import {localeForOrigin,localeForSpace,withLocale,t as tr,translate} from '../i1
 import {randomUUID} from 'node:crypto';
 import {db, credential, getSetting, setSetting, event, now, collabSettings} from '../store.ts';
 import {ownerDestination, enqueue} from './collab.ts';
-import {outboundCardProblems, prepareOutbound} from './outbound.ts';
+import {cardDestination, outboundCardProblems, prepareOutbound} from './outbound.ts';
 import {allChannels, botChannels, channelIds, channelOf, channelTool, type RichMessage} from '../channel.ts';
 import {receive} from './inbound.ts';
 import {currentChannelRecipient} from '../team/policy.ts';
@@ -165,6 +165,8 @@ async function deliverOne(o:any,origin:any) {
   // Plain fallback receipts must never accept callbacks for controls that were not sent.
   db.prepare("UPDATE outbox SET status='sent',platform_message_id=?,sent=?,card_scope=NULL,rich=NULL WHERE id=?")
    .run(platformId,now(),o.id);
+ } else if (!JSON.parse(o.rich).supersedeKey) {
+  db.prepare("UPDATE outbox SET status='sent',platform_message_id=?,sent=? WHERE id=?").run(platformId,now(),o.id);
  } else {
   for (const id of confirmReplacement(o,platformId)) void refreshClosedCard(id);
  }
@@ -179,7 +181,7 @@ function confirmReplacement(o:any,platformId:string): string[] {
   const previous = db.prepare(`UPDATE outbox SET superseded_by=?,rich=json_remove(rich,'$.buttons','$.form'),
       status=CASE WHEN status='pending' THEN 'silent' ELSE status END,
       error=CASE WHEN status='pending' THEN ? ELSE error END
-    WHERE card_scope=? AND status IN ('pending','sent') AND superseded_by IS NULL
+    WHERE card_scope=? AND status IN ('pending','sent') AND superseded_by IS NULL AND card_closed IS NULL
       AND rowid < (SELECT rowid FROM outbox WHERE id=?) RETURNING id,status`)
    .all(o.id,tr('Replaced by a newer card.','已由新卡片替代。'),o.card_scope,o.id);
   db.exec('RELEASE replace_card');
@@ -206,15 +208,68 @@ export function queuePrivateBrief(text:string|(()=>string),rich?:RichMessage){
  }
 }
 
+/** Close exact delivery receipts. A late expiration must never retire a newer card
+ * just because the same topic key was reused. Replacement is automatic on delivery. */
+export type CardCloseState = 'expired' | 'resolved' | 'cancelled';
+export type CloseCardsTarget = {
+ origin:{platform:string; configSpace:string; appId:string; isPrivate:boolean; senderId?:string;
+  chatId?:string; openId?:string; ownerDM?:boolean; teamUserId?:string};
+ issuer:string; outboxIds:readonly string[]; state:CardCloseState;
+ /** Defaults to the channel workspace. Use the originating task's space for cross-space deliveries. */
+ spaceId?:string;
+};
+export type CloseCardsResult = {closedIds:string[]; patched:number; patchFailed:number};
+
+export async function closeCards(target:CloseCardsTarget):Promise<CloseCardsResult> {
+ const invalid=()=>Object.assign(new Error(tr('Invalid card closure.','关闭卡片的参数无效。')),{statusCode:400});
+ if (!target) throw invalid();
+ const {issuer,outboxIds,state,origin,spaceId}=target;
+ if (!origin || ![origin.platform,origin.configSpace,origin.appId].every(v=>typeof v==='string' && !!v)) throw invalid();
+ const recipient=cardDestination(origin);
+ if (!recipient || !channelOf(origin.platform)?.cards?.includes('close')) throw invalid();
+ if (typeof issuer!=='string' || !issuer.trim() || issuer.length>80 ||
+     !['expired','resolved','cancelled'].includes(state) || !Array.isArray(outboxIds) ||
+     !outboxIds.length || outboxIds.length>100 || outboxIds.some(id=>typeof id!=='string'||!id||id.length>128))
+  throw invalid();
+ // Only a confirmed private card retains its scope. Issuers are recorded by enqueue,
+ // never taken from the action payload. Task-owned buttons and approvals are excluded.
+ const ids=[...new Set(outboxIds)];
+ const rows=db.prepare(`SELECT id,card_scope FROM outbox WHERE id IN (${ids.map(()=>'?').join(',')})
+  AND status='sent' AND platform_message_id IS NOT NULL AND card_scope IS NOT NULL
+  AND superseded_by IS NULL AND card_closed IS NULL AND ref IS NULL
+  AND kind IN ('notice','result','message') ORDER BY rowid`).all(...ids);
+ const closedIds:string[]=[];
+ const close=db.prepare(`UPDATE outbox SET card_closed=?,card_scope=NULL,rich=json_remove(rich,'$.buttons','$.form','$.note')
+  WHERE id=? AND card_closed IS NULL AND superseded_by IS NULL AND status='sent'`);
+ db.exec('SAVEPOINT close_cards');
+ try {
+  for(const row of rows) {
+   const [space,platform,appId,to,taskSpace,source]=JSON.parse(String(row.card_scope));
+   if (space!==origin.configSpace || platform!==origin.platform || appId!==origin.appId ||
+       taskSpace!==(spaceId??origin.configSpace) || JSON.stringify(to)!==JSON.stringify(recipient) ||
+       !source || !['extension','form'].includes(source[0]) || source[1]!==issuer) continue;
+   if(close.run(state,row.id).changes) closedIds.push(String(row.id));
+  }
+  db.exec('RELEASE close_cards');
+ } catch(error) {
+  db.exec('ROLLBACK TO close_cards; RELEASE close_cards');
+  throw error;
+ }
+ // The database is authoritative even if a remote edit fails or the process exits.
+ let patched=0;
+ for (const id of closedIds) if (await refreshClosedCard(id)) patched++;
+ return {closedIds,patched,patchFailed:closedIds.length-patched};
+}
+
 const redrawing = new Set<string>();
 async function refreshClosedCard(id: string) {
  // If a patch is in progress its completion will pick up the closed state.
  if (redrawing.has(id)) return;
  try {
-  const o:any = db.prepare("SELECT * FROM outbox WHERE id=? AND status='sent' AND superseded_by IS NOT NULL").get(id);
+  const o:any = db.prepare("SELECT * FROM outbox WHERE id=? AND status='sent' AND (superseded_by IS NOT NULL OR card_closed IS NOT NULL)").get(id);
   if (!o?.platform_message_id || !o.rich) return;
   const origin = JSON.parse(o.origin);
-  await withLocale(localeForOrigin(origin),()=>redrawForRecipient(o,origin,o.body,JSON.parse(o.rich)));
+  return await withLocale(localeForOrigin(origin),()=>redrawForRecipient(o,origin,o.body,JSON.parse(o.rich)));
  } catch {
   event('delivery', tr('Could not update the card.','更新卡片失败'));
  }
@@ -223,7 +278,7 @@ async function refreshClosedCard(id: string) {
  *  current through the day). False when it can't (not sent yet, no card, platform without redraw): send a new one. */
 export async function redrawSent(outboxId: string, rich: RichMessage, body: string): Promise<boolean> {
  const o: any = db.prepare("SELECT * FROM outbox WHERE id=? AND status='sent' AND platform_message_id IS NOT NULL").get(outboxId);
- if (!o || o.superseded_by) return false;
+ if (!o || o.superseded_by || o.card_closed) return false;
  const origin = JSON.parse(o.origin || '{}');
  return withLocale(localeForOrigin(origin),()=>redrawForRecipient(o,origin,body,rich));
 }
@@ -244,7 +299,7 @@ async function redrawForRecipient(o:any,origin:any,body:string,rich:RichMessage)
  try {
   const next = prepareOutbound(origin, body, rich);
   if (!next.rich || outboundCardProblems(origin,task,next.body,next.rich).length) return false;
-  if (!o.superseded_by) {
+  if (!o.superseded_by && !o.card_closed) {
    const previous: RichMessage | null = JSON.parse(o.rich || 'null');
    // A cached button callback carries its index. Never reuse it for a different reply.
    if (JSON.stringify(previous?.buttons || []) !== JSON.stringify(next.rich.buttons || [])) return false;
@@ -253,16 +308,16 @@ async function redrawForRecipient(o:any,origin:any,body:string,rich:RichMessage)
   }
   const serialized = JSON.stringify(next.rich);
   await ch.redraw(c, o.platform_message_id, {...o, rich: serialized, body: next.body});
-  if (o.superseded_by) return true;
+  if (o.superseded_by || o.card_closed) return true;
   // A successful remote edit cannot reopen a concurrently superseded card.
-  return !!db.prepare("UPDATE outbox SET rich=?,body=? WHERE id=? AND status='sent' AND platform_message_id=? AND superseded_by IS NULL")
+  return !!db.prepare("UPDATE outbox SET rich=?,body=? WHERE id=? AND status='sent' AND platform_message_id=? AND superseded_by IS NULL AND card_closed IS NULL")
    .run(serialized, next.body, o.id, o.platform_message_id).changes;
  } catch {
   event('delivery', tr('Could not update the card.','更新卡片失败'), origin.configSpace, o.task_id || null);
   return false;
  } finally {
   redrawing.delete(o.id);
-  if (o.card_scope && !o.superseded_by && db.prepare('SELECT superseded_by FROM outbox WHERE id=?').get(o.id)?.superseded_by) {
+  if (o.card_scope && !o.superseded_by && !o.card_closed && db.prepare('SELECT 1 FROM outbox WHERE id=? AND (superseded_by IS NOT NULL OR card_closed IS NOT NULL)').get(o.id)) {
    void refreshClosedCard(o.id);
   }
  }

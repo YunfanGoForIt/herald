@@ -639,3 +639,19 @@ enqueue(origin, '请选择日期。', {
 在已确认送达的卡片中，以最后入队的一张为准。消息被拦截、投递失败或降级为文字时，旧卡仍可使用。新卡送达后，队列会跳过更早入队的延迟投递。即使更新显示失败，旧卡的点击和回调重试也会被拒绝。已受理的操作可以继续完成。调用 `redrawSent` 时保持主题、表单所属扩展和回复按钮不变。要改变按钮内容或顺序，请发送新卡片。
 
 通道在 `cards` 中声明 `'supersede'` 后，仅在交互卡片成功投递并拿到平台消息 ID 时调用 `deliver` 的第六个可选参数 `confirmCard?.()`。分发或重放回调前再次检查 `outbox.superseded_by`，该字段有值时应拒绝回调，并在重绘时渲染为只读卡片。
+
+### 主动关闭私聊卡片
+
+在 `requiresSdk` 中声明 `channel.close`。保存 `enqueue` 返回的投递编号和原始私聊目标。回复按钮使用 `cardIssuer`，表单使用 `form.extension`。交互结束后按编号关闭卡片。
+
+```ts
+if (supportsCard(origin.platform, 'close')) {
+  const result = await closeCards({
+    origin, issuer: 'calendar', outboxIds: [outboxId], state: 'expired',
+  });
+}
+```
+
+一次可指定 1–100 个编号。状态取 `expired`、`resolved` 或 `cancelled`。若任务来自其他工作空间，还需传入任务的 `spaceId`。宿主校验原工作空间、通道、应用、接收人和发送方，仅关闭已确认送达且仍有效的交互卡片。`closedIds` 为空表示没有变更。`patched` 和 `patchFailed` 分别统计已确认和未确认的远端更新。首个网络请求发出前，旧卡回调已经失效。关闭不会修改审批决定或影响更新的卡片。
+
+声明 `close` 的通道应按上文确认交付，发现 `outbox.card_closed` 有值时拒绝点击和重试，重绘时移除交互控件。
