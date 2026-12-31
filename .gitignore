@@ -17,3 +17,6 @@ config/*.local.*
 # Third-party skills are fetched (scripts/fetch-skills); your own skills are yours to track or not.
 skills/*
 !skills/manifest.json
+
+# Local SDK build output
+/sdk-packages/

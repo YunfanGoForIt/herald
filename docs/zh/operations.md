@@ -22,7 +22,7 @@
 
 当 Node 报告的可用内存低于 `minFreeMiB`，健康检查会标记 `memory-pressure`，新任务留在队列中，约五秒后重新检查。`maxStarting` 限制本进程同时启动的任务数。两项默认均为 0，表示不限制。`maxParallel` 仍控制运行并发。这些设置没有跨进程预留内存。
 
-在隔离的 Linux 环境运行 `node tests/idle-memory.bench.mjs`，再加 `--low-memory` 对比。用 `--load-sdk` 可预载飞书 SDK，无需登录。脚本使用回环端口 27100–27102 启动三个临时实例，通过 `smaps_rollup` 统计控制进程内存。部署容量还要计入代理、容器垫片、在线通道、热会话、磁盘缓存、操作系统和并发沙箱峰值。
+在隔离的 Linux 环境运行 `node tests/idle-memory.bench.mjs`，再加 `--low-memory` 对比。用 `--load-sdk` 可预载飞书 SDK，无需登录。脚本默认启动三个临时实例，可用 `--headless --instances=10` 测量十个精简实例。确认内存有余量再增加数量。脚本从 27100 起连续使用回环端口，通过 `smaps_rollup` 统计控制进程内存。部署容量还要计入代理、容器垫片、在线通道、热会话、磁盘缓存、操作系统和并发沙箱峰值。
 
 运行 `node tests/dispatch.bench.mjs` 可以测量从 1,500 个排队任务中挑选下一项的耗时。每条提示词为 24 KiB。脚本执行 15 次选择，报告中位耗时和包含建库过程的进程峰值 RSS，不会执行任务。
 
