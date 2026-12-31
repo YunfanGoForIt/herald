@@ -1,4 +1,5 @@
 // Keep the exact receipt returned by Feishu. Undoing it needs only write permission and still works after a restart.
+import {t as tr} from '../../core/sdk.ts';
 import {db, collabSettings, event} from '../../core/sdk.ts';
 import {TAP_PREFIX} from './cards.ts';
 
@@ -20,10 +21,10 @@ export function reactions(client: (config: any) => any) {
   } catch {
    if (use !== 'OnIt' && await add(c, messageId, emoji, 'OnIt')) {
     rejectedEmoji.add(emoji);
-    event('collab', `飞书不接受表情 ${emoji}，已改用 OnIt；可在群协作设置里换成其他表情代码`);
+    event('collab', tr('Feishu rejected {emoji}. Using OnIt instead. Change the reaction code in group settings.','飞书不接受表情 {emoji}，已改用 OnIt；可在群协作设置里换成其他表情代码',{emoji}));
     return true;
    }
-   if (use === 'OnIt') event('collab', '添加表情失败，机器人可能缺少 im:message.reactions:write_only 权限');
+   if (use === 'OnIt') event('collab', tr('Reaction failed. Check the im:message.reactions:write_only permission.','添加表情失败，机器人可能缺少 im:message.reactions:write_only 权限'));
    return false;
   }
   if (id) {

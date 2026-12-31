@@ -4,19 +4,18 @@ import { useApp, canCreateTask } from '../context';
 import { PLATFORM, SPACE_KIND, isMainTask } from '../format';
 import type { AppState, ConnectorId, Space } from '../types';
 import { FileBrowser } from '../components/FileBrowser';
+import { SpaceLanguage } from '../components/LanguagePicker';
 import { TaskList } from '../components/TaskRow';
 import { Badge, Button, Card, Empty } from '../components/ui';
 import { GitLabConnector } from '../connectors/GitLabConnector';
 import { FeishuLoginCard, PreferencesCard } from '../connectors/SettingsConnectors';
 import { PageHeader } from './PageHeader';
-import { extensionConnector, extensionSlots } from '../extensions';
+import { extensionConnector } from '../extensions';
+import { renderSlots } from '../components/ExtensionSlot';
+import { createTranslator } from '../i18n';
+import messages from '../locales/settings';
 
-const ABOUT: Record<string, string> = {
-  private: '只属于你的全局记忆。这里也配置所有空间共用的执行账号、扩展的连接和预算。',
-  shared: '允许在各空间间共享的长期偏好、技术栈与通用知识。没有聊天连接。',
-  company: '独立的资料、上下文、工作目录和执行容器；公司内各群共享工作库。',
-  qq: '你的个人 QQ：独立的资料、上下文和工作目录，只通过 QQ 机器人收发消息。',
-};
+const tr = createTranslator(messages);
 
 function renderConnector(state: AppState, space: Space, connector: ConnectorId): ReactNode {
   switch (connector) {
@@ -35,15 +34,22 @@ export function Scene({ id }: { id?: string }) {
   if (!space) {
     return (
       <Card>
-        <Empty title="空间不存在" action={<Button small onClick={() => navigate('overview')}>回到总览</Button>} />
+        <Empty title={tr('workspaceMissing')} action={<Button small onClick={() => navigate('overview')}>{tr('backOverview')}</Button>} />
       </Card>
     );
   }
+  const ABOUT: Record<string, string> = {
+    private: tr('privateInfo'),
+    shared: tr('sharedInfo'),
+    company: tr('companyInfo'),
+    qq: tr('qqInfo'),
+  };
+
   const tasks = state.tasks.filter(t => t.space_id === space.id && isMainTask(t));
   const docCount = (state.documents || []).filter(d => d.space_id === space.id).length;
   const isSupervisor = state.supervisor?.spaceId === space.id;
-  const headerSlots = extensionSlots(state, 'sceneHeader');
-  const bodySlots = extensionSlots(state, 'sceneBody');
+  const headerSlots = renderSlots(state, 'sceneHeader', { spaceId: space.id });
+  const bodySlots = renderSlots(state, 'sceneBody', { spaceId: space.id });
 
   return (
     <Fragment key={space.id}>
@@ -52,19 +58,24 @@ export function Scene({ id }: { id?: string }) {
           <span className="badge-row">
             <Badge>{SPACE_KIND[space.kind]}</Badge>
             {space.platform && <Badge tone="info">{PLATFORM[space.platform]}</Badge>}
-            {isSupervisor && <Badge tone="info">本人全局入口</Badge>}
+            {isSupervisor && <Badge tone="info">{tr('ownerEntry')}</Badge>}
           </span>
         }
         title={space.name}
         subtitle={ABOUT[space.platform === 'qq' ? 'qq' : space.kind]}
-        actions={canCreateTask(state, space.id) && <Button onClick={() => newTask(space.id)}><Plus size={15} />新建任务</Button>}
+        actions={canCreateTask(state, space.id) && (
+          <>
+            <SpaceLanguage space={space} />
+            <Button onClick={() => newTask(space.id)}><Plus size={15} />{tr('newTask')}</Button>
+          </>
+        )}
       />
 
-      {headerSlots.map((Slot, i) => <Slot key={i} spaceId={space.id} />)}
+      {headerSlots}
 
       {space.connectors.length > 0 && (
         <>
-          <h2 className="group-title">连接</h2>
+          <h2 className="group-title">{tr('connections')}</h2>
           <div className="connectors">
             {space.connectors.map(c => renderConnector(state, space, c))}
             {space.kind === 'private' && <><FeishuLoginCard /><PreferencesCard /></>}
@@ -72,25 +83,25 @@ export function Scene({ id }: { id?: string }) {
         </>
       )}
 
-      {bodySlots.map((Slot, i) => <Slot key={i} spaceId={space.id} />)}
+      {bodySlots}
 
-      <h2 className="group-title">内容</h2>
+      <h2 className="group-title">{tr('content')}</h2>
       <div className="columns">
         {space.kind !== 'shared' && (
           <Card
-            title="最近任务"
-            actions={<button type="button" className="link" onClick={() => navigate(`tasks?space=${encodeURIComponent(space.id)}`)}>全部任务<ArrowRight size={14} /></button>}
+            title={tr('recentTasks')}
+            actions={<button type="button" className="link" onClick={() => navigate(`tasks?space=${encodeURIComponent(space.id)}`)}>{tr('allTasks')}<ArrowRight size={14} /></button>}
           >
-            {tasks.length ? <TaskList tasks={tasks} limit={8} showSpace={false} /> : <Empty title="近期没有任务，可查看全部历史" />}
+            {tasks.length ? <TaskList tasks={tasks} limit={8} showSpace={false} /> : <Empty title={tr('noRecentTasks')} />}
           </Card>
         )}
         <Card
-          title="知识"
-          actions={<button type="button" className="link" onClick={() => navigate('knowledge/' + space.id)}>打开知识库<ArrowRight size={14} /></button>}
+          title={tr('knowledge')}
+          actions={<button type="button" className="link" onClick={() => navigate('knowledge/' + space.id)}>{tr('openKnowledge')}<ArrowRight size={14} /></button>}
         >
           <p className="muted">
-            {state.documents ? `${docCount} 篇资料。` : ''}
-            {space.kind === 'shared' ? '这里的资料对所有空间可见。' : '只在本空间内使用；需要共享的内容请放到共同知识。'}
+            {state.documents ? tr('documentCount', { count: docCount }) : ''}
+            {space.kind === 'shared' ? tr('sharedDocs') : tr('privateDocs')}
           </p>
         </Card>
       </div>
@@ -99,7 +110,7 @@ export function Scene({ id }: { id?: string }) {
         <Card>
           <button type="button" className="section-toggle" onClick={() => setFilesOpen(!filesOpen)} aria-expanded={filesOpen}>
             {filesOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-            工作目录文件
+            {tr('workingFiles')}
           </button>
           {filesOpen && <FileBrowser space={space.id} />}
         </Card>

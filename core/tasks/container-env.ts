@@ -1,3 +1,4 @@
+import {t as tr} from '../i18n/server.ts';
 import {delegatedTask} from '../access/who.ts';
 // What a task container is given: egress proxies and CA (egressArgs), the worker image and PATH, scratch space, the
 // chat context and memory notes, and the CLI time limit. Part of the scheduler facade (scheduler.ts).
@@ -85,7 +86,7 @@ export function ensureTaskWorkspace(dir:string){
 // Who is asking, as the rules and the prompt see it: a CLI guest, an outside agent through a webhook, a chat member, or the dashboard.
 export function chatOf(t:any,origin:any,guest:boolean,ctx:any){
  if(fromHook(origin))return {platform:origin.platform,kind:'hook',hook:origin.hook,asker:origin.senderName||origin.senderId,askerId:origin.senderId,askerType:'agent'};
- if(!origin.chatId&&guest)return {platform:'cli',kind:'cli',asker:origin.cliName||'访客',askerType:'guest',askerId:origin.cliUser};
+ if(!origin.chatId&&guest)return {platform:'cli',kind:'cli',asker:origin.cliName||tr("Guest", "访客"),askerType:'guest',askerId:origin.cliUser};
  if(!origin.chatId)return {platform:'dashboard'};
  return {
   platform:origin.platform,
@@ -114,7 +115,7 @@ export function armCliLimit(id:string,space:string,attempt:number,deadline:numbe
   const error=`Stopped: CLI requests are limited to ${CLI_LIMIT_MS/60e3} minutes. Split the question, or have ${AGENT} hand long work to a background job and follow that instead.`;
   const expired=db.prepare("UPDATE tasks SET status='blocked',error=?,updated=? WHERE id=? AND status='running' AND attempts=? AND cli_deadline=?").run(error,now(),id,attempt,deadline);
   if(!expired.changes)return;
-  event('blocked','命令行请求超时',space,id);
+  event('blocked',tr("CLI request timed out.", "命令行请求超时"),space,id);
   await stopTask(id);
  },Math.max(0,deadline-Date.now())).unref();
 }

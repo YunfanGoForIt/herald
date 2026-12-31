@@ -2,8 +2,9 @@ import http from 'node:http';
 import {Server} from '@modelcontextprotocol/sdk/server/index.js';
 import {StdioServerTransport} from '@modelcontextprotocol/sdk/server/stdio.js';
 import {CallToolRequestSchema,ListToolsRequestSchema} from '@modelcontextprotocol/sdk/types.js';
-import {profile,OWNER,AGENT} from '../core/profile.mjs';
+import {profile} from '../core/profile.mjs';
 import {coreTools,webSearchTool,ORDER} from '../prompts/tools.mjs';
+const english = profile.defaultLocale === 'en';
 const READ_ONLY_DEDUP=new Set(['read_guide','knowledge','company_context','recall','web_search','list_skills','read_skill']);
 function canonicalize(v){
  if(v===null||typeof v!=='object')return JSON.stringify(v);
@@ -20,8 +21,9 @@ function isReadOnlyDedup(name,args){
 // pause lets the next call see fresh data. Skipped calls never extend the cooldown.
 export function createToolGuard({
  failShortCircuitAt = 3, dedupAt = 3, consecutiveFailHintAt = 4,
- windowMs = 30_000, now = Date.now,
+ windowMs = 30_000, now = Date.now, locale = profile.defaultLocale,
 } = {}) {
+ const en = locale === 'en';
  let last, streak;
  const keyOf = (name, args) => name + ':' + canonicalize(args || {});
  function recent(entry) {
@@ -41,10 +43,10 @@ export function createToolGuard({
    }
    const n = last.count + 1;
    if (last.error !== null && n >= failShortCircuitAt) {
-    return {content: [{type: 'text', text: `【防循环】已拦截对 ${name} 的第 ${n} 次相同参数重试：${last.error.slice(0, 200)}。请检查原因或改用其他方法。`}], isError: true};
+    return {content: [{type: 'text', text: en ? `[Loop guard] Blocked identical retry #${n} for ${name}. ${last.error.slice(0, 200)}. Check the cause or try another approach.` : `【防循环】已拦截对 ${name} 的第 ${n} 次相同参数重试：${last.error.slice(0, 200)}。请检查原因或改用其他方法。`}], isError: true};
    }
    if (last.error === null && n >= dedupAt && isReadOnlyDedup(name, args)) {
-    return {content: [{type: 'text', text: `【防循环】${name} 已连续返回相同查询的结果，请复用已有结果或稍后再查。`}], isError: false};
+    return {content: [{type: 'text', text: en ? `[Loop guard] ${name} has already answered this query. Reuse the previous result or try again later.` : `【防循环】${name} 已连续返回相同查询的结果，请复用已有结果或稍后再查。`}], isError: false};
    }
    return null;
   },
@@ -54,8 +56,8 @@ export function createToolGuard({
    const failures = recent(streak) && streak.name === name ? streak.failures + 1 : 1;
    streak = {name, failures, at: now()};
    const hints = [];
-   if (count === failShortCircuitAt - 1) hints.push(`【防循环】${name} 已连续失败 ${count} 次，请检查参数或换方法。`);
-   if (failures >= consecutiveFailHintAt) hints.push(`【提示】${name} 已连续失败 ${failures} 次，请检查工具说明或报告卡点。`);
+   if (count === failShortCircuitAt - 1) hints.push(en ? `[Loop guard] ${name} failed ${count} times in a row. Check the arguments or try another approach.` : `【防循环】${name} 已连续失败 ${count} 次，请检查参数或换方法。`);
+   if (failures >= consecutiveFailHintAt) hints.push(en ? `[Hint] ${name} failed ${failures} times in a row. Check the tool description or report the blocker.` : `【提示】${name} 已连续失败 ${failures} 次，请检查工具说明或报告卡点。`);
    return [msg, ...hints].join('\n');
   },
   afterOk(name, args) {
@@ -67,14 +69,13 @@ export function createToolGuard({
 }
 if(process.env.HERALD_MCP_CONFIG){
 const config=JSON.parse(process.env.HERALD_MCP_CONFIG);
-const GH=profile.github,GL=profile.gitlab;
 // Plain http instead of fetch: fetch gives up on responses slower than 300s, and some tools (git sync through a
 // slow proxy, large uploads) legitimately take longer.
 // The control service restarts in place (deploys) while tasks keep running: a refused connection means the request never
 // arrived, so it is retried for up to three minutes; anything else is returned as is (no double execution).
 async function call(path,body){for(let i=0;;i++){try{return await callOnce(path,body);}catch(e){if(e?.code!=='ECONNREFUSED'||i>=90)throw e;await new Promise(r=>setTimeout(r,2000));}}}
 function callOnce(path,body,method='POST'){const payload=method==='GET'?'':JSON.stringify(body||{}),u=new URL(config.broker+path);
- return new Promise((resolve,reject)=>{const req=http.request({hostname:u.hostname,port:u.port,path:u.pathname,method,headers:{authorization:`Bearer ${config.token}`,...(method==='GET'?{}:{'content-type':'application/json','content-length':Buffer.byteLength(payload)})}},res=>{let raw='';res.setEncoding('utf8');res.on('data',c=>{raw+=c;});res.on('end',()=>{let d;try{d=JSON.parse(raw||'{}');}catch{return reject(Error('工具返回格式错误'));}if(res.statusCode>=400)return reject(Error(d.error||'工具执行失败'));resolve(d);});});
+ return new Promise((resolve,reject)=>{const req=http.request({hostname:u.hostname,port:u.port,path:u.pathname,method,headers:{authorization:`Bearer ${config.token}`,...(method==='GET'?{}:{'content-type':'application/json','content-length':Buffer.byteLength(payload)})}},res=>{let raw='';res.setEncoding('utf8');res.on('data',c=>{raw+=c;});res.on('end',()=>{let d;try{d=JSON.parse(raw||'{}');}catch{return reject(Error(english?'The tool returned invalid JSON.':'工具返回格式错误'));}if(res.statusCode>=400)return reject(Error(d.error||(english?'Tool execution failed.':'工具执行失败')));resolve(d);});});
   req.on('error',reject);req.setTimeout(0);req.end(payload);});}
 // Claude Code refuses an MCP result over ~25k tokens ("exceeds maximum allowed tokens"; about 50k characters of
 // Chinese-heavy JSON can be enough). Results are cut to a budget counted in ASCII characters, where
@@ -89,6 +90,7 @@ function capped(s){
    let cut=Math.max(0,i-200);
    if(cut>0&&s.charCodeAt(cut)>=0xDC00&&s.charCodeAt(cut)<=0xDFFF)cut--;
    const head=s.slice(0,cut);
+   if(english)return `${head}\n…[Truncated. The full result has ${s.length} characters. Narrow the time range, adjust the keywords, reduce the limit or use pagination.]`;
    return `${head}\n…[已截断：结果共 ${s.length} 字符，只保留了开头；缩小查询范围（时间、关键词、limit、分页）再查]`;
   }
  }
@@ -106,10 +108,13 @@ const ownerTool=baseTools.find(t=>t.name==='owner_config');
 // Extension actions and friend ops: named after the core ones, their arguments added to the schema (core ones win).
 const newActions=(ext.ownerActions||[]).filter(a=>!ownerTool?.inputSchema.properties.action.enum.includes(a.name));
 const friendOps=ext.friendOps||[];
+const describe=(list,prefix='')=>list.map(item=>english
+ ? `${prefix}${item.name} (${item.description})`
+ : `${prefix}${item.name}（${item.description}）`).join(english?', ':'；');
 if(ownerTool&&(newActions.length||friendOps.length)){
  const props=ownerTool.inputSchema.properties;
- if(friendOps.length)ownerTool.description+=`命令行账号操作另有 ${friendOps.map(o=>`op=${o.name}（${o.description}）`).join('；')}。`;
- if(newActions.length)ownerTool.description+=`扩展：${newActions.map(a=>`${a.name}（${a.description}）`).join('；')}。`;
+ if(friendOps.length)ownerTool.description+=english?` Additional CLI account operations include ${describe(friendOps,'op=')}.`:`命令行账号操作另有 ${describe(friendOps,'op=')}。`;
+ if(newActions.length)ownerTool.description+=english?` Extension actions include ${describe(newActions)}.`:`扩展：${describe(newActions)}。`;
  props.action.enum.push(...newActions.map(a=>a.name));
  for(const x of [...friendOps,...newActions])for(const [k,v] of Object.entries(x.params||{}))if(!props[k])props[k]=v;
  if(newActions.length)ownerTool.inputSchema.additionalProperties=true;
@@ -121,7 +126,7 @@ for(const [kind,[name,key]] of Object.entries(SECTION_TOOLS)){
  const field=tool?.inputSchema.properties[key];
  if(!field||!list.length)continue;
  field.enum.push(...list.map(s=>s.name).filter(n=>!field.enum.includes(n)));
- tool.description+=`扩展：${list.map(s=>`${key}=${s.name}（${s.description}）`).join('；')}。`;
+ tool.description+=english?` Extensions support ${describe(list,key+'=')}.`:`扩展：${describe(list,key+'=')}。`;
 }
 // Executors without a hosted web search get one backed by the control service when an extension provides it;
 // an executor can drop tools it has natively.
@@ -167,7 +172,7 @@ server.setRequestHandler(CallToolRequestSchema,async request=>{
    // An extension tool goes to the broker under its own name; an MCP-only entry under the tool it forwards to, or (dispatch)
    // under the tool its own `tool` argument picks (one entry in front of several tools).
    if(extTools.has(name)){const t=extTools.get(name),body=t.dispatch?args:{...args,tool:t.forward||name};const r=await call('/tool',body);return t.mcpResult?r:text(r);}
-   throw Error('未知工具');
+   throw Error(english?'Unknown tool.':'未知工具');
   };
   const res=await dispatch();
   if(res?.isError){

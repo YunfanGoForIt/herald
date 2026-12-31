@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Download, HardDriveDownload } from 'lucide-react';
 import { api } from '../api';
+import { brand } from '../brand';
 import { useApp } from '../context';
 import { formatTime } from '../format';
 import { Badge, Button, Card, Empty, Facts, Field, Tabs, useBusy } from '../components/ui';
@@ -9,6 +10,10 @@ import { extensionAuth, extensionSettingsTabs, loadedExtensions } from '../exten
 import { Models } from './Models';
 import { Secrets } from './Secrets';
 import { Mcp } from './Mcp';
+import { createTranslator } from '../i18n';
+import messages from '../locales/settings';
+
+const tr = createTranslator(messages);
 
 export type SystemSection = 'backup' | 'models' | 'secrets' | 'mcp' | 'skills' | 'events';
 
@@ -29,30 +34,30 @@ export default function System({ section, embedded = false }: { section?: System
   const activeExtTab = !embedded ? extraTabs.find(t => t.id === view) : undefined;
 
   const titles: Record<SystemSection, { title: string; subtitle: string }> = {
-    backup: { title: '备份与服务', subtitle: '本机快照、完整加密备份与当前服务运行环境。' },
-    models: { title: '执行器与模型', subtitle: '管理执行器优先级、模型连接与各任务类型的思考强度。' },
-    secrets: { title: '凭据', subtitle: '管理智能体和扩展所需的密钥与环境变量。' },
-    mcp: { title: 'MCP 服务', subtitle: '按执行器协议、任务受众和空间分配外部工具。更改对新任务生效。' },
-    skills: { title: '技能', subtitle: `已安装 ${skills.length} 项可用技能。` },
-    events: { title: '运行记录', subtitle: '最近 100 条系统事件与执行记录。' },
+    backup: { title: tr('backupService'), subtitle: tr('backupHelp') },
+    models: { title: tr('harnessModels'), subtitle: tr('harnessHelp') },
+    secrets: { title: tr('secrets'), subtitle: tr('secretsHelp') },
+    mcp: { title: tr('mcp'), subtitle: tr('mcpHelp') },
+    skills: { title: tr('skills'), subtitle: tr('skillsCount', { count: skills.length }) },
+    events: { title: tr('events'), subtitle: tr('eventsHelp') },
   };
 
   return (
     <>
       {embedded ? (
-        <PageHeader title={titles[view as SystemSection]?.title || '系统'} subtitle={titles[view as SystemSection]?.subtitle} />
+        <PageHeader title={titles[view as SystemSection]?.title || tr('system')} subtitle={titles[view as SystemSection]?.subtitle} />
       ) : (
         <>
-          <PageHeader title="系统" subtitle="备份、服务状态、可用技能与完整运行记录。" />
+          <PageHeader title={tr('system')} subtitle={tr('systemHelp')} />
           <Tabs
             value={view}
             onChange={setLocalView}
             options={[
-              { value: 'backup', label: '备份与服务' },
-              { value: 'models', label: '执行器' },
-              ...(owner ? [{ value: 'secrets', label: '凭据' }, { value: 'mcp', label: 'MCP 服务' }] : []),
-              { value: 'skills', label: `技能（${skills.length}）` },
-              { value: 'events', label: '运行记录' },
+              { value: 'backup', label: tr('backupService') },
+              { value: 'models', label: tr('harnesses') },
+              ...(owner ? [{ value: 'secrets', label: tr('secrets') }, { value: 'mcp', label: tr('mcp') }] : []),
+              { value: 'skills', label: tr('skillsTab', { count: skills.length }) },
+              { value: 'events', label: tr('events') },
               ...extraTabs.map(t => ({ value: t.id, label: t.label })),
             ]}
           />
@@ -65,14 +70,14 @@ export default function System({ section, embedded = false }: { section?: System
       {view === 'mcp' && <Mcp />}
       {view === 'backup' && (
         <div className="columns">
-          <Card title="备份" subtitle="空闲时每天自动保存：数据库快照保留 30 份，完整资料归档保留最近 2 份。本机快照无法应对整机损毁，请定期下载加密备份。">
+          <Card title={tr('backup')} subtitle={tr('retention')}>
             <Facts items={[
-              ['本机快照', `${snapshots.length} 份`],
-              ['最新快照', snapshots[0] || '—'],
+              [tr('localSnapshots'), tr('snapshotCount', { count: snapshots.length })],
+              [tr('latestSnapshot'), snapshots[0] || '—'],
             ]} />
             <div className="button-row">
-              <Button variant="secondary" busy={snapBusy} onClick={() => wrapSnap(() => run(() => api.snapshot(), '快照已保存'))}>
-                <HardDriveDownload size={15} />立即生成快照
+              <Button variant="secondary" busy={snapBusy} onClick={() => wrapSnap(() => run(() => api.snapshot(), tr('snapshotSaved')))}>
+                <HardDriveDownload size={15} />{tr('createSnapshot')}
               </Button>
             </div>
             <form
@@ -86,31 +91,34 @@ export default function System({ section, embedded = false }: { section?: System
                   const url = URL.createObjectURL(blob);
                   const a = document.createElement('a');
                   a.href = url;
-                  a.download = `herald-${new Date().toISOString().slice(0, 10)}.enc`;
+                  const date = new Date().toLocaleDateString('en-CA', {
+                    timeZone: brand.timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
+                  });
+                  a.download = `herald-${date}.enc`;
                   a.click();
                   setTimeout(() => URL.revokeObjectURL(url), 1000);
                   form.reset();
-                }, '加密备份已下载'));
+                }, tr('backupDownloaded')));
               }}
             >
-              <h3>下载完整加密备份</h3>
-              <p className="muted small">包含资料、会话和恢复所需密钥，用你设置的口令加密。导出前需暂停正在执行的任务。</p>
-              <Field label="导出口令（至少 16 位）">
+              <h3>{tr('downloadBackup')}</h3>
+              <p className="muted small">{tr('backupContents')}</p>
+              <Field label={tr('passphrase')}>
                 <input name="passphrase" type="password" minLength={16} maxLength={256} required autoComplete="new-password" />
               </Field>
-              <Button type="submit" busy={exportBusy}><Download size={15} />下载</Button>
+              <Button type="submit" busy={exportBusy}><Download size={15} />{tr('download')}</Button>
             </form>
           </Card>
-          <Card title="服务">
+          <Card title={tr('service')}>
             <Facts items={[
-              ['启动时间', formatTime(runtime.started)],
+              [tr('startedAt'), formatTime(runtime.started)],
               ['Node.js', runtime.node || '—'],
-              ['飞书 CLI', runtime.larkVersion ? <Badge tone="muted">{runtime.larkVersion}</Badge> : '—'],
-              ['执行容器', runtime.workerReady === undefined ? '—' : runtime.workerReady ? <Badge tone="ok">已就绪</Badge> : <Badge tone="warn">安装中</Badge>],
-              ['执行器版本', (state.harnesses || []).some(h => h.version)
+              [tr('feishuCli'), runtime.larkVersion ? <Badge tone="muted">{runtime.larkVersion}</Badge> : '—'],
+              [tr('worker'), runtime.workerReady === undefined ? '—' : runtime.workerReady ? <Badge tone="ok">{tr('ready')}</Badge> : <Badge tone="warn">{tr('installing')}</Badge>],
+              [tr('versions'), (state.harnesses || []).some(h => h.version)
                 ? <span className="row wrap">{(state.harnesses || []).filter(h => h.version).map(h => <Badge key={h.id} tone="muted">{h.label} {h.version}</Badge>)}</span>
-                : '见「执行器与模型」'],
-              ['时区', runtime.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone],
+                : tr('seeHarness')],
+              [tr('timeZone'), runtime.timezone || brand.timeZone],
               ...Object.entries((runtime.facts && typeof runtime.facts === 'object' ? runtime.facts : {}) as Record<string, any>).map(([k, v]): [string, string] => [k, v === null || v === undefined ? '—' : String(v)]),
             ]} />
           </Card>
@@ -130,13 +138,13 @@ export default function System({ section, embedded = false }: { section?: System
             </Card>
           ))}
         </div>
-      ) : <Card><Empty title="没有安装技能" /></Card>)}
+      ) : <Card><Empty title={tr('noSkills')} /></Card>)}
 
       {view === 'events' && (
-        <Card subtitle="最近 100 条">
+        <Card subtitle={tr('recentEvents')}>
           <div className="table-wrap">
             <table>
-              <thead><tr><th>时间</th><th>类型</th><th>场景</th><th>内容</th></tr></thead>
+              <thead><tr><th>{tr('time')}</th><th>{tr('type')}</th><th>{tr('workspace')}</th><th>{tr('content')}</th></tr></thead>
               <tbody>
                 {state.events.map(e => (
                   <tr key={e.id}>

@@ -30,7 +30,8 @@ test('timed messages wait for their time and a woken task gets no receipt', asyn
  assert.equal(statusOf(wait).status, 'pending');
  // No bot connection in this test: being picked up at all shows up as blocked for that reason.
  assert.equal(statusOf(due).status, 'blocked');
- assert.match(statusOf(dropped).error, /取消/);
+ const {defaultLocale}=await import('../core/i18n/context.ts');
+ assert.match(statusOf(dropped).error,defaultLocale==='en'?/cancelled/:/取消/);
 
  // First round and failover retries (attempts=2) remind after 1 min; qa and woken tasks never nag.
  db.prepare("INSERT INTO checkpoints(task_id,executor,kind,text,created) VALUES('live','codex','start','',?)").run(new Date(Date.now() - 4 * 60e3).toISOString());

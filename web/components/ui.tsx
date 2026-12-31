@@ -2,7 +2,12 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { X, KeyRound, Inbox, Loader2 } from 'lucide-react';
-import type { Tone } from '../format';
+import { formatCount, type Tone } from '../format';
+
+import { createTranslator } from '../i18n';
+import messages from '../locales/overview';
+
+const tr = createTranslator(messages);
 
 type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
 
@@ -89,13 +94,13 @@ export function SecretField({ name, label, saved, hint, placeholder, required }:
       {saved && !replacing ? (
         <div className="secret-saved">
           <KeyRound size={15} />
-          <span>已保存</span>
-          <button type="button" className="link" onClick={() => setReplacing(true)}>替换</button>
+          <span>{tr('saved')}</span>
+          <button type="button" className="link" onClick={() => setReplacing(true)}>{tr('replace')}</button>
         </div>
       ) : (
         <div className="secret-input">
           <input name={name} type="password" autoComplete="new-password" required={required ?? !saved} placeholder={placeholder} autoFocus={replacing} />
-          {replacing && <button type="button" className="link" onClick={() => setReplacing(false)}>保留原值</button>}
+          {replacing && <button type="button" className="link" onClick={() => setReplacing(false)}>{tr('keep')}</button>}
         </div>
       )}
       {hint && <small className="field-hint">{hint}</small>}
@@ -146,7 +151,7 @@ export function Empty({ title, children, action }: { title: string; children?: R
   );
 }
 
-export function Loading({ text = '正在读取…' }: { text?: string }) {
+export function Loading({ text = tr('loading') }: { text?: string }) {
   return (
     <div className="loading-inline">
       <Loader2 size={16} className="spin" />
@@ -195,7 +200,7 @@ export function Dialog({ title, onClose, children, side, wide, hasDraft }: {
   // Anything typed into the dialog makes a stray backdrop click, Esc or × ask first instead of discarding it.
   const dirty = useRef(false);
   const close = useCallback(() => {
-    if ((hasDraft ? hasDraft() : dirty.current) && !window.confirm('放弃还没保存的内容？')) return;
+    if ((hasDraft ? hasDraft() : dirty.current) && !window.confirm(tr('discard'))) return;
     onClose();
   }, [onClose, hasDraft]);
   useEffect(() => {
@@ -218,7 +223,7 @@ export function Dialog({ title, onClose, children, side, wide, hasDraft }: {
       >
         <header className="dialog-head">
           <h2>{title}</h2>
-          <button type="button" className="icon-btn" aria-label="关闭" onClick={close}>
+          <button type="button" className="icon-btn" aria-label={tr('close')} onClick={close}>
             <X size={18} />
           </button>
         </header>
@@ -252,7 +257,7 @@ export function Tabs<T extends string>({ value, options, onChange }: {
           onClick={() => onChange(o.value)}
         >
           {o.label}
-          {o.count !== undefined && o.count > 0 && <span className="tab-count">{o.count}</span>}
+          {o.count !== undefined && o.count > 0 && <span className="tab-count">{formatCount(o.count)}</span>}
         </button>
       ))}
     </div>

@@ -1,21 +1,21 @@
 import { createRef, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { PanelRight, X } from 'lucide-react';
-import { extensionSlots } from '../extensions';
+import type { ChatAsideContext } from '../extensions';
+import { ExtensionSlot, visibleSlots } from './ExtensionSlot';
+import { createTranslator, getLocale } from '../i18n';
+import catalog from '../locales/work';
 import type { AppState } from '../types';
 
-const labels = {
-  chatAside: ['Chat panel', '对话面板'],
-  openChatAside: ['Open chat panel', '展开对话面板'],
-  closeChatAside: ['Close chat panel', '收起对话面板'],
-} as const;
+const tr = createTranslator(catalog);
 // Measure the chat area after the dashboard navigation takes its share.
 const DOCK_WIDTH = 244 + 480 + 288;
 
-export function useChatAside(state: AppState, thread: { id: string; spaceId: string; canWrite: boolean } | undefined) {
+export function useChatAside(state: AppState, thread: ChatAsideContext | undefined) {
   const shellRef = useRef<HTMLDivElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
   const drawer = useRef<HTMLDialogElement>(null);
-  const slots = useMemo(() => extensionSlots(state, 'chatAside'), [state]);
+  const locale = getLocale();
+  const slots = useMemo(() => thread ? visibleSlots(state, 'chatAside', thread) : [], [state, thread, locale]);
   const storageKey = 'herald.web.chatAsideOpen.' + (state.actor?.userId || 'owner');
   const [docked, setDocked] = useState(false);
   const [expanded, setExpanded] = useState(true);
@@ -23,7 +23,7 @@ export function useChatAside(state: AppState, thread: { id: string; spaceId: str
   const enabled = slots.length > 0;
   const visible = enabled && !!thread && (docked ? expanded : drawerOpen);
   // A delayed callback from an unmounted slot must not close the next chat's panel.
-  const closeButton = useMemo(() => createRef<HTMLButtonElement>(), [visible, thread?.id, docked]);
+  const closeButton = useMemo(() => createRef<HTMLButtonElement>(), [visible, thread?.threadId, docked]);
 
   useLayoutEffect(() => {
     const shell = shellRef.current;
@@ -36,7 +36,7 @@ export function useChatAside(state: AppState, thread: { id: string; spaceId: str
   }, [enabled, storageKey]);
 
   // Compact layouts always start closed. Opening a drawer never changes the desktop preference.
-  useLayoutEffect(() => { setDrawerOpen(false); }, [docked, enabled, storageKey, thread?.id]);
+  useLayoutEffect(() => { setDrawerOpen(false); }, [docked, enabled, storageKey, thread?.threadId]);
   useLayoutEffect(() => {
     const dialog = drawer.current;
     if (docked && document.activeElement === toggle.current) closeButton.current?.focus();
@@ -59,10 +59,19 @@ export function useChatAside(state: AppState, thread: { id: string; spaceId: str
   const close = useCallback(() => {
     if (closeButton.current) setOpen(false);
   }, [closeButton, setOpen]);
-  const locale = document.documentElement.lang.startsWith('zh') ? 1 : 0;
-  const tr = (key: keyof typeof labels) => labels[key][locale];
+  const count = useMemo(() => {
+    if (!thread || visible) return 0;
+    let total = 0;
+    for (const slot of slots) {
+      try {
+        const value = slot.badge?.(state, thread) ?? 0;
+        if (Number.isSafeInteger(value) && value > 0) total = Math.min(100, total + value);
+      } catch { /* An invalid counter cannot hide a panel. */ }
+    }
+    return total;
+  }, [slots, thread, state, visible]);
   const content = useMemo(() => visible && thread && (
-    <div className="chat-aside" key={thread.id}>
+    <div className="chat-aside" key={thread.threadId}>
       <header className="chat-rail-head">
         <span className="chat-rail-title">{tr('chatAside')}</span>
         <button type="button" className="icon-btn" ref={closeButton} aria-label={tr('closeChatAside')} onClick={close}>
@@ -70,20 +79,23 @@ export function useChatAside(state: AppState, thread: { id: string; spaceId: str
         </button>
       </header>
       <div className="chat-aside-body">
-        {slots.map((Slot, i) => (
-          <Slot key={i} threadId={thread.id} spaceId={thread.spaceId} canWrite={thread.canWrite} onClose={close} />
+        {slots.map(({name, component: Slot}) => (
+          <ExtensionSlot key={name} name={name}><Slot {...thread} onClose={close} /></ExtensionSlot>
         ))}
       </div>
     </div>
   ), [visible, thread, slots, close, locale]);
+  const badge = count > 99 ? '99+' : String(count);
   const label = visible ? tr('closeChatAside') : tr('openChatAside');
   return {
     shellRef,
     docked: visible && docked,
     button: enabled && thread && (
-      <button type="button" className="icon-btn" ref={toggle} title={label} aria-label={label}
+      <button type="button" className="icon-btn chat-aside-toggle" ref={toggle} title={label} aria-label={label}
+        aria-description={count ? tr('chatAsideCount', { count: badge }) : undefined}
         aria-expanded={visible} aria-controls={visible ? 'chat-aside' : undefined} onClick={() => setOpen(!visible)}>
         <PanelRight size={16} />
+        {count > 0 && <span aria-hidden="true" className="chat-aside-count">{badge}</span>}
       </button>
     ),
     panel: visible && (docked ? (

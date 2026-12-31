@@ -31,7 +31,7 @@
 <meta name="twitter:description" content="Open-source and self-hosted. One container per task, a broker for every outside action, approvals you answer in chat.">
 <meta name="twitter:image" content="https://herald.astrollect.com/assets/og-en.png">
 <script type="application/ld+json">
-{"@context":"https://schema.org","@type":"SoftwareSourceCode","name":"Herald","description":"A self-hosted agent platform: chat channels, a CLI and a web dashboard feed a scheduler that runs every task in its own container with a pluggable harness; a server-side broker checks every outside action.","url":"https://herald.astrollect.com/","codeRepository":"https://github.com/jgwy/herald","programmingLanguage":"TypeScript","runtimePlatform":"Node.js","license":"https://github.com/jgwy/herald/blob/main/LICENSE","version":"0.2.1","author":{"@type":"Person","name":"Zhengming Zhang","url":"https://montyzhang.com","email":"mailto:zmzhang@astrollect.com","affiliation":{"@type":"CollegeOrUniversity","name":"Southeast University"}},"inLanguage":"en"}
+{"@context":"https://schema.org","@type":"SoftwareSourceCode","name":"Herald","description":"A self-hosted agent platform: chat channels, a CLI and a web dashboard feed a scheduler that runs every task in its own container with a pluggable harness; a server-side broker checks every outside action.","url":"https://herald.astrollect.com/","codeRepository":"https://github.com/jgwy/herald","programmingLanguage":"TypeScript","runtimePlatform":"Node.js","license":"https://github.com/jgwy/herald/blob/main/LICENSE","version":"0.2.2","author":{"@type":"Person","name":"Zhengming Zhang","url":"https://montyzhang.com","email":"mailto:zmzhang@astrollect.com","affiliation":{"@type":"CollegeOrUniversity","name":"Southeast University"}},"inLanguage":"en"}
 </script>
 <script>document.documentElement.classList.add('js')</script>
 <link rel="stylesheet" href="/styles/tokens.css">
@@ -76,7 +76,7 @@
   </div>
   <div class="container hero__inner">
     <div class="hero__copy">
-      <a class="pill" href="/changelog/"><span class="pill__tag">v0.2.1</span>Shared chats, model routing and interactive cards <span class="pill__arrow" aria-hidden="true">→</span></a>
+      <a class="pill" href="/changelog/"><span class="pill__tag">v0.2.2</span>English and Chinese dashboard and reply preferences <span class="pill__arrow" aria-hidden="true">→</span></a>
       <h1 class="hero__title" id="hero-title">Your own AI agent, <span class="text-gradient">living in your team's chats.</span></h1>
       <p class="hero__lead">Herald is an open-source, self-hosted agent platform. Your team asks in <strong>Feishu/Lark, QQ or WeChat</strong>; every task runs in its own container with <strong>no credentials inside</strong>, a server-side broker checks every action it takes outside, and risky steps wait until you reply <strong>“approve”</strong>.</p>
       <div class="hero__ctas">
@@ -447,7 +447,7 @@ docker build -t herald-git:1 deploy/git</code></pre>
       </li>
     </ol>
     <div class="qs__req" data-reveal>
-      <span><b>You need:</b> Linux · Docker · Node.js 26.13+ · pnpm · git · one harness account</span>
+      <span><b>You need:</b> Linux · Docker · Node.js 26.15.1+ · pnpm · git · one harness account</span>
       <span>Just looking? <code class="inline">VITE_MOCK=1 pnpm exec vite</code> runs the dashboard on mock data.</span>
       <a class="link-arrow" href="/docs/en/getting-started/">Full walkthrough</a>
     </div>
@@ -463,9 +463,9 @@ docker build -t herald-git:1 deploy/git</code></pre>
     </div>
     <div class="faq" data-faq data-reveal>
       <div class="faq__item"><h3 class="faq__q"><button class="faq__btn" type="button" aria-expanded="true" aria-controls="faq-1" id="faq-1-q">Is Herald ready for production?<span class="faq__icon" aria-hidden="true"></span></button></h3>
-        <div class="faq__a" id="faq-1" role="region" aria-labelledby="faq-1-q"><div><p>Herald 0.2.1 is an early release. Before 1.0, interfaces, the SDK and the database schema may change between minor versions. Read the changelog before upgrading — and restart with <code class="inline">deploy/restart-safe.sh</code>, which waits for unfinished writes; running tasks are picked up again after the restart.</p></div></div></div>
-      <div class="faq__item"><h3 class="faq__q"><button class="faq__btn" type="button" aria-expanded="false" aria-controls="faq-2" id="faq-2-q">Why is the dashboard in Chinese?<span class="faq__icon" aria-hidden="true"></span></button></h3>
-        <div class="faq__a is-closed" id="faq-2" role="region" aria-labelledby="faq-2-q"><div><p>Herald grew up with Chinese-speaking teams. For now the dashboard and the server's own messages (errors, notices, approval prompts) are in Chinese; the strings haven't been extracted for translation yet. The default prompts are English, the agent replies in the <code class="inline">language</code> you set — or the language it's addressed in — and approvals accept English replies like <code class="inline">approve</code> and <code class="inline">reject</code>. Help with translation is welcome.</p></div></div></div>
+        <div class="faq__a" id="faq-1" role="region" aria-labelledby="faq-1-q"><div><p>Herald 0.2.2 is an early release. Before 1.0, interfaces, the SDK and the database schema may change between minor versions. Read the changelog before upgrading — and restart with <code class="inline">deploy/restart-safe.sh</code>, which waits for unfinished writes; running tasks are picked up again after the restart.</p></div></div></div>
+      <div class="faq__item"><h3 class="faq__q"><button class="faq__btn" type="button" aria-expanded="false" aria-controls="faq-2" id="faq-2-q">Can I use the dashboard and chat in different languages?<span class="faq__icon" aria-hidden="true"></span></button></h3>
+        <div class="faq__a is-closed" id="faq-2" role="region" aria-labelledby="faq-2-q"><div><p>Yes. Choose English or Simplified Chinese at sign-in or in your account settings. In the deployment profile, <code class="inline">defaultLocale</code> sets the dashboard default and <code class="inline">language</code> sets the agent’s default reply language. You can also choose a reply language for a workspace or conversation.</p></div></div></div>
       <div class="faq__item"><h3 class="faq__q"><button class="faq__btn" type="button" aria-expanded="false" aria-controls="faq-3" id="faq-3-q">Which models does it use?<span class="faq__icon" aria-hidden="true"></span></button></h3>
         <div class="faq__a is-closed" id="faq-3" role="region" aria-labelledby="faq-3-q"><div><p>Whatever your harness accounts give you. You need at least one of: a Claude Code subscription, an API credential for Codex, or a Gemini API key for Antigravity. Model defaults per role can be set in the profile or on the dashboard.</p></div></div></div>
       <div class="faq__item"><h3 class="faq__q"><button class="faq__btn" type="button" aria-expanded="false" aria-controls="faq-4" id="faq-4-q">Do I need Feishu/Lark, QQ or WeChat?<span class="faq__icon" aria-hidden="true"></span></button></h3>
@@ -506,12 +506,12 @@ docker build -t herald-git:1 deploy/git</code></pre>
   author  = {Zhang, Zhengming},
   title   = {Herald: A Self-Hosted AI Agent Platform},
   year    = {2026},
-  version = {0.2.1},
+  version = {0.2.2},
   url     = {https://github.com/jgwy/herald},
   license = {AGPL-3.0-only}
 }</code></pre>
           <button class="copy-btn" type="button" data-copy aria-label="Copy BibTeX" data-copied="Copied"><svg class="cp" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg><svg class="ok" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button></div>
-        <p class="author__plain">Zhang, Z. (2026). <i>Herald: A self-hosted AI agent platform</i> (Version 0.2.1) [Computer software]. https://github.com/jgwy/herald</p>
+        <p class="author__plain">Zhang, Z. (2026). <i>Herald: A self-hosted AI agent platform</i> (Version 0.2.2) [Computer software]. https://github.com/jgwy/herald</p>
       </article>
     </div>
   </div>

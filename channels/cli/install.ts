@@ -1,5 +1,6 @@
 // The installer, the CLI file itself and its update check (public, no secrets inside). Part of the CLI server
 // (server.ts).
+import {getLocale,t} from '../../core/i18n/server.ts';
 import {createHash} from 'node:crypto';
 import {cliScripts, cliText} from '../../core/extensions.ts';
 import {tierOf} from '../../core/access/index.ts';
@@ -28,7 +29,7 @@ export function installRoutes(app: any) {
   if (String(req.query?.sha || '') !== latest) return {latest: false, sha: latest, version, released};
   const stamp = {
    sha: latest, version, released, checked: new Date().toISOString(), expires: new Date(Date.now() + STAMP_TTL_MS).toISOString(),
-   note: 'Update check complete: Herald CLI is up to date',
+   note: t('Update check complete: Herald CLI is up to date','已完成更新检查，Herald CLI 为最新版本'),
   };
   return {latest: true, version, released, stamp};
  });
@@ -37,26 +38,26 @@ export function installRoutes(app: any) {
   const url = new URL(publicUrl() || 'http://127.0.0.1:18760');
   const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
   if (url.username || url.password || url.search || url.hash || (url.protocol !== 'https:' && !(loopback && url.protocol === 'http:'))) {
-   throw fail('CLI 安装地址需要 HTTPS，或本机 HTTP', 400);
+   throw fail(t('Use HTTPS or localhost HTTP for the CLI installer.','CLI 安装地址需要 HTTPS，或本机 HTTP'), 400);
   }
   const base = url.href.replace(/\/+$/, '');
   const quote = (value: string) => "'" + value.replace(/'/g, "'\\''") + "'";
-  return reply.type('text/x-shellscript; charset=utf-8').send(`#!/bin/sh
-# Herald CLI installer (needs Node.js 18+)
+  return reply.header('Vary','Accept-Language').header('Content-Language',getLocale()).type('text/x-shellscript; charset=utf-8').send(`#!/bin/sh
+# Herald CLI installer (needs Node.js 26.15.1+)
 set -eu
 umask 077
-command -v node >/dev/null 2>&1 || { echo "Node.js 18 or newer is required: https://nodejs.org" >&2; exit 1; }
+command -v node >/dev/null 2>&1 && node -e 'const [m,n,p]=process.versions.node.split(".").map(Number);process.exit(m>26 || (m===26 && (n>15 || (n===15 && p>=1))) ? 0 : 1)' || { echo "${t('Node.js 26.15.1 or newer is required: https://nodejs.org','需要 Node.js 26.15.1 或更新版本，下载地址 https://nodejs.org')}" >&2; exit 1; }
 mkdir -p "$HOME/.local/bin"
 tmp=$(mktemp "$HOME/.local/bin/.herald.XXXXXX")
 trap 'rm -f "$tmp"' EXIT
 status=$(curl -fsS -w '%{http_code}' ${quote(base + '/cli/herald')} -o "$tmp")
-[ "$status" = 200 ] || { echo "Unexpected CLI download status $status" >&2; exit 1; }
+[ "$status" = 200 ] || { echo "${t('Unexpected CLI download status $status','CLI 下载返回异常状态 $status')}" >&2; exit 1; }
 chmod 755 "$tmp"
 mv -f "$tmp" "$HOME/.local/bin/herald"
 CFG="\${XDG_CONFIG_HOME:-$HOME/.config}/herald"; [ -f "$CFG/config.json" ] || { mkdir -p "$CFG"; printf '%s\\n' ${quote(JSON.stringify({server: base}))} > "$CFG/config.json"; }
-echo "Installed to $HOME/.local/bin/herald"
-case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo "Note: add $HOME/.local/bin to your PATH";; esac
-echo "Next: herald login (Feishu) or herald login --key <key>"
+echo "${t('Installed to $HOME/.local/bin/herald','已安装到 $HOME/.local/bin/herald')}"
+case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo "${t('Note: add $HOME/.local/bin to your PATH','请将 $HOME/.local/bin 加入 PATH')}";; esac
+echo "${t('Next: herald login (Feishu) or herald login --key <key>','下一步运行 herald login（飞书）或 herald login --key <密钥>')}"
 `);
  });
 }

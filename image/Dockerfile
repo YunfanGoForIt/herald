@@ -1,12 +1,15 @@
-FROM node:26.15.0-trixie-slim
+FROM node:26.15.1-trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-venv git curl ripgrep jq unzip zip pandoc poppler-utils fonts-noto-cjk ca-certificates bash build-essential libreoffice-writer libreoffice-impress libreoffice-calc tesseract-ocr tesseract-ocr-chi-sim ghostscript openssh-client rsync sshpass && rm -rf /var/lib/apt/lists/*
 # Build from the repository root: docker build -t herald-worker:0.1.0 -f image/Dockerfile .
-COPY --from=ghcr.io/astral-sh/uv:0.13.6 /uv /usr/local/bin/uv
+COPY --from=ghcr.io/astral-sh/uv:0.14.0 /uv /usr/local/bin/uv
 COPY image/requirements.lock image/requirements.authoring.lock /opt/
 RUN python3 -m venv /opt/python && /usr/local/bin/uv pip install --no-cache --python /opt/python/bin/python -r /opt/requirements.lock -r /opt/requirements.authoring.lock
 WORKDIR /opt/worker
 COPY image/package.json image/package-lock.json ./
-RUN npm ci --omit=dev --no-audit --no-fund && test -x node_modules/.bin/pi && test -x node_modules/.bin/opencode && npm cache clean --force
+RUN npm install --global --ignore-scripts --no-audit --no-fund "$(node -p 'require("./package.json").packageManager')" && \
+    npm ci --strict-allow-scripts --omit=dev --no-audit --no-fund && \
+    test -x node_modules/.bin/pi && test -x node_modules/.bin/opencode && \
+    test -x node_modules/@larksuite/cli/bin/lark-cli && npm cache clean --force
 COPY image/authoring.package.json /opt/authoring/package.json
 COPY image/authoring.package-lock.json /opt/authoring/package-lock.json
 RUN cd /opt/authoring && npm ci --ignore-scripts --no-audit --no-fund && npm cache clean --force

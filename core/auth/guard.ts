@@ -8,6 +8,8 @@ import {pluginAuthorize} from '../extension-hooks.ts';
 export type ActorRole = 'owner' | 'admin' | 'member' | 'guest';
 
 export interface Actor {
+ locale?: import('../i18n/shared.ts').Locale | null;
+ replyLocale?: import('../i18n/shared.ts').Locale | null;
  userId: string;
  displayName: string;
  role: ActorRole;

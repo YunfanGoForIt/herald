@@ -1,3 +1,4 @@
+import {t as tr} from '../../i18n/context.ts';
 // Keyword extraction, relevance scoring, automatic memory attachment (memoryFor), and the recall tool.
 import {db} from '../../store.ts';
 import {readSpace} from '../../access/disclosure.ts';
@@ -9,6 +10,7 @@ import {attachScopes, clip, episodeScope, origin, recallScopes, requestText, sg,
 const STOP_WORDS = '说的 似乎 无法 完了 上次 一下 一个 这个 那个 什么 怎么 怎样 为什么 为啥 现在 还是 可以 是否 我们 你们 他们 自己 没有 不是 就是 然后 但是 因为 所以 如果 已经 知道 看看 帮我 一起 这些 那些 之前 刚才 还有 时候 东西 问题 情况 这样 那样 需要 应该 能不能 有没有 好的 谢谢 收到 同学 后来 怎么样 能用 解决 处理 结果 进展 大家 老师 请问 麻烦';
 const STOP = new Set([
  ...STOP_WORDS.split(' '),
+ ...'about also and are can could did does for from have how into please tell that the their there these this those what when where which who will with would you your'.split(' '),
  ...[AGENT, AGENT.toLowerCase(), OWNER, profile.owner.nickname].filter(Boolean),
 ]);
 const seg = new Intl.Segmenter('zh', {granularity: 'word'});
@@ -19,8 +21,10 @@ export function keywords(text: string, max = 14) {
  const s = String(text || '').replace(/<at[^>]*>[^<]*<\/at>/g, ' ').replace(/https?:\/\/\S+/g, ' ').slice(0, 4000);
  const words = new Set<string>();
  for (const m of s.match(/[A-Za-z0-9][\w.-]{2,}/g) || []) {
-  if (!STOP.has(m)) words.add(m.toLowerCase());
+  const token=m.toLowerCase().replace(/[.-]+$/,'');
+  if (token.length>=3 && !STOP.has(token)) words.add(token);
  }
+ if (!/\p{Script=Han}/u.test(s)) return [...words].slice(0,max);
  let run = '';
  const flush = () => { if (run.length >= 2 && run.length <= 6 && !STOP.has(run)) words.add(run); run = ''; };
  for (const w of seg.segment(s)) {
@@ -85,7 +89,7 @@ function chatProfile(chatId: string | null | undefined, scopes: string[]) {
  const page: any = db.prepare(`SELECT path,title,summary,body FROM documents WHERE path IS NOT NULL AND tags LIKE ? AND space_id IN (${scopes.map(() => '?').join(',')}) ORDER BY updated DESC LIMIT 1`)
   .get('%' + chatTag(chatId) + '%', ...scopes);
  if (!page) return '';
- return `【本群档案】/library/${page.path}（${clip(page.title, 40)}）：\n${clip(String(page.body || page.summary).trim(), PROFILE_CHARS)}`;
+ return `${tr('[Group profile] ','【本群档案】')}/library/${page.path}（${clip(page.title, 40)}）：\n${clip(String(page.body || page.summary).trim(), PROFILE_CHARS)}`;
 }
 
 /** Memory block attached to a message plus matching knowledge pages. */
@@ -106,19 +110,19 @@ export function memoryFor(t: any, freshSession: boolean) {
  const parts: string[] = [];
  const profile = freshSession ? chatProfile(o.chatId, scopes) : '';
  if (profile) parts.push(profile);
- if (relevant.length) parts.push(`【相关记忆】你以前做过的、和这条有关的事（是你当时的答复，可能已被纠正；细节用 recall id=<#编号> 读全文）：\n${relevant.map(line).join('\n')}`);
- if (recent.length) parts.push(`【本聊天最近做过的事】\n${recent.map(line).join('\n')}`);
+ if (relevant.length) parts.push(`${tr('[Related memories] Prior answers may be outdated. Use recall id=<id> to read details.','【相关记忆】你以前做过的、和这条有关的事（是你当时的答复，可能已被纠正；细节用 recall id=<#编号> 读全文）：')}\n${relevant.map(line).join('\n')}`);
+ if (recent.length) parts.push(`${tr('[Recent work in this chat]','【本聊天最近做过的事】')}\n${recent.map(line).join('\n')}`);
  const wider = recallScopes(t).filter(s => !scopes.includes(s));
  if (kws.length && wider.length) {
   const n = candidates(wider, t, 2000).filter(e => score(e, kws, null) >= WIDER_MIN_SCORE).length;
-  if (n) parts.push(`（其他范围还有 ${n} 条可能相关的记忆，需要时用 recall 查；那些内容不能直接发到本聊天。）`);
+  if (n) parts.push(tr('There are {n} other potentially relevant memories. Use recall if needed. Do not disclose them in this chat.', '（其他范围还有 {n} 条可能相关的记忆，需要时用 recall 查；那些内容不能直接发到本聊天。）',{n}));
  }
  if (kws.length) {
   try {
    const pages = (kbSearch(readSpace(t), kws.slice(0, 6).join(' '), 6) as any[])
     .filter((p: any) => scopes.includes(p.scope) || p.scope === 'shared')
     .slice(0, 3);
-   if (pages.length) parts.push(`【相关知识页】先读再答，别凭印象说不知道：\n${pages.map(p => `- ${p.path || p.id}：${clip(p.title, 60)}${p.summary ? `——${clip(p.summary, 120)}` : ''}`).join('\n')}`);
+   if (pages.length) parts.push(`${tr('[Related pages] Read these before answering.','【相关知识页】先读再答，别凭印象说不知道：')}\n${pages.map(p => `- ${p.path || p.id}：${clip(p.title, 60)}${p.summary ? `——${clip(p.summary, 120)}` : ''}`).join('\n')}`);
   } catch {}
  }
  return parts.join('\n');
@@ -136,13 +140,13 @@ function openTask(task: any, prefix: string, scopes: string[], user: any) {
  return {
   space_id: episodeScope(t), id: t.id.slice(0, 8), when: `${sg(t.created)} ${TZ_LABEL}`, status: t.status, executor: t.executor,
   title: clip(t.title, 120), request: requestText(t), traces: traces(t), latestCalls,
-  note: '这项还没结束，所以还没有记忆：上面是它现在的状态、请求和最近的工具调用；要等它的结果，用 schedule_wake 过一会儿再查',
+  note: tr('The task is still active. Its current state, request and recent calls are shown. Use schedule_wake to check again later.','这项还没结束，所以还没有记忆：上面是它现在的状态、请求和最近的工具调用；要等它的结果，用 schedule_wake 过一会儿再查'),
  };
 }
 
 function recallOne(task: any, b: any, scopes: string[], user: any) {
  const prefix = String(b.id).trim().replace(/^#/, '').slice(0, 36);
- const notFound = () => Object.assign(new Error('没有这条记忆，或当前场景不能读'), {statusCode: 404});
+ const notFound = () => Object.assign(new Error(tr('Memory not found or unavailable in this workspace.','没有这条记忆，或当前场景不能读')), {statusCode: 404});
  if (prefix.length < MIN_ID_CHARS) throw notFound();
  const e: any = db.prepare('SELECT * FROM episodes WHERE task_id LIKE ?').get(prefix + '%');
  if (!e) {
@@ -170,9 +174,10 @@ export function recall(w: any, b: any) {
  if (b?.id) return recallOne(t, b, scopes, user);
  const limit = Math.min(30, Math.max(1, Number(b?.limit) || 10));
  const only = b?.scope ? [String(b.scope)].filter(s => scopes.includes(s)) : scopes;
- if (b?.scope && !only.length) throw Object.assign(new Error(`当前场景不能回忆 ${b.scope} 的事`), {statusCode: 403});
+ if (b?.scope && !only.length) throw Object.assign(new Error(tr('This workspace cannot recall events in {scope}.','当前场景不能回忆 {scope} 的事',{scope:b.scope})), {statusCode: 403});
  let pool = candidates(only, t, 5000);
- if (b?.chat && origin(t).chatId) pool = pool.filter(e => e.chat_id === origin(t).chatId);
+ const chatId=origin(t).chatId;
+ if (b?.chat && chatId) pool = pool.filter(e => e.chat_id === chatId);
  const dayStart = (d: any) => localMidnight(d).toISOString();
  const dayEnd = (d: any) => new Date(localMidnight(d).getTime() + 86400e3).toISOString();
  if (b?.since) pool = pool.filter(e => e.created >= dayStart(b.since));
@@ -180,7 +185,7 @@ export function recall(w: any, b: any) {
  if (b?.who) pool = pool.filter(e => String(e.asker || '').includes(String(b.who)));
  const kws = keywords(String(b?.query || ''));
  const ranked = kws.length
-  ? pool.map(e => ({e, s: score(e, kws, origin(t).chatId || null)})).filter(x => x.s > 0).sort((a, b) => b.s - a.s).map(x => x.e)
+  ? pool.map(e => ({e, s: score(e, kws, chatId || null)})).filter(x => x.s > 0).sort((a, b) => b.s - a.s).map(x => x.e)
   : pool;
  const items = ranked.slice(0, limit).map(e => ({
   space_id: e.scope, id: e.task_id.slice(0, 8), when: sg(e.created), place: e.place, asker: e.asker, status: e.status,
@@ -188,6 +193,6 @@ export function recall(w: any, b: any) {
  }));
  return {
   count: ranked.length, items,
-  hint: ranked.length ? '用 id 读一条的全文（原始请求、完整答复、工具调用）' : '没找到：换个关键词（人名、项目名、记录编号），或去掉日期/范围条件',
+  hint: ranked.length ? tr('Use an ID to read the original request, complete answer and tool calls.','用 id 读一条的全文（原始请求、完整答复、工具调用）') : tr('No matches. Try a name, project or reference ID, or remove the date and scope filters.','没找到：换个关键词（人名、项目名、记录编号），或去掉日期/范围条件'),
  };
 }

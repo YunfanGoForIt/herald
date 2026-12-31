@@ -1,6 +1,11 @@
 import { useState } from 'react';
 import { request } from '../api';
 import { Button, Dialog, ErrorNote, Field } from '../components/ui';
+import { brand } from '../brand';
+import { createTranslator, getLocale } from '../i18n';
+import messages from '../locales/settings';
+
+const tr = createTranslator(messages);
 
 export type InviteProvider = { id: string; label: string };
 export type Invitation = {
@@ -11,6 +16,14 @@ export type Invitation = {
   expires: number;
   spaces: { spaceId: string; role: 'member' | 'viewer' }[];
 };
+
+export function invitationExpiry(expires: number) {
+  const time = new Date(expires).toLocaleString(getLocale(), {
+    timeZone: brand.timeZone, timeZoneName: 'short', year: 'numeric', month: 'short',
+    day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  });
+  return tr('expires', { time });
+}
 
 export function TeamInvitation({ providers, spaces, onClose, reload }: {
   providers: InviteProvider[];
@@ -27,12 +40,12 @@ export function TeamInvitation({ providers, spaces, onClose, reload }: {
   async function create(form: HTMLFormElement) {
     const data = new FormData(form);
     const provider = providers.find(p => p.id === data.get('provider'));
-    if (!provider) return setError('请选择登录方式');
+    if (!provider) return setError(tr('chooseProvider'));
     const grants = available.flatMap(({ id }) => {
       const role = data.get('space-' + id);
       return role ? [{ spaceId: id, role }] : [];
     });
-    if (!grants.length) return setError('请至少授权一个空间');
+    if (!grants.length) return setError(tr('chooseSpace'));
     setBusy(true);
     setError('');
     try {
@@ -44,59 +57,59 @@ export function TeamInvitation({ providers, spaces, onClose, reload }: {
       setIssued({ ...result, label: provider.label });
       await reload();
     } catch (e: any) {
-      setError(e.message || '生成邀请码失败');
+      setError(e.message || tr('inviteFailed'));
     } finally {
       setBusy(false);
     }
   }
 
   if (issued) return (
-    <Dialog key="issued" title="一次性邀请码" onClose={onClose}>
+    <Dialog key="issued" title={tr('singleUseCode')} onClose={onClose}>
       <div className="form">
-        <p>请私下将邀请码交给受邀人。对方在登录页选择「{issued.label}」，完成身份验证后输入此码。</p>
-        <Field label="邀请码仅显示这一次" hint={`有效期至 ${new Date(issued.expires).toLocaleString()}`}>
+        <p>{tr('deliverCode', { provider: issued.label })}</p>
+        <Field label={tr('codeOnce')} hint={invitationExpiry(issued.expires)}>
           <input readOnly autoFocus value={issued.token} onFocus={e => e.target.select()} />
         </Field>
-        <div className="button-row end"><Button onClick={onClose}>完成</Button></div>
+        <div className="button-row end"><Button onClick={onClose}>{tr('done')}</Button></div>
       </div>
     </Dialog>
   );
 
   return (
-    <Dialog key="create" title="邀请外部账号" onClose={() => !busy && onClose()}>
+    <Dialog key="create" title={tr('inviteAccount')} onClose={() => !busy && onClose()}>
       <form className="form" onSubmit={e => { e.preventDefault(); void create(e.currentTarget); }}>
         <div className="form-grid">
-          <Field label="显示名称"><input name="displayName" required autoFocus maxLength={80} /></Field>
-          <Field label="登录方式">
+          <Field label={tr('displayName')}><input name="displayName" required autoFocus maxLength={80} /></Field>
+          <Field label={tr('signInMethod')}>
             <select name="provider">{providers.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}</select>
           </Field>
-          <Field label="租户标识" hint="登录方式未使用租户时留空">
+          <Field label={tr('tenantId')} hint={tr('tenantHint')}>
             <input name="tenant" maxLength={256} autoComplete="off" />
           </Field>
-          <Field label="外部账号标识（可选）" hint="留空时，该租户内持码者可加入">
+          <Field label={tr('subjectId')} hint={tr('subjectHint')}>
             <input name="subject" maxLength={512} autoComplete="off" />
           </Field>
         </div>
-        <Field label="角色">
+        <Field label={tr('role')}>
           <select value={guest ? 'guest' : 'member'} onChange={e => setGuest(e.target.value === 'guest')}>
-            <option value="member">成员</option>
-            <option value="guest">访客（只读）</option>
+            <option value="member">{tr('member')}</option>
+            <option value="guest">{tr('guestReadOnly')}</option>
           </select>
         </Field>
         {available.map(s => (
           <Field key={s.id} label={s.name}>
             <select name={'space-' + s.id} defaultValue="">
-              <option value="">无权限</option>
-              <option value="viewer">只读</option>
-              {!guest && <option value="member">读写</option>}
+              <option value="">{tr('noAccess')}</option>
+              <option value="viewer">{tr('readOnly')}</option>
+              {!guest && <option value="member">{tr('readWrite')}</option>}
             </select>
           </Field>
         ))}
-        <p className="muted small">邀请码限用一次，24 小时内有效。可在成员页撤销。</p>
+        <p className="muted small">{tr('inviteHint')}</p>
         {error && <ErrorNote>{error}</ErrorNote>}
         <div className="button-row end">
-          <Button variant="ghost" disabled={busy} onClick={onClose}>取消</Button>
-          <Button type="submit" busy={busy}>生成邀请码</Button>
+          <Button variant="ghost" disabled={busy} onClick={onClose}>{tr('cancel')}</Button>
+          <Button type="submit" busy={busy}>{tr('createCode')}</Button>
         </div>
       </form>
     </Dialog>

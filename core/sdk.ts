@@ -4,6 +4,11 @@
 //
 //   import {defineExtension, db, can, enqueue, parseBody, z} from '../../core/sdk.ts';
 
+// ---- localization
+export {t, getLocale, withLocale, translate, createTranslator, extensionText, localeForOrigin, localeForUser, localeForTask, localeForSpace, defaultLocale} from './i18n/server.ts';
+export {validateLocalePack} from './i18n/shared.ts';
+export type {Locale, LocalePack, Catalog, Params} from './i18n/shared.ts';
+
 // ---- definitions
 export {defineExtension} from './sdk/extension.ts';
 export {defineHarness} from './sdk/harness.ts';
@@ -29,8 +34,8 @@ export {can, must, authorizedWork, taskAuthority, requestSource, ownerSpoke, own
 export type {Audience, CliTier, RequestSource, TaskAuthority, Capability} from './sdk/access.ts';
 
 // ---- messaging: channels, outbound queue, inbound flush, choices, history
-export {enqueue, ownerDestination, notifyOwner, tokenStats, isOwnerDestination, record, registerChat, defineChannel, channelSetup, supportsCard, parseCardValues, channelOf, channelTool, refused, receiptReminder, restartConnectors, redrawSent, closeCards, flushInbound, EARLIER_MS, earlierMessages, defineChoiceKind, choiceKind, choiceState, choicesOf} from './sdk/messaging.ts';
-export type {Inbound, Channel, ChannelSetupTarget, ChannelContext, Received, RichMessage, CardCloseState, CloseCardsTarget, CloseCardsResult, ChannelHooks, ChannelEvent, CardSubmission, CardForm, CardFeature, CardField, TimelineItem, Choice, ChoiceKind, ChoiceState} from './sdk/messaging.ts';
+export {enqueue, ownerDestination, notifyOwner, tokenStats, isOwnerDestination, record, registerChat, defineChannel, channelSetup, supportsCard, parseCardValues, channelOf, channelTool, refused, receiptReminder, restartConnectors, closeCards, type CardCloseState, type CloseCardsTarget, type CloseCardsResult, redrawSent, flushInbound, EARLIER_MS, earlierMessages, defineChoiceKind, choiceKind, choiceState, choicesOf} from './sdk/messaging.ts';
+export type {Inbound, Channel, ChannelSetupTarget, ChannelContext, Received, RichMessage, ChannelHooks, ChannelEvent, CardSubmission, CardForm, CardFeature, CardField, TimelineItem, Choice, ChoiceKind, ChoiceState} from './sdk/messaging.ts';
 
 // ---- runtime: tasks, broker, secrets, prompts, CLI, kernel events
 export {recorded, taskCreate, kick, brokerURL, ownerInbox, changedBy, secret, redact, runExtensionTool, emitCoreEvent, runtimeFacts, extensionRouteTask, extensionSelectHarness, runPluginMigrations, registerTaskRole, taskRoleMeta, taskRoles, sceneWith, systemFor, sessionSystem, lineDiff, updateNote, cliUserOf, guestForwards, HERALD_VERSION, satisfies} from './sdk/runtime.ts';
@@ -49,3 +54,6 @@ export {defineService, getService, requireService, listServices, type ExtensionS
 // ---- team context, scoped collaboration, execution profiles and SDK compatibility
 export {teamContext, teamPolicy, saveTeamPolicy, currentChannelRecipient, channelMember, bindChannelMember, unbindChannelMember, actorForUserId, refreshActor, activeSkillActor, skillDestinations, managedSkillSpaces, validateSkillMarkdown, listPersonalSkills, readPersonalSkill, savePersonalSkill, removePersonalSkill, publishSpaceSkill, spaceSkillExists, effectiveCacheTtlMs, parseExecutionConfig, executionProviders, executionProfiles, executionCredentialKind, executionRelay, executionProfileStatus, webChat, teamTasks, hookLimits, SDK_FEATURES, supportsSdk} from './sdk/team.ts';
 export type {ExecutionUsage, ExecutionCandidate, ExecutionSelection, TeamContext, TeamPolicy, ChannelIdentity, SkillTask, CacheTtlContext, TaskRouteContext, TaskRoute, ExecutionConfig, ExecutionProfile, ExecutionProvider, WebChatThread, WebChatMessage, WebChatInput, WebChatDelivery, TeamTaskSummary, TaskQuery, WebTaskRequest, SdkFeature} from './sdk/team.ts';
+
+// ---- owner decisions
+export {decisions, type DecisionRef, type DecisionInput, type DecisionItem, type DecisionReceipt, type DecisionQuery} from './sdk/decisions.ts';

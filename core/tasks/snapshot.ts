@@ -1,3 +1,4 @@
+import {localeForOrigin, translate} from '../i18n/server.ts';
 // Database snapshots and space file archives (with rotation and disk-space guards).
 import {chmodSync, existsSync, readdirSync, renameSync, statSync, statfsSync, unlinkSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
@@ -86,7 +87,7 @@ export async function snapshot(label = now().replace(/[:.]/g, '-')) {
  const {free, total} = freeBytes();
  const need = last * 1.3 + Math.max(10e9, total * 0.05);
  if (free < need) {
-  const msg = `空间资料归档已跳过：磁盘剩余 ${(free / 1e9).toFixed(0)} GB，不够写一份约 ${(last / 1e9).toFixed(0)} GB 的归档并留出余量（数据库快照已完成）`;
+  const msg = translate(localeForOrigin({isOwner:true, isPrivate:true}), "Archive skipped. Only {first} GB available. The archive needs about {second} GB plus free space. Database snapshot saved.", "空间资料归档已跳过：磁盘剩余 {first} GB，不够写一份约 {second} GB 的归档并留出余量（数据库快照已完成）", {first: (free / 1e9).toFixed(0), second: (last / 1e9).toFixed(0)});
   event('error', msg);
   return {ok: false, error: msg};
  }
@@ -107,6 +108,6 @@ export async function snapshot(label = now().replace(/[:.]/g, '-')) {
  } finally {
   if (existsSync(list)) unlinkSync(list);
  }
- event('backup', '空间资料与控制数据库一致性快照已完成');
+ event('backup', translate(localeForOrigin({isOwner:true, isPrivate:true}), "Workspace files and the control database were backed up consistently.", "空间资料与控制数据库一致性快照已完成"));
  return {ok: true};
 }

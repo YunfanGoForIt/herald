@@ -10,7 +10,7 @@ Herald 是一套自托管的智能体平台：聊天渠道（飞书、QQ、微�
 |---|---|
 | [快速开始](getting-started.md) | 准备、安装、首次登录管理员、第一个渠道和任务、本地开发。 |
 | [概念](concepts.md) | 架构、场景、任务、执行器与接替、broker、出口代理、知识库与记忆、审批、名词表。 |
-| [配置](configuration.md) | `config/profile.json` 的每个字段、环境变量、`config/mcp.json`、人设、指南和技能。 |
+| [配置](configuration.md) | [界面与回复语言](configuration.md#界面与回复语言)、`config/profile.json` 的各项设置、环境变量、`config/mcp.json`、人设、指南和技能。 |
 | [运维](operations.md) | 升级与安全重启、备份与恢复、健康检查、请求日志、事件、长期唤醒、排查。 |
 | [命令行](cli.md) | `herald` 命令：安装、登录、账号级别、命令、公开页 `/cli` 与更新记录。 |
 

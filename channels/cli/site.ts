@@ -1,3 +1,4 @@
+import {t, getLocale, defaultLocale, localeForSpace, withLocale, type Locale} from '../../core/i18n/server.ts';
 // The CLI's public page and changelog (no login): <publicUrl>/cli — an HTML page for people, the same as plain text for
 // agents and curl (Accept without text/html) — and /cli/changelog (text, or ?format=json; ?since=<version>, ?latest=N).
 // The page is built from the CLI's own help (the served client run with HERALD_HELP_DUMP, a CLI member's view, cached per
@@ -21,25 +22,30 @@ const CLI_CONF = () => ((profile as any).cli || {}) as {changelog?: string, rele
  page?: {summary?: string, lede?: string, steps?: Step[]}};
 // The page's pitch: profile.cli.page ({summary, lede, steps: [{title, text}]}; `code` in backticks), else these.
 const pitch = () => {
- const p = CLI_CONF().page || {};
+ const p = getLocale() === defaultLocale ? CLI_CONF().page || {} : {};
  return {
-  summary: p.summary || `在终端里向 ${AGENT} 提问、交给它办事、取回文件`,
-  lede: p.lede || `提问、附上文件交给它办事，结果从终端取回。一条命令装好，之后每次运行自动更新。`,
+  summary: p.summary || t('Ask {agent} questions, run tasks and download results from your terminal.', '在终端里向 {agent} 提问、交办任务、取回文件。',{agent:AGENT}),
+  lede: p.lede || t('Ask a question, attach files and download results in your terminal. Install once and the CLI keeps itself up to date.', '提问、附上文件交办任务，结果从终端取回。一条命令装好，之后自动更新。'),
   steps: p.steps?.length ? p.steps : [
-   {title: `问 ${AGENT}`, text: '`herald ask "…"` 附上文件用 `-f`，接着上一条问用 `-c`。'},
-   {title: '看进度', text: '`herald status` 看最近的请求和答复，`herald cancel` 停掉不要的。'},
-   {title: '取回文件', text: '`herald files` 列出结果，`herald get` 下载（可续传）。'},
+   {title: t('Ask {agent}','向 {agent} 提问',{agent:AGENT}), text: t('Run `herald ask "…"`. Attach files with `-f` or continue a request with `-c`.', '运行 `herald ask "…"`。附上文件用 `-f`，接着上一条问用 `-c`。')},
+   {title: t('Check progress','查看进度'), text: t('Check recent requests with `herald status` and stop a request with `herald cancel`.', '用 `herald status` 看最近的请求和答复，用 `herald cancel` 停止请求。')},
+   {title: t('Download results','取回文件'), text: t('List results with `herald files`. Run `herald get` to download or resume a transfer.', '用 `herald files` 列出结果，用 `herald get` 下载或续传。')},
   ] as Step[],
  };
 };
-const changelogFile = () => join(configDir, CLI_CONF().changelog || 'cli-changelog.md');
+function changelogFile() {
+ const main = join(configDir, CLI_CONF().changelog || 'cli-changelog.md');
+ const local = main.replace(/\.md$/, '.' + getLocale() + '.md');
+ return existsSync(local) ? local : main;
+}
 const vnum = (v: string) => v.split('.').map(Number).reduce((a, n) => a * 1000 + (n || 0), 0);
 
 /** Every release in the changelog, newest first. */
 export function releases(): Release[] {
- if (!existsSync(changelogFile())) return [];
+ const file = changelogFile();
+ if (!existsSync(file)) return [];
  const out: Release[] = [];
- for (const line of readFileSync(changelogFile(), 'utf8').split('\n')) {
+ for (const line of readFileSync(file, 'utf8').split('\n')) {
   const h = /^##\s+(\d+\.\d+\.\d+)\s*·\s*(\S+)/.exec(line);
   if (h) { out.push({version: h[1], date: h[2], items: []}); continue; }
   const item = /^-\s+(.*)$/.exec(line);
@@ -57,22 +63,29 @@ export function changelogText(list: Release[]) {
 
 type Help = {version: string, released: string, zone: string, tagline: string[], examples: string[],
  groups: {title: string, commands: {name: string, summary: string, help: string}[]}[], topics: {name: string, summary: string, help: string}[]};
-let cached: {key: string, help: Help} | null = null;
+const cached = new Map<Locale, {key:string; result: Promise<Help | null>}>();
 async function help(url: string): Promise<Help | null> {
  const text = cliText(url), scripts = cliScripts('friend');
  const key = createHash('sha256').update(text).update(JSON.stringify(scripts)).digest('hex');
- if (cached?.key === key) return cached.help;
+ const lang = getLocale();
+ const hit = cached.get(lang);
+ if (hit?.key === key) return hit.result;
+ const result = renderHelp(text, scripts, lang);
+ cached.set(lang,{key,result});
+ if (!(await result) && cached.get(lang)?.result === result) cached.delete(lang);
+ return result;
+}
+async function renderHelp(text: string, scripts: string[], lang: Locale): Promise<Help | null> {
  const dir = mkdtempSync(join(tmpdir(), 'herald-help-'));
  try {
   writeFileSync(join(dir, 'herald.mjs'), text);
   writeFileSync(join(dir, 'scripts.json'), JSON.stringify(scripts));
   const out = await new Promise<string>((res, rej) => execFile(process.execPath, [join(dir, 'herald.mjs'), 'help'],
-   {env: {PATH: process.env.PATH || '', HOME: dir, XDG_CONFIG_HOME: dir, HERALD_HELP_DUMP: join(dir, 'scripts.json')}, timeout: 20000, maxBuffer: 4 << 20},
+   {env: {PATH: process.env.PATH || '', HOME: dir, XDG_CONFIG_HOME: dir, HERALD_LANG: lang, HERALD_HELP_DUMP: join(dir, 'scripts.json')}, timeout: 20000, maxBuffer: 4 << 20},
    (e, so, se) => e ? rej(new Error(String(se || e.message).slice(0, 300))) : res(String(so))));
-  cached = {key, help: JSON.parse(out)};
-  return cached.help;
+  return JSON.parse(out);
  } catch (e: any) {
-  event('error', 'CLI 公开页的帮助没能生成：' + String(e?.message || e).slice(0, 200));
+  event('error', t('Could not generate CLI help: ','CLI 公开页的帮助没能生成：') + String(e?.message || e).slice(0, 200));
   return null;
  } finally { rmSync(dir, {recursive: true, force: true}); }
 }
@@ -86,12 +99,12 @@ function textPage(url: string, h: Help | null, rel: Release[]) {
  const install = `curl -fsSL ${url}/cli/install.sh | sh`;
  return [
   `# ${AGENT} CLI${h ? ` ${h.version} (${h.released})` : ''}`, '',
-  `Ask ${AGENT} from your terminal${h?.tagline.length ? ', ' + h.tagline.join(', ') : ''}.`, '',
-  '## Install (Node.js 18+)', '', `  ${install}`, '  herald login          sign in with Feishu, or with a key the owner gave you', '  herald help start     first steps', '',
-  ...(h ? ['## Commands', '', ...h.groups.flatMap(g => [g.title.toUpperCase(), ...g.commands.map(c => `  ${c.name.padEnd(10)}${c.summary}`), '']),
-   '## Guides', '', ...h.topics.flatMap(t => [`### herald help ${t.name} — ${t.summary}`, '', t.help, '']),
-   '## Command details', '', ...h.groups.flatMap(g => g.commands.flatMap(c => [`### herald ${c.name}`, '', c.help, '']))] : []),
-  '## Changelog', '', changelogText(rel), '',
+  pitch().summary, '',
+  t('## Install (Node.js 26.15.1+)','## 安装（Node.js 26.15.1 及以上）'), '', `  ${install}`, t('  herald login          sign in with Feishu, or with a key the owner gave you','  herald login          使用飞书或所有者提供的密钥登录'), t('  herald help           list available commands','  herald help           查看命令帮助'), '',
+  ...(h ? [t('## Commands','## 命令'), '', ...h.groups.flatMap(g => [g.title.toUpperCase(), ...g.commands.map(c => `  ${c.name.padEnd(10)}${c.summary}`), '']),
+   t('## Guides','## 使用指南'), '', ...h.topics.flatMap(t => [`### herald help ${t.name} — ${t.summary}`, '', t.help, '']),
+   t('## Command details','## 详细用法'), '', ...h.groups.flatMap(g => g.commands.flatMap(c => [`### herald ${c.name}`, '', c.help, '']))] : []),
+  t('## Changelog','## 更新记录'), '', changelogText(rel), '',
  ].join('\n');
 }
 
@@ -107,8 +120,8 @@ function htmlPage(url: string, h: Help | null, rel: Release[]) {
  const log = rel.map((r, i) => `
    <li${i >= 6 ? ' class="older"' : ''}><div class="v"><b>${esc(r.version)}</b><time>${esc(r.date)}</time></div><ul>${r.items.map(x => `<li>${code(x)}</li>`).join('')}</ul></li>`).join('');
  return `<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${esc(AGENT)} CLI</title><meta name="description" content="${esc(AGENT)} CLI：${esc(pitch().summary)}">
+<html lang="${getLocale()}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${esc(AGENT)} CLI</title><meta name="description" content="${esc(AGENT)} CLI · ${esc(pitch().summary)}">
 <style>
 :root{--bg:#f5f5f2;--surface:#fff;--text:#1c1c1a;--muted:#64635d;--border:#e3e2dc;--accent:#2b59c3;--accent-soft:#eaf0fc;--ok:#1d7044;
  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;--sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif}
@@ -166,41 +179,42 @@ footer{color:var(--muted);font-size:13px;padding:36px 0 56px;border-top:1px soli
 @media (max-width:760px){h1{font-size:34px}.steps,.cols{grid-template-columns:1fr}.log>li{grid-template-columns:1fr;gap:4px}nav{display:none}.cmd summary{grid-template-columns:1fr}}
 </style></head><body>
 <div class="wrap">
- <header class="top"><div class="brand"><div class="mark">T</div>${esc(AGENT)} CLI</div>
-  <nav><a href="#start">开始</a><a href="#commands">命令</a><a href="#guides">指南</a><a href="#changelog">更新记录</a></nav></header>
+ <header class="top"><div class="brand"><div class="mark">${esc(AGENT.slice(0,1))}</div>${esc(AGENT)} CLI</div>
+  <nav><a href="#start">${t('Start','开始')}</a><a href="#commands">${t('Commands','命令')}</a><a href="#guides">${t('Guides','指南')}</a><a href="#changelog">${t('Changelog','更新记录')}</a></nav><a class="lang" lang="${t('zh-CN','en')}" href="?lang=${t('zh-CN','en')}">${t('简体中文','English')}</a></header>
  <section class="hero">
   <span class="badge"><i></i>${latest ? `${esc(latest.version)} · ${esc(latest.date)}` : esc(h?.version || '')}</span>
-  <h1>在终端里找 ${esc(AGENT)}</h1>
+  <h1>${t('Use {agent} in your terminal', '在终端里使用 {agent}', {agent:esc(AGENT)})}</h1>
   <p class="lede">${code(pitch().lede)}</p>
-  <div class="term" id="install"><button class="copy" data-copy="${esc(install)}">复制</button>
+  <div class="term" id="install"><button class="copy" data-copy="${esc(install)}">${t('Copy','复制')}</button>
    <div class="row"><span class="p">$</span><span>${esc(install)}</span></div>
-   <div class="row"><span class="p">$</span><span>herald login</span><span class="c">  # 飞书登录，或用本人给你的密钥</span></div>
-   <div class="row"><span class="p">$</span><span>herald help start</span></div>
+   <div class="row"><span class="p">$</span><span>herald login</span><span class="c">  # ${t('Sign in with Feishu or an access key','使用飞书或密钥登录')}</span></div>
+   <div class="row"><span class="p">$</span><span>herald help</span></div>
   </div>
-  <p class="req">需要 Node.js 18 或更新版本。macOS、Linux 和 Windows（WSL）都可以。</p>
+  <p class="req">${t('Choose a language for one command with','可用以下选项切换单次命令的语言')} <code>--lang en</code> · <code>--lang zh-CN</code></p>
+  <p class="req">${t('Requires Node.js 26.15.1 or later on macOS, Linux or Windows with WSL.','需要 Node.js 26.15.1 或更新版本。macOS、Linux 和 Windows（WSL）都可以。')}</p>
  </section>
 
- <section class="block" id="start"><h2>三步上手</h2><p class="sub">不知道怎么做时，直接问；知道要跑什么时，自己提交更快。</p>
+ <section class="block" id="start"><h2>${t('Quick start','三步上手')}</h2><p class="sub">${t('Ask a question, track the task and retrieve its results.','不知道怎么做时，直接问；知道要跑什么时，自己提交更快。')}</p>
   <div class="steps">
    ${pitch().steps.slice(0, 3).map((st, i) => `<div class="step"><div class="n">0${i + 1}</div><h4>${esc(st.title)}</h4><p>${code(st.text)}</p></div>`).join('\n   ')}
   </div>
  </section>
 
- <section class="block" id="commands"><h2>命令</h2><p class="sub">点开看完整用法；和 <code>herald help &lt;命令&gt;</code> 的内容一致。</p>
-  <div class="cols">${groups || '<p class="sub">暂时取不到命令列表，请用 herald help。</p>'}</div>
+ <section class="block" id="commands"><h2>${t('Commands','命令')}</h2><p class="sub">${t('Open a command for details, or run','点开查看完整用法，也可运行')} <code>herald help &lt;${t('command','命令')}&gt;</code></p>
+  <div class="cols">${groups || '<p class="sub">' + t('Command list unavailable. Run herald help.','暂时取不到命令列表，请用 herald help。') + '</p>'}</div>
  </section>
 
- <section class="block" id="guides"><h2>指南</h2><p class="sub">也可以在终端里用 <code>herald help &lt;主题&gt;</code> 查看。</p>${topics}</section>
+ <section class="block" id="guides"><h2>${t('Guides','指南')}</h2><p class="sub">${t('In your terminal, run','在终端里运行')} <code>herald help &lt;${t('topic','主题')}&gt;</code></p>${topics}</section>
 
- <section class="block" id="changelog"><h2>更新记录</h2><p class="sub">终端里：<code>herald changelog</code>。更新后第一次运行也会显示这次改了什么。</p>
-  <ol class="log" id="log">${log}</ol>${rel.length > 6 ? '<button class="more" id="more">显示全部更新</button>' : ''}
+ <section class="block" id="changelog"><h2>${t('Changelog','更新记录')}</h2><p class="sub">${t('Run','运行')} <code>herald changelog</code> ${t('to read release notes. The CLI also displays changes on the first run after an update.','查看更新内容。更新后第一次运行时也会显示。')}</p>
+  <ol class="log" id="log">${log}</ol>${rel.length > 6 ? `<button class="more" id="more">${t('Show all releases','显示全部更新')}</button>` : ''}
  </section>
 
- <section class="block"><div class="agents">给 agent：<code>curl -s ${esc(url)}/cli</code> 返回这一页的纯文本版；更新记录在 <code>${esc(url)}/cli/changelog</code>（加 <code>?format=json</code> 取 JSON）。</div></section>
- <footer>${esc(AGENT)} CLI${h ? ` ${esc(h.version)}` : ''} · 账号由本人开通 · <a href="${esc(url)}/cli/install.sh">install.sh</a></footer>
+ <section class="block"><div class="agents">${t('Plain text','纯文本')} <code>curl -s '${esc(url)}/cli?lang=${getLocale()}'</code><br>${t('Release notes','更新记录')} <code>${esc(url)}/cli/changelog?lang=${getLocale()}&amp;format=json</code></div></section>
+ <footer>${esc(AGENT)} CLI${h ? ` ${esc(h.version)}` : ''} · ${t('Accounts are managed by the owner','账号由所有者开通')} · <a href="${esc(url)}/cli/install.sh">install.sh</a></footer>
 </div>
 <script>
-document.querySelectorAll('.copy').forEach(b=>b.onclick=()=>{navigator.clipboard.writeText(b.dataset.copy).then(()=>{b.textContent='已复制';setTimeout(()=>b.textContent='复制',1500)})});
+document.querySelectorAll('.copy').forEach(b=>b.onclick=()=>{navigator.clipboard.writeText(b.dataset.copy).then(()=>{b.textContent='${t("Copied","已复制")}';setTimeout(()=>b.textContent='${t("Copy","复制")}',1500)})});
 const m=document.getElementById('more');if(m)m.onclick=()=>{document.getElementById('log').classList.add('all');m.remove()};
 </script></body></html>`;
 }
@@ -211,7 +225,7 @@ export function siteRoutes(app: any, publicUrl: () => string) {
  const page = async (req: any, reply: any) => {
   const url = publicUrl(), h = await help(url), rel = releases();
   const wantsHtml = /text\/html/.test(String(req.headers.accept || ''));
-  reply.header('cache-control', 'public, max-age=300');
+  reply.header('Vary','Accept, Accept-Language, Cookie').header('Content-Language',getLocale()).header('cache-control', 'public, max-age=300');
   return wantsHtml ? reply.type('text/html; charset=utf-8').send(htmlPage(url, h, rel))
    : reply.type('text/plain; charset=utf-8').send(textPage(url, h, rel));
  };
@@ -222,7 +236,7 @@ export function siteRoutes(app: any, publicUrl: () => string) {
   const since = String(req.query?.since || ''), latest = Number(req.query?.latest) || 0;
   if (/^\d+\.\d+\.\d+$/.test(since)) list = list.filter(r => vnum(r.version) > vnum(since));
   if (latest > 0) list = list.slice(0, Math.min(latest, 50));
-  reply.header('cache-control', 'public, max-age=60');
+  reply.header('Vary','Accept-Language, Cookie').header('Content-Language',getLocale()).header('cache-control', 'public, max-age=60');
   return req.query?.format === 'json' ? list : reply.type('text/plain; charset=utf-8').send(changelogText(list));
  });
 }
@@ -234,6 +248,9 @@ const servedVersion = () => /const VERSION = '(\d+\.\d+\.\d+)'/.exec(cliText())?
 export function announceRelease() {
  const conf = CLI_CONF().releaseChat, version = servedVersion();
  if (!conf?.chatId || !version) return;
+ return withLocale(localeForSpace(conf.space), () => announceVersion(conf,version));
+}
+function announceVersion(conf:{space:string;chatId:string},version:string) {
  const done = String(getSetting('cliAnnounced', '') || '');
  if (done && vnum(done) >= vnum(version)) return;
  const all = releases(), current = all.find(r => r.version === version);
@@ -247,17 +264,17 @@ export function announceRelease() {
   ...(fresh.length > 1 ? [`**v${r.version}**`] : []),
   ...r.items.map(item => '• ' + item),
  ]);
- const note = '下次运行 herald 时自动更新 · 终端查看记录：herald changelog';
+ const note = t('The CLI updates automatically. Run herald changelog for details.','下次运行 herald 时自动更新 · 终端查看记录：herald changelog');
  const href = /^https?:\/\//.test(url) ? url + '/cli#changelog' : '';
  const text = [title + ' · ' + current.date, plain(lines.join('\n').replaceAll('**','')),note,href].filter(Boolean).join('\n\n');
  const rich = {
-  title, subtitle: current.date + '  ·  版本更新', groupCard: true,
+  title, subtitle: current.date + t('  ·  Release notes','  ·  版本更新'), groupCard: true,
   lines: lines.join('\n\n').split('\n'), note,
-  links: href ? [{label:'查看完整更新记录',url:href}] : [],
+  links: href ? [{label:t('View all releases','查看完整更新记录'),url:href}] : [],
  };
  const id = enqueue({platform:'feishu', configSpace:conf.space, appId:c.appId, chatId:conf.chatId},
   text, {kind:'message', ref:'cli-release:' + version, rich:rich.lines.length <= 40 ? rich : undefined});
  if (!id || db.prepare('SELECT status FROM outbox WHERE id=?').get(id)?.status !== 'pending') return;
  setSetting('cliAnnounced', version);
- event('config', `CLI ${version} 更新公告已加入发送队列`, conf.space);
+ event('config', t('CLI {version} release announcement queued','CLI {version} 更新公告已加入发送队列',{version}), conf.space);
 }

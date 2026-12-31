@@ -1,6 +1,19 @@
 // Thin client for the control service. Every call goes through `request`, which turns
 // server errors into readable Error messages and reports an expired session once.
 
+import {getLocale,t,type Locale} from './i18n';
+
+export class ApiError extends Error {
+  readonly status:number;
+  readonly code:string;
+  readonly params?:Record<string,unknown>;
+  constructor(message:string, status:number, code:string, params?:Record<string,unknown>) {
+    super(message);
+    this.name='ApiError';
+    this.status=status; this.code=code; this.params=params;
+  }
+}
+
 import type {
   AppState, CollabData, CollabSettings, ConfigView, DocumentFull, DocumentRow,
   DocumentVersion, FileEntry, TaskFull, TaskTimeline, Preferences, ClaudeLogin,
@@ -15,7 +28,7 @@ export function setUnauthorizedHandler(fn: () => void) {
 export async function request<T = any>(path: string, method = 'GET', body?: unknown): Promise<T> {
   const response = await fetch('/api' + path, {
     method,
-    headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+    headers: { 'Accept-Language':getLocale(), ...(body === undefined ? {} : {'Content-Type':'application/json'}) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   let data: any = null;
@@ -26,7 +39,8 @@ export async function request<T = any>(path: string, method = 'GET', body?: unkn
   }
   if (!response.ok) {
     if (response.status === 401 && !path.startsWith('/auth/')) onUnauthorized?.();
-    throw new Error(data?.error || `请求失败（${response.status}）`);
+    throw new ApiError(data?.error || t('Request failed ({status})','请求失败（{status}）',{status:response.status}),
+      response.status,data?.code||'HTTP_'+response.status,data?.params);
   }
   return data as T;
 }
@@ -36,6 +50,7 @@ const enc = encodeURIComponent;
 export const api = {
   // Session
   authStatus: () => request<{
+    locale?:Locale; defaultLocale?:Locale; preference?:Locale|null; replyLocale?:Locale|null;
     initialized: boolean;
     authenticated: boolean;
     feishu?: boolean;
@@ -121,12 +136,12 @@ export const api = {
   async exportBackup(passphrase: string) {
     const response = await fetch('/api/backup/export', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json','Accept-Language':getLocale() },
       body: JSON.stringify({ passphrase }),
     });
     if (!response.ok) {
       const data = await response.json().catch(() => null);
-      throw new Error(data?.error || '导出失败');
+      throw new Error(data?.error || t('Export failed','导出失败'));
     }
     return response.blob();
   },

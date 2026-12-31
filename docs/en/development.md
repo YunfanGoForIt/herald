@@ -56,7 +56,7 @@ It needs `node_modules` (`pnpm install`). It checks only what is inside the repo
 
 | Need | Version |
 |---|---|
-| Node.js | `>=26.13.0` (`package.json` `engines`); the server runs `.ts` directly (type stripping), no build step |
+| Node.js | `>=26.15.1` (`package.json` `engines`); the server runs `.ts` directly (type stripping), no build step |
 | pnpm | the repository has `pnpm-lock.yaml` and `pnpm-workspace.yaml` |
 | Docker | not needed for development; needed to run real tasks ([operations.md](operations.md)) |
 

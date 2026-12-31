@@ -8,6 +8,10 @@ import type { DocumentFull, DocumentRow } from '../types';
 import { Badge, Button, Card, Dialog, Empty, ErrorNote, Field, Loading, useBusy } from '../components/ui';
 import { PageHeader } from './PageHeader';
 import { brand } from '../brand';
+import { createTranslator } from '../i18n';
+import catalog from '../locales/work';
+
+const tr = createTranslator(catalog);
 
 /** Knowledge library: list from state (or a list endpoint), bodies fetched on open. */
 export default function Knowledge({ initialSpace }: { initialSpace?: string }) {
@@ -36,15 +40,15 @@ export default function Knowledge({ initialSpace }: { initialSpace?: string }) {
   return (
     <>
       <PageHeader
-        title="知识库"
-        subtitle={`各场景的长期资料。你可以查看 ${brand.agent} 保存的内容和历史版本。`}
-        actions={spaces.some(s => canWrite(state, s.id)) && <Button onClick={() => setCreating(true)}><Plus size={15} />新建资料</Button>}
+        title={tr('knowledge')}
+        subtitle={tr('knowledgeHint', { name: brand.agent })}
+        actions={spaces.some(s => canWrite(state, s.id)) && <Button onClick={() => setCreating(true)}><Plus size={15} />{tr('newDocument')}</Button>}
       />
       <Card>
         <div className="toolbar">
           <div className="chips">
             <button type="button" className={space === '' ? 'chip active' : 'chip'} onClick={() => setSpace('')}>
-              全部 <span>{documents.length}</span>
+              {tr('all')} <span>{documents.length}</span>
             </button>
             {spaces.map(s => (
               <button type="button" key={s.id} className={space === s.id ? 'chip active' : 'chip'} onClick={() => setSpace(s.id)}>
@@ -54,7 +58,7 @@ export default function Knowledge({ initialSpace }: { initialSpace?: string }) {
           </div>
           <label className="search">
             <Search size={15} />
-            <input value={query} onChange={e => setQuery(e.target.value)} placeholder="搜索标题、路径、摘要" />
+            <input value={query} onChange={e => setQuery(e.target.value)} aria-label={tr('documentSearch')} placeholder={tr('documentSearch')} />
           </label>
         </div>
         {fallback.error && !state.documents && <ErrorNote>{fallback.error}</ErrorNote>}
@@ -68,7 +72,7 @@ export default function Knowledge({ initialSpace }: { initialSpace?: string }) {
                   {d.summary && <span className="muted clamp-2">{d.summary}</span>}
                   <small className="muted">
                     {!space && <>{spaceName(d.space_id)} · </>}
-                    {d.path || d.source || '手动记录'} · v{d.version} · {relativeTime(d.updated)}
+                    {d.path || d.source || tr('manualSource')} · v{d.version} · {relativeTime(d.updated)}
                   </small>
                 </div>
               </button>
@@ -76,8 +80,8 @@ export default function Knowledge({ initialSpace }: { initialSpace?: string }) {
           </div>
         ) : (
           documents.length > 0 || !fallback.loading ? (
-            <Empty title={documents.length ? '没有匹配的资料' : '知识库还是空的'}>
-              {documents.length ? '换个关键词或场景试试。' : '任务交接、长期笔记和每日简报会保存在这里。'}
+            <Empty title={documents.length ? tr('noDocumentsFound') : tr('emptyKnowledge')}>
+              {documents.length ? tr('tryDocumentSearch') : tr('knowledgeIntro')}
             </Empty>
           ) : null
         )}
@@ -98,7 +102,7 @@ function DocumentDialog({ id, onClose }: { id: string; onClose: () => void }) {
     return <DocumentEditor doc={doc} onClose={() => { setEditing(false); reload(); }} />;
   }
   return (
-    <Dialog title={doc?.title || '资料'} onClose={onClose} wide>
+    <Dialog title={doc?.title || tr('document')} onClose={onClose} wide>
       {error && <ErrorNote>{error}</ErrorNote>}
       {!doc ? <Loading /> : (
         <>
@@ -106,8 +110,8 @@ function DocumentDialog({ id, onClose }: { id: string; onClose: () => void }) {
             <Badge>{spaceName(doc.space_id)}</Badge>
             <span className="muted small">v{doc.version} · {formatTime(doc.updated)} · {doc.path || doc.source}</span>
             <div className="button-row">
-              <Button small variant="secondary" onClick={() => setShowHistory(!showHistory)}><History size={14} />历史</Button>
-              {canWrite(state, doc.space_id) && <Button small onClick={() => setEditing(true)}><Pencil size={14} />编辑</Button>}
+              <Button small variant="secondary" onClick={() => setShowHistory(!showHistory)}><History size={14} />{tr('history')}</Button>
+              {canWrite(state, doc.space_id) && <Button small onClick={() => setEditing(true)}><Pencil size={14} />{tr('edit')}</Button>}
             </div>
           </div>
           {showHistory && <DocumentHistory doc={doc} onRestored={reload} />}
@@ -135,10 +139,10 @@ function DocumentHistory({ doc, onRestored }: { doc: DocumentFull; onRestored: (
                 className="link"
                 onClick={async e => {
                   e.preventDefault();
-                  if (await run(() => api.rollbackDocument(doc.id, v.version), '已恢复为新版本')) onRestored();
+                  if (await run(() => api.rollbackDocument(doc.id, v.version), tr('restored'))) onRestored();
                 }}
               >
-                恢复此版本
+                {tr('restore')}
               </button>
             )}
           </summary>
@@ -153,7 +157,7 @@ function DocumentEditor({ doc, initialSpace, onClose }: { doc?: DocumentFull; in
   const { state, spaces, run } = useApp();
   const [busy, wrap] = useBusy();
   return (
-    <Dialog title={doc ? '编辑资料' : '新建资料'} onClose={onClose} wide>
+    <Dialog title={doc ? tr('editDocument') : tr('newDocument')} onClose={onClose} wide>
       <form
         className="form"
         onSubmit={e => {
@@ -163,26 +167,26 @@ function DocumentEditor({ doc, initialSpace, onClose }: { doc?: DocumentFull; in
             spaceId: String(f.get('spaceId') || doc?.space_id),
             title: String(f.get('title')),
             body: String(f.get('body')),
-            source: String(f.get('source') || '手动记录'),
+            source: String(f.get('source') || tr('manualSource')),
           };
           void wrap(async () => {
-            if (await run(() => api.saveDocument(body, doc?.id), '资料已保存')) onClose();
+            if (await run(() => api.saveDocument(body, doc?.id), tr('saved'))) onClose();
           });
         }}
       >
         {!doc && (
-          <Field label="场景">
+          <Field label={tr('space')}>
             <select name="spaceId" defaultValue={initialSpace}>
               {spaces.filter(s => canWrite(state, s.id)).map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
             </select>
           </Field>
         )}
-        <Field label="标题"><input name="title" required maxLength={150} defaultValue={doc?.title} /></Field>
-        <Field label="内容"><textarea name="body" rows={16} required defaultValue={doc?.body} className="mono" /></Field>
-        <Field label="来源"><input name="source" maxLength={2000} defaultValue={doc?.source || '手动记录'} /></Field>
+        <Field label={tr('title')}><input name="title" required maxLength={150} defaultValue={doc?.title} /></Field>
+        <Field label={tr('body')}><textarea name="body" rows={16} required defaultValue={doc?.body} className="mono" /></Field>
+        <Field label={tr('source')}><input name="source" maxLength={2000} defaultValue={doc?.source || tr('manualSource')} /></Field>
         <div className="button-row end">
-          <Button variant="ghost" onClick={onClose}>取消</Button>
-          <Button type="submit" busy={busy}>保存新版本</Button>
+          <Button variant="ghost" onClick={onClose}>{tr('cancel')}</Button>
+          <Button type="submit" busy={busy}>{tr('saveVersion')}</Button>
         </div>
       </form>
     </Dialog>

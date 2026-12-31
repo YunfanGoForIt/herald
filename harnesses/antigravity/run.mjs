@@ -39,7 +39,7 @@ const call=async(path,body)=>{
   body:body?JSON.stringify(body):undefined,
  });
  const d=await r.json();
- if(!r.ok)throw new Error(d.error||'控制服务请求失败');
+ if(!r.ok)throw new Error(d.error||(task.locale === 'en' ? `Control service request failed` : '控制服务请求失败'));
  return d;
 };
 const checkpoint=(kind,text)=>call('/checkpoint',{executor:'antigravity',kind,text}).catch(()=>{});
@@ -54,7 +54,7 @@ const index={
 };
 writeFileSync('/session/index.json',JSON.stringify(index,null,2));
 writeFileSync('/session/continuity.json',JSON.stringify(task.continuity||{},null,2));
-if(!existsSync('/session/notes.md'))writeFileSync('/session/notes.md','# 会话笔记\n\n');
+if(!existsSync('/session/notes.md'))writeFileSync('/session/notes.md',(task.locale === 'en' ? `# Session notes\n\n` : '# 会话笔记\n\n'));
 
 // Rules: the session keeps the system prompt it started with; later rule changes follow the message (as for every harness).
 const convFile=`${home}/conversation.json`,resume=existsSync(convFile);
@@ -129,8 +129,8 @@ if(conversation)writeFileSync(convFile,JSON.stringify({id:conversation}));
 const text=(finalText||lastText).trim();
 try{
  if(code!==0||!text){
-  const tail=stderr.split(task.token).join('[redacted]').slice(-1500)||'没有答复';
-  throw new Error(`Antigravity 未完成本轮（退出码 ${code}，事件 ${events}）：${tail}`);
+  const tail=stderr.split(task.token).join('[redacted]').slice(-1500)||(task.locale === 'en' ? `No reply` : '没有答复');
+  throw new Error((task.locale === 'en' ? `Antigravity did not finish (exit ${code}, ${events} events): ${tail}` : `Antigravity 未完成本轮（退出码 ${code}，事件 ${events}）：${tail}`));
  }
  const schedule=existsSync('/tmp/herald-schedule.json')?JSON.parse(readFileSync('/tmp/herald-schedule.json','utf8')):null;
  await call('/result',{executor:'antigravity',text,sessionId:conversation,schedule,usage:{}});

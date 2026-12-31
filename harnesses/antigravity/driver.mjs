@@ -38,7 +38,7 @@ const call = async (path, body) => {
   body: body ? JSON.stringify(body) : undefined,
  });
  const d = await r.json();
- if (!r.ok) throw new Error(d.error || '控制服务请求失败');
+ if (!r.ok) throw new Error(d.error || (task.locale === 'en' ? `Control service request failed` : '控制服务请求失败'));
  return d;
 };
 const redactToken = s => task.token ? String(s ?? '').split(task.token).join('[redacted]') : String(s ?? '');
@@ -168,7 +168,7 @@ function prepareRun() {
  const prompt = update ? `${task.prompt}\n\n${update}` : task.prompt;
  const promptBytes = Buffer.byteLength(prompt, 'utf8');
  if (promptBytes > MAX_ARGV_PROMPT_BYTES) {
-  throw new Error(`Antigravity 提示词过长（${Math.round(promptBytes / 1024)} KB > ${MAX_ARGV_PROMPT_BYTES / 1024} KB argv 上限），请精简上下文或改用文件读取`);
+  throw new Error((task.locale === 'en' ? `Antigravity prompt exceeds the command line limit (${Math.round(promptBytes / 1024)} KB > ${MAX_ARGV_PROMPT_BYTES / 1024} KB). Shorten the context or read from a file.` : `Antigravity 提示词过长（${Math.round(promptBytes / 1024)} KB > ${MAX_ARGV_PROMPT_BYTES / 1024} KB argv 上限），请精简上下文或改用文件读取`));
  }
  const conv = resume ? JSON.parse(readFileSync(convFile, 'utf8')).id : null;
  return {conv, convFile, usagePrevFile, prompt, srcTokenMtime, initialCopyMtime};
@@ -398,8 +398,8 @@ try {
   const picked = doneResponses > 1 && lastDoneResponse ? lastDoneResponse : (finalText || streamedText);
   const text = stripLeadingSilent(picked.trim()).trim();
   if (code !== 0 || !text) {
-   const tail = redactToken(stderr).slice(-1500) || '没有答复';
-   throw new Error(`Antigravity 未完成本轮（退出码 ${code}，事件 ${events}）：${tail}`);
+   const tail = redactToken(stderr).slice(-1500) || (task.locale === 'en' ? `No reply` : '没有答复');
+   throw new Error((task.locale === 'en' ? `Antigravity did not finish (exit ${code}, ${events} events): ${tail}` : `Antigravity 未完成本轮（退出码 ${code}，事件 ${events}）：${tail}`));
   }
   let schedule = null;
   if (task.container) {

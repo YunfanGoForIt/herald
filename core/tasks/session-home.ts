@@ -1,3 +1,4 @@
+import {localeForTask, translate} from '../i18n/server.ts';
 // A conversation's folder on disk (prepareSessionHome): notes inherited from a fork's parent or the previous
 // generation, and moving a cold, large conversation to its next generation (freshenColdSession).
 // Part of the scheduler facade (scheduler.ts).
@@ -68,5 +69,5 @@ export function freshenColdSession(t:any){
  }
  db.prepare('UPDATE tasks SET session_key=? WHERE id=?').run(next,t.id);
  t.session_key=next;
- event('progress',`会话上下文 ${Math.round(context/1000)}k 且缓存已过期：本轮换新会话（保留笔记与交接）`,t.space_id,t.id);
+ event('progress',translate(localeForTask(t), "The {first}k context expired. Starting a fresh session with notes and handoff preserved.", "会话上下文 {first}k 且缓存已过期：本轮换新会话（保留笔记与交接）", {first: Math.round(context/1000)}),t.space_id,t.id);
 }

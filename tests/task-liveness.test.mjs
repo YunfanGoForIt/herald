@@ -8,6 +8,7 @@ import {randomBytes} from 'node:crypto';
 import {EventEmitter} from 'node:events';
 
 const dir = mkdtempSync(join(tmpdir(), 'herald-liveness-'));
+process.env.HERALD_PROFILE = JSON.stringify({defaultLocale:'zh-CN'});
 process.env.HERALD_DATA = dir;
 process.env.HERALD_KEY = join(dir, 'test.key');
 writeFileSync(process.env.HERALD_KEY, randomBytes(32));

@@ -4,10 +4,15 @@
 import type { AppState, ConnectionInfo, Connections, ConnectorId, CredentialRow, Space } from './types';
 import type { Tone } from './format';
 
+import { createTranslator, getLocale } from './i18n';
+import messages from './locales/overview';
+
+const tr = createTranslator(messages);
+
 export const CONNECTOR_LABEL: Record<string, string> = {
-  feishu: '飞书机器人',
-  qq: 'QQ 机器人',
-  weixin: '微信',
+  get feishu() { return tr('feishuBot'); },
+  get qq() { return tr('qqBot'); },
+  get weixin() { return tr('weixin'); },
   gitlab: 'GitLab',
 };
 /** Card title: the core label, else the label an extension's connector sent with its status. */
@@ -36,7 +41,10 @@ export function normalizeSpaces(state: AppState): Space[] {
       // Old server: private, shared, Feishu companies in creation order, then QQ.
       : 100 * (KIND_ORDER[kind] ?? 3) + (platform === 'qq' ? 50 : 0) + index;
     const connectors = Array.isArray(raw.connectors) ? raw.connectors : deriveConnectors({ id: raw.id, kind, platform }, creds);
-    return { id: raw.id, name: raw.name, kind, platform, position, connectors, created: raw.created, webAdmission: raw.webAdmission };
+    const name = raw.id === 'guest' && raw.name === messages.cliVisitors[1] ? tr('cliVisitors')
+      : raw.id === 'private' && raw.name === messages.personalMemory[1] ? tr('personalMemory')
+      : raw.id === 'shared' && raw.name === messages.sharedKnowledge[1] ? tr('sharedKnowledge') : raw.name;
+    return { id: raw.id, name, kind, platform, position, connectors, created: raw.created, webAdmission: raw.webAdmission, locale: raw.locale };
   });
   return spaces.sort((a, b) => a.position - b.position);
 }
@@ -48,10 +56,28 @@ function isNewConnections(value: unknown): value is Connections {
   return keys.length === 0 || !keys.some(k => k.includes(':'));
 }
 
+// Only the built-in status phrases are localized. Preserve diagnostic text from upstream services.
+const details = ['notConfigured', 'disabled', 'enabled', 'loginRequired', 'signedIn', 'ownerOpenId', 'qqBinding',
+  'notLoaded', 'unreadable', 'startFailed'] as const;
+function localizeDetails(connections: Connections): Connections {
+  if (getLocale() === 'zh-CN') return connections;
+  const out: Connections = {};
+  for (const [space, items] of Object.entries(connections)) {
+    out[space] = { ...items };
+    for (const [id, info] of Object.entries(items)) {
+      if (!info?.detail) continue;
+      const key = details.find(k => messages[k][1] === info.detail);
+      if (key) out[space][id] = { ...info, detail: tr(key) };
+      else if (id === 'gitlab') out[space][id] = { ...info, detail: info.detail.replace(messages.viaProxy[1], tr('viaProxy')) };
+    }
+  }
+  return out;
+}
+
 /** Per-scene connector summary, from `state.connections` or derived from credential rows. */
 export function connectionSummary(state: AppState, spaces: Space[]): Connections {
   if (isNewConnections(state.connections) && Object.keys(state.connections || {}).length > 0) {
-    return state.connections as Connections;
+    return localizeDetails(state.connections);
   }
   const creds = state.credentials || [];
   const legacy = (state.connections || {}) as Record<string, { message?: string; updated?: string }>;
@@ -69,7 +95,7 @@ export function connectionSummary(state: AppState, spaces: Space[]): Connections
     }
     out[space.id] = entry;
   }
-  return out;
+  return localizeDetails(out);
 }
 
 const BAD = /error|fail|needs|reconnect|expired|invalid|失败|错误|断开|过期|重新/i;
@@ -83,16 +109,16 @@ export interface Health {
 /** Badge for one connector. Optional connectors that are simply not set up are neutral. */
 export function connectorHealth(connector: ConnectorId, info: ConnectionInfo | undefined): Health {
   const required = !!info?.required || connector === 'feishu' || connector === 'qq';
-  if (!info || !info.configured) return required ? { tone: 'warn', label: '待配置' } : { tone: 'muted', label: '未配置' };
-  if (!info.enabled) return { tone: 'muted', label: '已停用' };
+  if (!info || !info.configured) return required ? { tone: 'warn', label: tr('setupRequired') } : { tone: 'muted', label: tr('notConfigured') };
+  if (!info.enabled) return { tone: 'muted', label: tr('disabled') };
   // Current server: status is 'ok' | 'needs_action' | 'off'.
-  if (info.status === 'ok') return { tone: 'ok', label: '正常' };
-  if (info.status === 'needs_action') return { tone: 'bad', label: '需要处理' };
-  if (info.status === 'off') return { tone: 'muted', label: '未启用' };
+  if (info.status === 'ok') return { tone: 'ok', label: tr('healthy') };
+  if (info.status === 'needs_action') return { tone: 'bad', label: tr('blocked') };
+  if (info.status === 'off') return { tone: 'muted', label: tr('off') };
   const text = `${info.status || ''} ${info.detail || ''}`;
-  if (BAD.test(text)) return { tone: 'bad', label: '需要处理' };
-  if (GOOD.test(info.status || '') || GOOD.test(info.detail || '') || !info.status) return { tone: 'ok', label: '正常' };
-  return { tone: 'info', label: info.status || '已配置' };
+  if (BAD.test(text)) return { tone: 'bad', label: tr('blocked') };
+  if (GOOD.test(info.status || '') || GOOD.test(info.detail || '') || !info.status) return { tone: 'ok', label: tr('healthy') };
+  return { tone: 'info', label: info.status || tr('configured') };
 }
 
 /** Worst health across a scene's connectors, for the nav dot. */

@@ -9,7 +9,7 @@ import fastify from 'fastify';
 const root = mkdtempSync(join(tmpdir(), 'herald-cli-admission-'));
 process.env.HERALD_DATA = root;
 process.env.HERALD_KEY = join(root, 'key');
-process.env.HERALD_PROFILE = '{}';
+process.env.HERALD_PROFILE = JSON.stringify({defaultLocale:'en'});
 writeFileSync(process.env.HERALD_KEY, randomBytes(32));
 await import('../channels/cli/guest.ts');
 const {db, now} = await import('../core/store.ts');

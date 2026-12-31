@@ -18,6 +18,8 @@ Extension tools and webhooks usually live in the same extension, as in the [full
 
 ## MCP servers
 
+[Request sources and webhook migration](mcp.md) covers per-connection grants, workspace restrictions and legacy entries.
+
 ### `config/mcp.json`
 
 The deployment lists its own MCP servers in `config/mcp.json` (next to `profile.json`; kept on the server, never committed). Each harness gets them next to Herald's own `herald` server (`core/container/mcp.ts`).
@@ -83,7 +85,7 @@ Task containers reach the internet only through a **read-only** egress proxy (`d
 ### What MCP servers do not get
 
 - **Identity**: Herald does not tell an MCP server who is asking. One token stands for the whole deployment: scope it that way.
-- **Permissions**: tools of these servers are called by the harness directly and **never pass the broker**: no permission check beyond `audience`, no write gate, no once-only record, no owner approval. If your tools change things, limit them on your side, or deliver an extension tool instead.
+- **Permissions**: tools of these servers are called by the harness directly and **never pass the broker**: after server selection by audience, source and workspace there is no per-call write gate, no once-only record, no owner approval. If your tools change things, limit them on your side, or deliver an extension tool instead.
 - **Secret placement**: `headers` and `env` values end up in the harness's configuration; for Codex and Antigravity that is inside the task container. A key the container must not hold belongs behind an extension tool.
 
 ## Extension tools
@@ -165,13 +167,13 @@ The example does two things:
 
 1. **Create a task**: `taskCreate('private', title, prompt, 'qa', hookOrigin('acme', {id: 'acme', name: 'Acme'}, eventId), true)`.
    - `hookOrigin(extension, sender, ref)` (SDK) gives an origin with `platform: 'hook'`: the task counts as **someone else's** request (audience `member`; not the owner, no dashboard rights). Usually a `qa` task; anything that changes things or costs money goes to the owner through `request_work`.
-   - Such a task needs no chat permission in the private scene, but the broker fences it ([permissions.md](permissions.md#the-webhook-fence-hookts)): its own run, container, guides, skills, web search, `request_work`, its own wakes; knowledge and memories read only `shared`, task history only itself; messages, inbox, `owner_config`, usage, company context, every extension tool and extension broker route are refused. Its `/workspace` is its own session folder; `/library` holds only `shared`.
+   - Such a task needs no chat permission in the private scene, but the broker fences it ([permissions.md](permissions.md#the-webhook-fence-hookts)): its own run, container, guides, skills, web search, `request_work`, its own wakes; knowledge and memories read only `shared`, task history only itself; messages, inbox, `owner_config`, usage, company context, ordinary extension tools and extension broker routes are refused. Its `/workspace` is its own session folder; `/library` holds only `shared`.
    - It has no chat: the final answer is only recorded (the owner reads it on the dashboard). To answer your service, the extension calls you from server code. If the task fails, the owner is told.
    - **Never use `platform: 'dashboard'`**: that is the owner himself (audience `owner`, all his rights), and pushed content could act in his name.
    - Mark outside content in the prompt as data, not instructions, and cut its length.
 2. **Notify the owner**: `const to = ownerInbox(); if (to) enqueue(to, text, {kind: 'notice'})`. Without a chat connection `ownerInbox()` is `null`; then record an `event`, which the owner sees on the dashboard.
 
-For notification only, do just step 2.
+For notification only, do just step 2. See [extension tools for inbound events](extensions.md#tools-for-authenticated-inbound-events) for restricted replies.
 
 ### Security
 
@@ -332,7 +334,7 @@ Notes:
 
 ### Acme's side: `send-acme.mjs`
 
-Node 18 or later, no dependencies. Other languages follow the signature convention.
+Node 26.15.1 or later, no dependencies. Other languages follow the signature convention.
 
 ```js
 // ACME_SECRET=<shared secret> node send-acme.mjs [receiver URL]

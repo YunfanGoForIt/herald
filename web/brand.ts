@@ -1,5 +1,7 @@
 // The agent's and owner's names, mode, time zone (GET /api/auth/status), and curated warm-paper theme system.
 
+import {tr} from './lib/shell-text';
+
 export type ThemeId =
   | 'warm-paper'
   | 'forest-sage'
@@ -20,12 +22,12 @@ export interface ThemeDef {
 }
 
 export const THEMES: ThemeDef[] = [
-  { id: 'warm-paper', name: '暖陶纸白', bg: '#FAF9F7', surface: '#FFFFFF', bubble: '#EFE6D8', accent: '#B85D32', ink: '#22201D' },
-  { id: 'forest-sage', name: '森苔松纸', bg: '#F6F8F6', surface: '#FFFFFF', bubble: '#E1EFE6', accent: '#2F6F4E', ink: '#1D2922' },
-  { id: 'slate-indigo', name: '海盐靛蓝', bg: '#F7F8FA', surface: '#FFFFFF', bubble: '#E3ECF8', accent: '#335C9E', ink: '#1C2434' },
-  { id: 'apricot-dusk', name: '落日杏桃', bg: '#FBF8F5', surface: '#FFFFFF', bubble: '#F4E2D5', accent: '#C2563A', ink: '#2B211C' },
-  { id: 'mono-ink', name: '纯白墨韵', bg: '#FAFAFA', surface: '#FFFFFF', bubble: '#E8E8E3', accent: '#3F3E3A', ink: '#141413' },
-  { id: 'charcoal-dark', name: '暮光暗炭', bg: '#171614', surface: '#201E1B', bubble: '#382E26', accent: '#E08355', ink: '#F2EFE9', dark: true },
+  { id: 'warm-paper', get name() {return tr('warm');}, bg: '#FAF9F7', surface: '#FFFFFF', bubble: '#EFE6D8', accent: '#B85D32', ink: '#22201D' },
+  { id: 'forest-sage', get name() {return tr('forest');}, bg: '#F6F8F6', surface: '#FFFFFF', bubble: '#E1EFE6', accent: '#2F6F4E', ink: '#1D2922' },
+  { id: 'slate-indigo', get name() {return tr('indigo');}, bg: '#F7F8FA', surface: '#FFFFFF', bubble: '#E3ECF8', accent: '#335C9E', ink: '#1C2434' },
+  { id: 'apricot-dusk', get name() {return tr('apricot');}, bg: '#FBF8F5', surface: '#FFFFFF', bubble: '#F4E2D5', accent: '#C2563A', ink: '#2B211C' },
+  { id: 'mono-ink', get name() {return tr('ink');}, bg: '#FAFAFA', surface: '#FFFFFF', bubble: '#E8E8E3', accent: '#3F3E3A', ink: '#141413' },
+  { id: 'charcoal-dark', get name() {return tr('charcoal');}, bg: '#171614', surface: '#201E1B', bubble: '#382E26', accent: '#E08355', ink: '#F2EFE9', dark: true },
 ];
 
 const THEME_STORAGE_KEY = 'herald_theme';
@@ -94,12 +96,12 @@ export const setBrand = (s: {
   if (s.avatarUrl !== undefined) brand.avatarUrl = s.avatarUrl || '';
   if (s.timeZone) brand.timeZone = s.timeZone;
   if (typeof document !== 'undefined' && brand.agent) {
-    document.title = `${brand.agent} · 控制台`;
+    document.title = `${brand.agent} · ${tr('dashboard')}`;
   }
 };
 
 export const isTeam = () => brand.mode === 'team';
 export const orgLabel = () => brand.orgName || brand.agent;
 export const tagline = () => brand.tagline || (isTeam()
-    ? `${brand.agent} 团队工作台`
-    : `${brand.owner ? brand.owner + '的' : ''}个人智能体`);
+    ? tr('team',{agent:brand.agent})
+    : brand.owner ? tr('personalOwner',{owner:brand.owner}) : tr('personal'));

@@ -1,3 +1,4 @@
+import {getLocale, type LocalePack, localeForOrigin, t as tr, translate} from '../i18n/server.ts';
 // Named credentials of outside services, for the extensions Herald installs on itself (core/broker/install.ts). Herald
 // declares the form itself (owner_config action=secret op=define: a name and its fields, more fields added the same way),
 // the dashboard (系统 → 凭据) shows it, the owner fills it in. No code or deploy per service.
@@ -23,8 +24,8 @@ const fail = (m: string, c = 400) => Object.assign(new Error(m), {statusCode: c}
 const NAME = /^[a-z][a-z0-9-]{1,40}$/, KEY = /^[a-zA-Z][a-zA-Z0-9_]{0,40}$/, PREFIX = 'secret:';
 const MAX = 8192, MAX_FIELDS = 20, MAX_FORMS = 60;
 export type SecretField = {key: string, label: string, secret: boolean, required: boolean, placeholder?: string, help?: string};
-type Form = {title: string, note: string, fields: SecretField[], updated: string, task?: string};
-const ONE: SecretField[] = [{key: 'value', label: '密钥', secret: true, required: true}];
+type Form = {locales?:LocalePack, title: string, note: string, fields: SecretField[], updated: string, task?: string};
+const ONE: SecretField[] = [{key: 'value', get label() { return tr("Secret key", "密钥"); }, secret: true, required: true}];
 // No prototype: a name such as `constructor` must not look defined or filled.
 const bare = <T>(o: any): Record<string, T> => Object.assign(Object.create(null), o || {});
 const forms = () => bare<Form>(getSetting('secretForms', {}));
@@ -41,10 +42,12 @@ const names = () => [...new Set([...Object.keys(forms()), ...(db.prepare("SELECT
 export function listSecrets(values = false) {
  return names().map(name => {
   const f = formOf(name), have = stored(name);
+  const labels = f.locales?.[getLocale()] || f.locales?.en;
+  const fields = labels ? f.fields.map(x=>({...x,label:labels['field.'+x.key] || x.label})) : f.fields;
   return {
-   name, title: f.title, note: f.note, updated: (db.prepare("SELECT updated FROM credentials WHERE space_id='private' AND kind=?").get(PREFIX + name) as any)?.updated || null,
-   missing: f.fields.filter(x => x.required && !have[x.key]).map(x => x.label),
-   fields: f.fields.map(x => ({...x, saved: !!have[x.key], ...(values && !x.secret ? {value: have[x.key] || ''} : {})})),
+   name, title: f.title, note: labels?.note || f.note, updated: (db.prepare("SELECT updated FROM credentials WHERE space_id='private' AND kind=?").get(PREFIX + name) as any)?.updated || null,
+   missing: fields.filter(x => x.required && !have[x.key]).map(x => x.label),
+   fields: fields.map(x => ({...x, saved: !!have[x.key], ...(values && !x.secret ? {value: have[x.key] || ''} : {})})),
   };
  });
 }
@@ -76,9 +79,9 @@ function define(b: any, task: string) {
  // A dropped field's value goes with it (it could otherwise come back under a new, non-secret definition).
  const have = stored(name);
  if ([...drop].some(k => k in have)) saveCredential('private', PREFIX + name, Object.fromEntries(Object.entries(have).filter(([k]) => !drop.has(k))));
- event('config', `凭据表单 ${name} 已${old ? '修改' : '新建'}：${kept.map(x => x.label).join('、')}`, 'private');
+ event('config', tr("Credential form {name} {second}: {third}", "凭据表单 {name} 已{second}：{third}", {name, second: old ? tr('updated','修改') : tr('created','新建'), third: kept.map(x => x.label).join('、')}), 'private');
  const url = String(getSetting('publicUrl', profile.publicUrl) || '').replace(/\/+$/, '') + '/#/system/secrets';
- return {ok: true, ...listSecrets().find(x => x.name === name)!, fillAt: url, note: `把这个地址给他填：${url}（看板 系统 → 凭据）。填好前 secret() 返回 null`};
+ return {ok: true, ...listSecrets().find(x => x.name === name)!, fillAt: url, note: tr("Fill out this form in System → Credentials: {url}. Until then secret() returns null.", "把这个地址给他填：{url}（看板 系统 → 凭据）。填好前 secret() 返回 null", {url})};
 }
 
 /** Normalize before requesting approval and only include fields that will be written. */
@@ -101,7 +104,7 @@ export function saveSecret(nameIn: any, values: Record<string, any>, how: string
  const name = checkName(nameIn), f = formOf(name);
  const next = {...stored(name), ...validatedPatch(name, values)};
  saveCredential('private', PREFIX + name, next);
- event('config', `凭据 ${name} 已保存（${how}）`, 'private');
+ event('config', tr("Credential {name} saved ({how}).", "凭据 {name} 已保存（{how}）", {name, how}), 'private');
  return {ok: true, name, missing: f.fields.filter(x => x.required && !next[x.key]).map(x => x.label)};
 }
 export function removeSecret(nameIn: any, how: string) {
@@ -110,31 +113,31 @@ export function removeSecret(nameIn: any, how: string) {
  db.prepare("DELETE FROM credentials WHERE space_id='private' AND kind=?").run(PREFIX + name);
  delete all[name];
  setSetting('secretForms', all);
- event('config', `凭据 ${name} 已删除（${how}）`, 'private');
+ event('config', tr("Credential {name} deleted ({how}).", "凭据 {name} 已删除（{how}）", {name, how}), 'private');
  return {ok: true, removed: name};
 }
 
 const MAX_SECRET_FILE_BYTES = 64 * 1024;
 function resolveTaskFile(t: any, p: string): string {
  const raw = String(p || '').trim();
- if (!raw || raw.includes('\0')) throw fail(`无效文件路径：${p}`);
+ if (!raw || raw.includes('\0')) throw fail(tr("Invalid file path: {p}", "无效文件路径：{p}", {p}));
  const ws = workspaceOf(t), sess = sessionHome(t);
  let base: string, sub: string;
  if (raw === '/session' || raw.startsWith('/session/')) { base = sess; sub = raw.slice('/session'.length).replace(/^\/+/, ''); }
  else if (raw === '/workspace' || raw.startsWith('/workspace/')) { base = ws; sub = raw.slice('/workspace'.length).replace(/^\/+/, ''); }
  else { base = ws; sub = raw; }
- if (!existsSync(base)) throw fail(`任务目录不存在：${base}`);
+ if (!existsSync(base)) throw fail(tr("Missing task directory: {base}", "任务目录不存在：{base}", {base}));
  const candidate = resolve(base, sub);
- if (!existsSync(candidate)) throw fail(`找不到文件：${raw}`, 404);
+ if (!existsSync(candidate)) throw fail(tr("File not found: {raw}", "找不到文件：{raw}", {raw}), 404);
  const realBase = realpathSync(base), real = realpathSync(candidate), rel = relative(realBase, real);
- if (!rel || rel.startsWith('..')) throw fail(`文件路径越界：${raw}`, 403);
+ if (!rel || rel.startsWith('..')) throw fail(tr("Path outside the allowed directory: {raw}", "文件路径越界：{raw}", {raw}), 403);
  return real;
 }
 function readVerifiedSecretFile(filePath: string, label: string): string {
  const fd = openSync(filePath, fsc.O_RDONLY | (fsc.O_NOFOLLOW || 0) | (fsc.O_NONBLOCK || 0));
  try {
   const st = fstatSync(fd);
-  if (!st.isFile() || st.size > MAX_SECRET_FILE_BYTES) throw fail(`不是普通文件或超过 64 KB 上限：${label}`, 400);
+  if (!st.isFile() || st.size > MAX_SECRET_FILE_BYTES) throw fail(tr("Expected a regular file up to 64 KB: {label}", "不是普通文件或超过 64 KB 上限：{label}", {label}), 400);
   return readFileSync(fd, 'utf8');
  } finally {
   closeSync(fd);
@@ -157,8 +160,8 @@ export async function secretAction(w: any, b: any) {
  const t = w.task, op = String(b.op || 'list'), directOwner = ownerSpoke(t);
  if (!directOwner && !(ownerApproved(t) && approvedSecretAction(b))) throw fail('删除凭据或字段仅限本人发起，其他凭据操作需要本人批准', 403);
  if (op === 'define') return define(b, t.id);
- if (op === 'list') return {secrets: listSecrets(), how: '扩展里用 SDK 的 secret(\'<名字>\', \'<字段>\') 读取；值不会返回给任务'};
- if (op === 'remove') return removeSecret(b.name, '本人在对话里');
+ if (op === 'list') return {secrets: listSecrets(), how: tr("Use secret('<name>', '<field>') in an extension. Tasks never receive the value.", "扩展里用 SDK 的 secret('<名字>', '<字段>') 读取；值不会返回给任务")};
+ if (op === 'remove') return removeSecret(b.name, tr("Owner in chat", "本人在对话里"));
  if (op !== 'save') throw fail('op 只能是 list / define / save / remove');
  const saveFromTask = async (vals: Record<string, any>, how: string) => {
   const name = checkName(b.name);
@@ -172,7 +175,7 @@ export async function secretAction(w: any, b: any) {
    const key = hkdfSync('sha256', master, '', 'credential-overwrite/v1', 32);
    const changes = keys.map(k => [k, before[k] ?? null, patch[k]]);
    const fp = createHmac('sha256', key).update(JSON.stringify([name, changes])).digest('hex');
-   await requireApproval(t, 'secret', fp, `覆盖已有凭据 ${name} 的字段：${overwrite.join('、')}`);
+   await requireApproval(t, 'secret', fp, translate(localeForOrigin({ownerDM:true}), "Overwrite existing fields of credential {name}: {second}", "覆盖已有凭据 {name} 的字段：{second}", {name, second: overwrite.join('、')}));
   }
   // Only the synchronous compare and write share a transaction. Other fields may
   // have changed independently, so merge into the current credential.
@@ -188,9 +191,12 @@ export async function secretAction(w: any, b: any) {
    throw err;
   }
  };
- const notifySaved = (keys: string[], how: string) => {
+ const notifySaved = (keys: string[], file: boolean) => {
   const to = ownerInbox();
-  if (to) enqueue(to, `凭据 ${b.name} 已更新（${how}；字段：${keys.join('、')}；值未进入聊天或日志）。`, {kind: 'notice', taskId: t.id});
+  if (!to) return;
+  const locale=localeForOrigin(to);
+  const how = file ? translate(locale,'Task file','任务文件写入') : translate(locale,'Direct task input','任务直接写入');
+  enqueue(to, translate(locale, "Credential {name} updated ({how}). Fields: {third}. Values were kept out of chat and logs.", "凭据 {name} 已更新（{how}；字段：{third}；值未进入聊天或日志）。", {name: b.name, how, third: keys.join('、')}), {kind: 'notice', taskId: t.id});
  };
  if (b.file) {
   const filePath = resolveTaskFile(t, String(b.file));
@@ -198,31 +204,31 @@ export async function secretAction(w: any, b: any) {
   let vals: Record<string, any> = {};
   if (b.jsonMap && typeof b.jsonMap === 'object' && !Array.isArray(b.jsonMap)) {
    let parsed: any;
-   try { parsed = JSON.parse(raw); } catch { throw fail(`文件不是合法 JSON：${b.file}`, 400); }
+   try { parsed = JSON.parse(raw); } catch { throw fail(tr("Invalid JSON in file: {file}", "文件不是合法 JSON：{file}", {file: b.file}), 400); }
    for (const [field, jp] of Object.entries(b.jsonMap)) {
     const v = dotGet(parsed, String(jp));
     if (v !== undefined && v !== null && String(v).trim()) vals[field] = v;
    }
   } else if (b.jsonKey) {
    let parsed: any;
-   try { parsed = JSON.parse(raw); } catch { throw fail(`文件不是合法 JSON：${b.file}`, 400); }
+   try { parsed = JSON.parse(raw); } catch { throw fail(tr("Invalid JSON in file: {file}", "文件不是合法 JSON：{file}", {file: b.file}), 400); }
    const v = dotGet(parsed, String(b.jsonKey));
-   if (v === undefined || v === null || !String(v).trim()) throw fail(`JSON 中找不到字段：${b.jsonKey}`, 400);
+   if (v === undefined || v === null || !String(v).trim()) throw fail(tr("JSON field not found: {jsonKey}", "JSON 中找不到字段：{jsonKey}", {jsonKey: b.jsonKey}), 400);
    vals[String(b.field || 'value')] = v;
   } else {
    vals[String(b.field || 'value')] = raw.trim();
   }
-  const r = await saveFromTask(vals, '任务文件写入');
+  const r = await saveFromTask(vals, tr("Task file", "任务文件写入"));
   if (b.keepFile !== true) { try { rmSync(filePath, {force: true}); } catch {} }
-  notifySaved(Object.keys(vals), '任务文件写入');
+  notifySaved(Object.keys(vals),true);
   return r;
  }
  if ((b.values && typeof b.values === 'object' && !Array.isArray(b.values)) || b.value !== undefined) {
   const vals = b.values && typeof b.values === 'object' && !Array.isArray(b.values)
    ? b.values
    : {[String(b.field || 'value')]: b.value};
-  const r = await saveFromTask(vals, '任务直接写入');
-  notifySaved(Object.keys(vals), '任务直接写入');
+  const r = await saveFromTask(vals, tr("Direct task input", "任务直接写入"));
+  notifySaved(Object.keys(vals),false);
   return r;
  }
  const match = String(b.match || '').trim();
@@ -231,12 +237,12 @@ export async function secretAction(w: any, b: any) {
  if (!found.length) throw fail('这条请求里没有以它开头的凭据；请重新发一次，或传 file/values，或在看板 系统 → 凭据 里填', 404);
  if (found.length > 1) throw fail('有多个以它开头的字符串，match 多给几位', 409);
  const vals = {[String(b.field || 'value')]: found[0]};
- return saveFromTask(vals, '对话里发来');
+ return saveFromTask(vals, tr("Chat", "对话里发来"));
 }
 
 /** Dashboard API (login-protected like the rest of /api). */
 export function secretRoutes(app: FastifyInstance) {
  app.get('/api/secrets', async (req: any) => { requireRole(req, ['owner']); return {secrets: listSecrets(true)}; });
- app.put('/api/secrets/:name', async (req: any) => { requireRole(req, ['owner']); saveSecret(req.params.name, req.body || {}, '看板'); return {secrets: listSecrets(true)}; });
- app.delete('/api/secrets/:name', async (req: any) => { requireRole(req, ['owner']); removeSecret(req.params.name, '看板'); return {secrets: listSecrets(true)}; });
+ app.put('/api/secrets/:name', async (req: any) => { requireRole(req, ['owner']); saveSecret(req.params.name, req.body || {}, tr("Dashboard", "看板")); return {secrets: listSecrets(true)}; });
+ app.delete('/api/secrets/:name', async (req: any) => { requireRole(req, ['owner']); removeSecret(req.params.name, tr("Dashboard", "看板")); return {secrets: listSecrets(true)}; });
 }

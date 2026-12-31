@@ -1,10 +1,14 @@
 import type { ReactNode } from 'react';
-import { extensionSlots } from '../extensions';
+import { renderSlots } from '../components/ExtensionSlot';
 import { useApp } from '../context';
 import { relativeTime } from '../format';
 import { connectorHealth, connectorLabel } from '../scenes';
 import type { ConnectorId } from '../types';
 import { Badge } from '../components/ui';
+import { createTranslator } from '../i18n';
+import messages from '../locales/settings';
+
+const tr = createTranslator(messages);
 
 /** Frame shared by every connector: name, health badge, live status line, then the form. */
 export function ConnectorCard({ space, connector, description, children, extraBadge }: {
@@ -33,12 +37,10 @@ export function ConnectorCard({ space, connector, description, children, extraBa
         <p className="status-line">
           {info.detail}
           {info.detail && info.updated ? ' · ' : ''}
-          {info.updated && <span className="muted">更新于 {relativeTime(info.updated)}</span>}
+          {info.updated && <span className="muted">{tr('updated', { time: relativeTime(info.updated) })}</span>}
         </p>
       )}
-      {extensionSlots(state, 'channelSetup').map((Setup, i) => (
-        <Setup key={i} spaceId={space} channel={connector} />
-      ))}
+      {renderSlots(state, 'channelSetup', { spaceId: space, channel: connector })}
       {children}
     </section>
   );

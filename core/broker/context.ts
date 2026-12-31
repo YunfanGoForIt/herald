@@ -1,3 +1,5 @@
+import {t as tr} from '../i18n/server.ts';
+import {getLocale} from '../i18n/context.ts';
 import {teamContext} from '../team/context.ts';
 import {requireCurrentMembership} from '../team/policy.ts';
 // What every broker route shares: the task behind a request (worker: token → task, fenced for CLI tasks), writes
@@ -38,9 +40,9 @@ function privateOriginAllowed(origin: any) {
 export function worker(req: any, allowCheckpoint = false) {
  const h = req.headers['x-api-key'] || req.headers.authorization?.replace(/^Bearer /, '');
  const w: any = h && db.prepare('SELECT * FROM worker_tokens WHERE token=? AND expires>?').get(hash(String(h)), Date.now());
- if (!w) throw httpError('无效执行授权', 401);
+ if (!w) throw httpError(tr("Invalid worker authorization.", "无效执行授权"), 401);
  const t: any = db.prepare('SELECT * FROM tasks WHERE id=?').get(w.task_id);
- if (!t || (!allowCheckpoint && ['cancelled', 'paused', 'blocked'].includes(t.status))) throw httpError('任务已停止', 403);
+ if (!t || (!allowCheckpoint && ['cancelled', 'paused', 'blocked'].includes(t.status))) throw httpError(tr("Task stopped.", "任务已停止"), 403);
  setWho(req, 'task:' + t.id.slice(0, 8));
  // The route the router matched (it decodes %xx), not the raw text: the fences below are allowlists of paths.
  const url = req.routeOptions?.url || String(req.url).split('?')[0];
@@ -50,15 +52,15 @@ export function worker(req: any, allowCheckpoint = false) {
  requireCurrentMembership(t,origin);
  if (origin.platform === 'web') {
   requireWebTaskAccess(t, origin);
-  if (t.status !== 'running') throw httpError('网页任务已停止', 403);
-  if (req.body?.spaceId && req.body.spaceId !== t.space_id) throw httpError('只能访问当前网页任务的空间', 403);
-  if (url === '/transfer') throw httpError('网页任务不能转入聊天会话', 403);
+  if (t.status !== 'running') throw httpError(tr("Web task stopped.", "网页任务已停止"), 403);
+  if (req.body?.spaceId && req.body.spaceId !== t.space_id) throw httpError(tr("This web task may only access its own space.", "只能访问当前网页任务的空间"), 403);
+  if (url === '/transfer') throw httpError(tr("Web tasks cannot switch to a chat session.", "网页任务不能转入聊天会话"), 403);
  } else if (t.space_id === 'private' && origin.platform !== 'dashboard' && !fromHook(origin)) {
   const allowed = privateOriginAllowed(origin);
-  if (!allowed) throw httpError('此会话的全局权限已变更，请重新授权任务', 403);
+  if (!allowed) throw httpError(tr("Global access for this conversation changed. Authorize the task again.", "此会话的全局权限已变更，请重新授权任务"), 403);
  }
  const task = effectiveTask(t);
- return {...w, task, team:teamContext(task)};
+ return {...w, task, locale:getLocale(), team:teamContext(task)};
 }
 
 export {recorded} from '../tasks/operations.ts';

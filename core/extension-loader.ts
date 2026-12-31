@@ -7,6 +7,8 @@ import './sdk/register.ts';
 import {isAsyncFunction} from 'node:util/types';
 import {requireCompatible, satisfies} from './version.ts';
 import {existsSync, readdirSync, readFileSync} from 'node:fs';
+import {validateLocalePack} from './i18n/shared.ts';
+import {setExtensionLocaleLookup} from './i18n/server.ts';
 import {channelOf} from './channel.ts';
 import {basename, join, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -16,6 +18,7 @@ import {fingerprint, installedExtensions, rememberDataDirs, saveInstalled, versi
 import {connectorOf, friendOpOf, ownerActionOf, sectionOf, uploadTargetOf} from './extension-hooks.ts';
 import {CORE_CONNECTORS, type ExtensionTool, type HeraldExtension, type LoadedExtension, type McpTool, type PluginMigration} from './extension-types.ts';
 export const extensions: LoadedExtension[] = [];
+setExtensionLocaleLookup(name=>extensions.find(e=>e.name===name)?.locales);
 export const tools = new Map<string, {ext: LoadedExtension, tool: ExtensionTool, alias?: boolean}>();
 export const mcpTools = new Map<string, McpTool>();
 export const fail = (m: string, c = 400) => Object.assign(new Error(m), {statusCode: c});
@@ -92,6 +95,7 @@ export async function readExtension(dir: string): Promise<LoadedExtension> {
  if (!ext || typeof ext !== 'object') throw new Error('扩展入口缺少默认导出 HeraldExtension');
  // The folder name is the extension's name everywhere (web components are matched by folder).
  const name = basename(dir);
+ if (ext.locales) validateLocalePack(ext.locales);
  if (ext.name && ext.name !== name) throw new Error(`name（${ext.name}）要和文件夹名 ${name} 一致`);
  return Object.assign(ext, {name, dir, manifest});
 }

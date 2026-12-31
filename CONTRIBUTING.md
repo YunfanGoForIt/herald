@@ -6,7 +6,7 @@ Thanks for your interest in Herald. Bug reports, fixes, documentation, new chann
 
 ## Development setup
 
-Requirements: Node.js `>= 26.13.0` (see `engines` in `package.json`; `.nvmrc` pins the major version), pnpm, git. Docker is only needed to run real tasks.
+Requirements: Node.js `>= 26.15.1` (see `engines` in `package.json`; `.nvmrc` pins the runtime version), pnpm, git. Docker is only needed to run real tasks.
 
 ```sh
 git clone https://github.com/jgwy/herald.git && cd herald

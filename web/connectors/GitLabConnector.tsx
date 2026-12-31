@@ -5,6 +5,10 @@ import { Button, Checkbox, ErrorNote, Field, Loading, SecretField, secretSaved, 
 import { ConnectorCard } from './ConnectorCard';
 import { RevokeButton } from './RevokeButton';
 import { brand } from '../brand';
+import { createTranslator } from '../i18n';
+import messages from '../locales/settings';
+
+const tr = createTranslator(messages);
 
 /** Company GitLab: issues, MRs, pipelines; merges and repo settings stay with people. */
 export function GitLabConnector({ space }: { space: string }) {
@@ -15,7 +19,7 @@ export function GitLabConnector({ space }: { space: string }) {
     <ConnectorCard
       space={space}
       connector="gitlab"
-      description={`${brand.agent} 可读 issue、MR 和流水线，评论、开分支、提交和创建 MR；合并与仓库设置始终由人决定。`}
+      description={tr('gitlabHelp', { agent: brand.agent })}
     >
       {error && <ErrorNote>{error}</ErrorNote>}
       {!config ? (!error && <Loading />) : (
@@ -33,27 +37,27 @@ export function GitLabConnector({ space }: { space: string }) {
             const token = String(f.get('token') || '');
             if (token) body.token = token;
             void wrap(async () => {
-              if (await run(() => api.saveConfig(space, 'gitlab', body), 'GitLab 已保存')) reload();
+              if (await run(() => api.saveConfig(space, 'gitlab', body), tr('gitlabSaved'))) reload();
             });
           }}
         >
           <div className="form-grid">
-            <Field label="GitLab 地址">
+            <Field label={tr('gitlabUrl')}>
               <input name="baseUrl" type="url" required defaultValue={config.baseUrl || config.defaults?.baseUrl || ''} placeholder="https://gitlab.example.com" />
             </Field>
             <SecretField
               name="token"
-              label="个人访问令牌"
+              label={tr('accessToken')}
               saved={secretSaved(config, 'token')}
-              hint="建议只授予 api（或 read_api + write_repository）。"
+              hint={tr('tokenScope')}
             />
-            <Field label="代理" hint="服务器在公司网络外时需要，支持 http:// 或 socks5h://。" wide>
+            <Field label={tr('proxy')} hint={tr('proxyHelp')} wide>
               <input name="proxy" defaultValue={config.configured ? config.proxy || '' : config.defaults?.proxy ?? ''} />
             </Field>
           </div>
-          <Checkbox name="enabled" label="允许本场景的任务使用 GitLab" defaultChecked={config.configured ? !!config.enabled : true} />
+          <Checkbox name="enabled" label={tr('enableGitlab')} defaultChecked={config.configured ? !!config.enabled : true} />
           <div className="button-row">
-            <Button type="submit" busy={busy}>保存</Button>
+            <Button type="submit" busy={busy}>{tr('save')}</Button>
             {config.configured && <RevokeButton space={space} kind="gitlab" onDone={reload} />}
           </div>
         </form>

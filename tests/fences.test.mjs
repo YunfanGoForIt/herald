@@ -27,6 +27,38 @@ test('a webhook task is fenced to its allowlist', async () => {
  assert.equal(hookBlock({id: 'o1', origin: JSON.stringify({platform: 'dashboard'})}, '/send', {}), null);
 });
 
+test('event tools are discoverable and callable only on active tasks of their receiving extension', async t=>{
+ const {tools,hookToolAllowed,extensionCall,toolManifest}=await import('../core/extensions.ts');
+ const {hookOrigin}=await import('../core/sdk.ts');
+ const {hookBlock}=await import('../core/access/hook.ts');
+ const tool='receiver_reply';
+ const regular='regular_read';
+ tools.set(regular,{ext:{name:'other'},tool:{description:'read'}});
+ t.after(()=>tools.delete(regular));
+ const receiver={name:'receiver'};
+ const req={tool};
+ tools.set(tool,{ext:receiver,tool:{hookOnly:true,description:'Reply',inputSchema:{type:'object'}}});
+ t.after(()=>tools.delete(tool));
+ const o=hookOrigin('receiver',{id:'agent'},'event','lab');
+ const task={id:'sample',space_id:'private',status:'running',mode:'qa',origin:JSON.stringify(o)};
+ const listed=task=>toolManifest(task).tools.some(item=>item.name===tool);
+ assert.ok(listed(task));
+ assert.ok(!toolManifest(task).tools.some(item=>item.name===regular));
+ assert.deepEqual(toolManifest(task).ownerActions,[]);
+ assert.equal(hookBlock(task,'/tool',req),null);
+ assert.equal(extensionCall(task,req).name,tool);
+ for(const changed of [{hook:'elsewhere'},{hookConnection:'*'},{test:true},{senderType:'user'},{messageId:''},{isOwner:true}]){
+  const denied={...task,origin:JSON.stringify({...o,...changed})};
+  assert.ok(!listed(denied));
+  assert.ok(hookBlock(denied,'/tool',req));
+  assert.throws(()=>extensionCall(denied,req),{statusCode:403});
+ }
+ for(const other of [{status:'complete'},{space_id:'guest'},{mode:'distill'},{origin:'{"platform":"dashboard"}'}]){
+  assert.equal(hookToolAllowed({...task,...other},tool),false);
+  assert.throws(()=>extensionCall({...task,...other},req),{statusCode:403});
+ }
+});
+
 // Files a task names are read only from inside its own folders: no "..", no symlink out (Linux: needs /proc).
 test('file reads stay inside the task folders', {skip: !existsSync('/proc/self/fd')}, async () => {
  const {readFileIn} = await import('../core/container/files.ts');

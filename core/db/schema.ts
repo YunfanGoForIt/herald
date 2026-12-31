@@ -79,6 +79,10 @@ CREATE TABLE IF NOT EXISTS agents(app_id TEXT NOT NULL, open_id TEXT NOT NULL, n
  seen TEXT NOT NULL, messages INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(app_id, open_id));
 CREATE TABLE IF NOT EXISTS op_approvals(id TEXT PRIMARY KEY, task_id TEXT NOT NULL, tool TEXT NOT NULL, fingerprint TEXT NOT NULL,
  summary TEXT NOT NULL, status TEXT NOT NULL, created TEXT NOT NULL, decided TEXT, note TEXT);
+CREATE TABLE IF NOT EXISTS decision_receipts(
+ actor_id TEXT NOT NULL, request_id TEXT NOT NULL, task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+ kind TEXT NOT NULL, target_id TEXT NOT NULL, action TEXT NOT NULL, input_hash TEXT NOT NULL, decided TEXT NOT NULL,
+ PRIMARY KEY(actor_id,request_id));
 CREATE TABLE IF NOT EXISTS plugin_migrations(plugin TEXT NOT NULL, version INTEGER NOT NULL, name TEXT, applied_at TEXT NOT NULL,
  PRIMARY KEY(plugin, version));
 CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, username TEXT UNIQUE, display_name TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'member',
@@ -104,6 +108,8 @@ function addColumns(table: string, columns: [string, string][]) {
 }
 
 addColumns('web_threads', [
+ ['title_kind', 'TEXT'],
+ ['reply_locale', "TEXT CHECK(reply_locale IN ('en','zh-CN'))"],
  ['shared', 'INTEGER NOT NULL DEFAULT 0'],
  ['pinned', 'INTEGER NOT NULL DEFAULT 0'],
 ]);
@@ -138,10 +144,12 @@ addColumns('outbox', [
  ['sent', 'TEXT'],
  ['attachments', 'TEXT'],
  ['rich', 'TEXT'],
+ ['card_scope', 'TEXT'],
+ ['superseded_by', 'TEXT'],
+ ['card_closed', 'TEXT'],
  ['not_before', 'TEXT'],
  ['attempts', 'INTEGER NOT NULL DEFAULT 0'],
  ['retry_at', 'TEXT'],
- ['delivered_as_card', 'INTEGER NOT NULL DEFAULT 0'],
 ]);
 addColumns('spaces', [
  ['platform', 'TEXT'],
@@ -194,11 +202,14 @@ CREATE INDEX IF NOT EXISTS events_task ON events(task_id) WHERE task_id IS NOT N
 CREATE INDEX IF NOT EXISTS events_task_created ON events(task_id, created) WHERE task_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS tasks_test_session ON tasks(session_key) WHERE json_extract(origin,'$.test')=1;
 CREATE INDEX IF NOT EXISTS checkpoints_task ON checkpoints(task_id, id);
+CREATE INDEX IF NOT EXISTS outbox_live_card ON outbox(card_scope) WHERE card_scope IS NOT NULL AND status IN ('pending','sent') AND superseded_by IS NULL;
 CREATE INDEX IF NOT EXISTS outbox_task ON outbox(task_id, created);
 CREATE INDEX IF NOT EXISTS outbox_status ON outbox(status);
 CREATE INDEX IF NOT EXISTS outbox_status_created ON outbox(status, created);
 CREATE INDEX IF NOT EXISTS outbox_origin_chat ON outbox(json_extract(origin,'$.chatId'), created) WHERE status='sent';
 CREATE INDEX IF NOT EXISTS operations_task ON operations(task_id, created);
+CREATE INDEX IF NOT EXISTS decision_receipts_task ON decision_receipts(task_id);
+CREATE INDEX IF NOT EXISTS questions_pending ON questions(created,id) WHERE answer IS NULL;
 CREATE INDEX IF NOT EXISTS questions_task ON questions(task_id);
 CREATE INDEX IF NOT EXISTS usage_task_provider_created ON usage(task_id, provider, created);
 CREATE INDEX IF NOT EXISTS usage_provider_month_currency_space ON usage(provider, month, currency, space_id);

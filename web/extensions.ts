@@ -2,6 +2,7 @@
 // HERALD_PLUGIN_DIRS), collected at build time through virtual:herald-plugins.
 // Only extensions the server reports as loaded (state.extensions) are shown, so a built-in but disabled extension stays hidden.
 
+import {setExtensionLocaleLookup,type LocalePack} from './i18n';
 import type { ComponentType } from 'react';
 import { extensions as all, harnesses as harnessWeb } from 'virtual:herald-plugins';
 import type { AppState, ConnectorId } from './types';
@@ -55,19 +56,37 @@ export interface ExtensionTheme {
   tagline?: string;
 }
 
-export interface ExtensionSlots {
-  overview?: ComponentType;
-  sceneHeader?: ComponentType<{ spaceId: string }>;
-  channelSetup?: ComponentType<{ spaceId: string; channel: string }>;
-  sceneBody?: ComponentType<{ spaceId: string }>;
-  topbarRight?: ComponentType;
-  sidebarFooter?: ComponentType;
-  /** Mounted for the active, readable chat. Authorize API requests separately on the server. */
-  chatAside?: ComponentType<{ threadId: string; spaceId: string; canWrite: boolean; onClose: () => void }>;
+export type ChatAsideContext = Readonly<{
+  threadId: string;
+  spaceId: string;
+  canWrite: boolean;
+  shared: boolean;
+}>;
+export type ChatAsideProps = ChatAsideContext & { onClose: () => void };
+
+export interface SlotProps {
+  overview: {};
+  sceneHeader: { spaceId: string };
+  channelSetup: { spaceId: string; channel: string };
+  sceneBody: { spaceId: string };
+  topbarRight: {};
+  sidebarFooter: {};
+  chatAside: ChatAsideProps;
 }
+export type SlotDescriptor<K extends keyof SlotProps> = {
+  component: ComponentType<SlotProps[K]>;
+  /** Synchronous presentation filter. Server routes must still authorize the caller. */
+  visible?: (state: AppState, context: Readonly<Omit<SlotProps[K], 'onClose'>>) => boolean;
+  /** Positive counts from visible panels are added together when collapsed. */
+  badge?: K extends 'chatAside' ? (state: AppState, context: ChatAsideContext) => number : never;
+};
+export type ExtensionSlots = {
+  [K in keyof SlotProps]?: SlotDescriptor<K>['component'] | SlotDescriptor<K>;
+};
 
 /** What an extension's web/index.tsx exports. Connector components get the scene id; ids match the server's `connectors`. */
 export interface ExtensionWeb {
+  locales?: LocalePack;
   connectors?: Record<string, ComponentType<{ space: string }>>;
   /** Rendered at the end of the 用量 page. */
   usage?: ComponentType;
@@ -92,6 +111,8 @@ export interface ExtensionWeb {
   /** Named UI injection slots across core views. */
   slots?: ExtensionSlots;
 }
+
+setExtensionLocaleLookup(name=>all.find(([id])=>id===name)?.[1].locales);
 
 /** Web parts of the extensions the server has loaded. */
 export function loadedExtensions(state: AppState): [string, ExtensionWeb][] {
@@ -176,12 +197,6 @@ export function extensionTheme(state: AppState): {
     if (t.tagline && !tagline) tagline = t.tagline;
   }
   return { cssVars, logo, tagline };
-}
-
-export function extensionSlots<K extends keyof ExtensionSlots>(state: AppState, slot: K): NonNullable<ExtensionSlots[K]>[] {
-  return loadedExtensions(state)
-    .map(([, web]) => web.slots?.[slot])
-    .filter((c): c is NonNullable<ExtensionSlots[K]> => !!c);
 }
 
 /** Applies loaded extension CSS custom properties onto document.documentElement and returns a cleanup callback. */

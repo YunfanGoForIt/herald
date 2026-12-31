@@ -1,3 +1,5 @@
+import {localeForOrigin, localeForTask, translate, withLocale} from '../i18n/server.ts';
+import {systemMessage} from '../i18n/errors.ts';
 // Event log, live SSE listener registry, and owner alert throttling/routing.
 import {teamContext} from '../team/context.ts';
 import {randomBytes} from 'node:crypto';
@@ -30,7 +32,20 @@ export function shouldThrottleBlockedAlert(space: string | null, message: string
  return false;
 }
 
-function queueNotice(task: string, origin: any, body: string) {
+// A task may speak a different language from the owner receiving its alert.
+const headlines = [
+ ['A task is waiting for your answer.', '任务有问题等待你回答'],
+ ['Task needs attention.', '任务需要处理'],
+ ['Task completed.', '任务已完成'],
+ ['Harness exited. Task record retained.', '执行器退出，任务记录已保留'],
+] as const;
+
+function queueNotice(task: string, origin: any, message: string, title: string) {
+ const locale = localeForOrigin(origin);
+ const pair = headlines.find(([en,zh]) => message === en || message === zh);
+ const headline = pair ? translate(locale,pair[0],pair[1]) : withLocale(locale, () => systemMessage(message));
+ const body = translate(locale, '{AGENT}: {headline}\n{title}\nAsk me what happened to this task and I will check.',
+  '{AGENT}：{headline}\n{title}\n问我「这个任务怎么了」我会查给你。', {AGENT,headline,title});
  db.prepare('INSERT INTO outbox(id,task_id,origin,body,created,kind) VALUES(?,?,?,?,?,?)')
   .run(randomBytes(16).toString('hex'), task, JSON.stringify(origin), body, now(), 'notice');
 }
@@ -43,10 +58,10 @@ export function publishTaskState(task: string, kind = 'task', ts = now()) {
  const row = db.prepare('SELECT space_id,status,executor,mode,approved,origin,session_key,execution_role,execution_profile FROM tasks WHERE id=?').get(task) as any;
  if (!row || (kind !== 'task' && row.status !== (kind === 'approval' ? 'queued' : kind))) return;
  const type = row.status === 'complete' ? 'task.completed' : 'task.' + row.status;
- emitTaskEvent({
+ withLocale(localeForTask(row),()=>emitTaskEvent({
   type, ts, taskId:task, spaceId:row.space_id, team:teamContext(row),
   data:{id:task,status:row.status,executor:row.executor,role:row.execution_role,profileId:row.execution_profile},
- } as TaskEvent);
+ } as TaskEvent));
 }
 
 export function event(kind: string, message: string, space: string | null = null, task: string | null = null) {
@@ -69,7 +84,6 @@ export function event(kind: string, message: string, space: string | null = null
  if (kind === 'blocked' && (ownChat || row.mode === 'qa') && !fromDashboard) return;
  if (kind === 'blocked' && shouldThrottleBlockedAlert(space, message)) return;
 
- const body = `${AGENT}：${message}\n${row.title || ''}\n问我「这个任务怎么了」我会查给你。`;
  const platform = String(o.platform || '');
 
  // Company tasks notify through that company's own bot where it can message the owner directly (Channel.ownerDM);
@@ -79,7 +93,7 @@ export function event(kind: string, message: string, space: string | null = null
   queueNotice(task, {
    platform, configSpace: o.configSpace, appId: company.appId, senderId: company.ownerId, chatId: null,
    openId: company.ownerId, isPrivate: true, ownerDM: true,
-  }, body);
+  }, message, row.title || '');
   return;
  }
  const kinds = botChannels();
@@ -90,7 +104,7 @@ export function event(kind: string, message: string, space: string | null = null
   queueNotice(task, {
    platform: bot.kind, configSpace: bot.space_id, appId: c.appId, senderId: c.ownerId, chatId: c.privateChatId,
    isPrivate: true, privateOnly: true,
-  }, body);
+  }, message, row.title || '');
   break;
  }
 }

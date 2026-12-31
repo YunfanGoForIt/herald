@@ -1,8 +1,9 @@
+import {t as tr, localeForSpace} from '../i18n/server.ts';
 // Schedule idle maintenance while the previous model's prompt cache is still warm.
 import {collabSettings, db, event, getSetting, setSetting} from '../store.ts';
 import {running, spaceInit} from './scheduler.ts';
 import {available, canRunTasks, harnessOf} from '../harness.ts';
-import {compactInstructions} from '../../prompts/tasks.mjs';
+import {backgroundFor} from '../../prompts/tasks.mjs';
 import {distill, idleWindow} from './distill.ts';
 
 const SQL_IDLE_SESSIONS = "SELECT session_key key,space_id space,MAX(updated) last FROM tasks WHERE session_key IS NOT NULL AND executor!='' AND mode!='distill' GROUP BY session_key HAVING last BETWEEN ? AND ?";
@@ -54,11 +55,11 @@ export async function idleCompaction() {
    sessionKey: r.key,
    space: r.space,
    mode: latest?.mode || 'qa',
-   instructions: compactInstructions,
+   instructions: backgroundFor(localeForSpace(r.space)).compactInstructions,
    maxOutputTokens: st.maxOutputTokens,
    onDone: (ok: boolean) => {
     running.delete('compact:' + r.key);
-    event('progress', ok ? `闲时压缩会话上下文：约 ${Math.round(ctx / 1000)}k token 已整理为摘要` : '闲时压缩未完成，保留原会话', r.space);
+    event('progress', ok ? tr("Compacted approximately {first}k tokens into a summary while idle.", "闲时压缩会话上下文：约 {first}k token 已整理为摘要", {first: Math.round(ctx / 1000)}) : tr("Idle compaction did not finish. The original session is intact.", "闲时压缩未完成，保留原会话"), r.space);
     void spaceInit(r.space).catch(() => {});
    },
   });

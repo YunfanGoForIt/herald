@@ -1,3 +1,4 @@
+import {profile} from '../../core/sdk-base.ts';
 // Interactive Google subscription login helper for Antigravity (`agy login --no-browser`).
 // Writes progress to control/agy-login-status.json, reads pasted auth code from /dev/shm/herald-agy-login/code,
 // and stores agy's auth state under control/agy-login (mode 700).
@@ -68,7 +69,7 @@ const finish = () => {
 };
 const timeoutTimer = setTimeout(() => {
  state.phase = 'failed';
- state.error = '登录超时（10 分钟），请重新发起';
+ state.error = (profile.defaultLocale === 'en' ? `Sign-in timed out after 10 minutes. Start again.` : '登录超时（10 分钟），请重新发起');
  save();
  try { p.kill('SIGTERM'); } catch {}
  finish();
@@ -76,7 +77,7 @@ const timeoutTimer = setTimeout(() => {
 
 p.on('error', () => {
  state.phase = 'failed';
- state.error = 'Antigravity (agy) 登录进程未启动';
+ state.error = (profile.defaultLocale === 'en' ? `Could not start Antigravity (agy) sign-in.` : 'Antigravity (agy) 登录进程未启动');
  save();
  finish();
 });
@@ -87,13 +88,13 @@ p.on('close', async code => {
  if (finished) return;
  finished = true;
  try {
-  if (code !== 0) throw Error('登录未完成，请重新发起 Google 登录流程');
+  if (code !== 0) throw Error((profile.defaultLocale === 'en' ? `Google sign-in did not finish. Try again.` : '登录未完成，请重新发起 Google 登录流程'));
   await exec(BIN, ['login', '--status'], {cwd: DIR, env, timeout: 30000});
   state.phase = 'authenticated';
   state.completed = now();
   delete state.url;
   delete state.error;
-  event('auth', 'Antigravity 账号订阅登录已完成');
+  event('auth', (profile.defaultLocale === 'en' ? `Antigravity subscription sign-in complete.` : 'Antigravity 账号订阅登录已完成'));
  } catch (e) {
   state.phase = 'failed';
   state.error = String(e?.message || e);

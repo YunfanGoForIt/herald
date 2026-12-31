@@ -37,6 +37,8 @@ const NAV = [
     { slug: 'channels', en: 'Channels', zh: '渠道' },
     { slug: 'harnesses', en: 'Harnesses', zh: '执行器' },
     { slug: 'permissions', en: 'Permissions', zh: '权限' },
+    { slug: 'decisions', en: 'Owner decisions', zh: '待办决策' },
+    { slug: 'mcp', en: 'MCP sources', zh: 'MCP 请求来源' },
     { slug: 'integrations', en: 'Integrations', zh: '集成' },
     { slug: 'development', en: 'Development', zh: '开发' },
   ] },

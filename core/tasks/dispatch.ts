@@ -1,3 +1,4 @@
+import {t as tr} from '../i18n/server.ts';
 // The in-process scheduler: kick() asks for a pass, dispatchPass()/pickNext() choose what may start now, armWake()
 // sets the timer for the next scheduled wake. Part of the scheduler facade (scheduler.ts).
 import {event} from '../store.ts';
@@ -75,7 +76,7 @@ export async function dispatchPass(){
     console.error('[startTask]',t.id,String(e?.message||e).slice(0,300));
    });
   }
- }catch(e:any){event('error','调度失败：'+String(e?.message||e).slice(0,200));}
+ }catch(e:any){event('error',tr("Scheduling failed: ", "调度失败：")+String(e?.message||e).slice(0,200));}
  finally{
   passRunning=false;
   if(passAgain){passAgain=false;kick();}

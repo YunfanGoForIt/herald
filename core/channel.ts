@@ -40,7 +40,7 @@ export type CardField = {name: string; label: string; required?: boolean} & (
  | {type: 'checkbox'; initial?: boolean}
 );
 export type CardForm = {extension: string; action: string; submit?: string; fields: CardField[]};
-export type CardFeature = 'subtitle' | 'image' | 'timeline' | 'buttons' | 'buttonLayout' | NonNullable<CardField['type']>;
+export type CardFeature = 'subtitle' | 'image' | 'timeline' | 'buttons' | 'buttonLayout' | 'supersede' | 'close' | NonNullable<CardField['type']>;
 export type TimelineItem = {
  label: string; time?: string; detail?: string; badge?: string; items?: string[];
  state?: 'done' | 'active' | 'pending' | 'failed';
@@ -70,8 +70,6 @@ export type ChannelContext = {
  submitCardForm: (extension: string, submission: Omit<CardSubmission, keyof Connection>) => Promise<void>,
 };
 
-export type CardCloseState = 'superseded' | 'expired' | 'resolved' | 'cancelled';
-
 /** A message's structured form, beside its plain text (outbox.rich). A channel that can render it (Feishu cards) shows
  *  this to people; everyone else, and every agent, gets the plain text. tone: info, decide (waits on the reader), done,
  *  fail, warn. fields: key facts as label and value; more: a list folded away by default; links: opened as buttons. */
@@ -97,12 +95,8 @@ export type RichMessage = {
  timeline?: TimelineItem[],
  /** A form is delivered only to its named extension, separately from replies and approvals. */
  form?: CardForm,
- /** Topic key grouping cards from the same issuer to the same recipient for explicit lifecycle closure. */
+ /** Replace earlier private reply buttons or forms for this topic after confirmed card delivery. */
  supersedeKey?: string,
- /** Logical issuer id scoping explicit closure (defaults to form.extension for form cards). */
- issuer?: string,
- /** Typed closure state once this card's interactive controls have been explicitly closed. */
- closedState?: CardCloseState,
 };
 
 /** What deliver throws when the platform answered and refused the message (bad receiver, no permission, content
@@ -123,8 +117,10 @@ export interface Channel {
  start(space: string, config: any, ctx: ChannelContext): {stop?: () => void} | void | Promise<{stop?: () => void} | void>;
  /** Send one outbox message; files are read by the channel from the sending task's folders (roots). Returns the
   *  platform's message id. outbox.rich (JSON RichMessage) and the replies it offers (choicesOf in
-  *  core/conversation/choices.ts) may be rendered; outbox.body is always the complete plain text. */
- deliver(config: any, origin: any, outbox: any, files: {path: string, name: string}[], roots: string[]): Promise<string | null>;
+  *  core/conversation/choices.ts) may be rendered; outbox.body is always the complete plain text.
+  *  Channels supporting supersede or close call confirmCard only after sending the interactive card itself.
+  *  Reject callbacks and render read-only when outbox.superseded_by or outbox.card_closed is set. */
+ deliver(config: any, origin: any, outbox: any, files: {path: string, name: string}[], roots: string[], confirmCard?: () => void): Promise<string | null>;
  /** Sending the same outbox row again never posts it twice (Feishu: the uuid of each piece), so a send that got no answer
   *  (timeout, 5xx, rate limit) is retried a few times instead of being left for the owner to check. */
  idempotentDelivery?: boolean;
@@ -202,7 +198,7 @@ export async function loadChannels() {
    if (warn) console.warn(`[channel ${id}] ${warn}`);
    const c: Channel = (await import(pathToFileURL(join(dir, 'channel.ts')).href)).default;
    if (c?.id !== id) throw new Error(`id 必须与文件夹名一致（${c?.id}）`);
-   channels.set(id, {...c, dir});
+   channels.set(id, Object.assign(Object.create(Object.getPrototypeOf(c),Object.getOwnPropertyDescriptors(c)),{dir}));
   } catch (e: any) { console.error('[channel]', dir, String(e?.message || e).slice(0, 300)); }
  }
  console.log('[channels]', [...channels.keys()].join(', '));
@@ -212,4 +208,4 @@ export function channelTool(name: string) { for (const c of channels.values()) i
 export function mountChannelRoutes(app: FastifyInstance) { for (const c of allChannels()) if (c.routes) mountIsolated(app, `channel ${c.id}`, s => c.routes!(s)); }
 export const defineChannel = (c: Channel) => c;
 /** Registers a channel that has no folder (tests use a stand-in this way). */
-export const addChannel = (c: Channel) => { channels.set(c.id, {...c, dir: ''}); };
+export const addChannel = (c: Channel) => { channels.set(c.id, Object.assign(Object.create(Object.getPrototypeOf(c),Object.getOwnPropertyDescriptors(c)),{dir:''})); };

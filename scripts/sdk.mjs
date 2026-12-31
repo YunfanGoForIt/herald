@@ -21,8 +21,8 @@ function scaffold(root, dir, pkg) {
  if (existsSync(dir)) throw Error('Choose a new folder: '+dir);
  const range = '~' + version;
  pack(root, join(dir,'vendor'),pkg);
- write(join(dir,'extension.json'), json({name, version:'1.0.0', description:'Team portal', herald:range, requiresSdk:['team.tasks','chat.shared']}));
- write(join(dir,'package.json'), json({name, private:true, type:'module', devDependencies:{
+ write(join(dir,'extension.json'), json({name, version:'1.0.0', description:'Team portal', herald:range, requiresSdk:['team.tasks','chat.shared','i18n']}));
+ write(join(dir,'package.json'), json({name, private:true, type:'module', engines:pkg.engines, packageManager:pkg.packageManager, devDependencies:{
   '@herald/sdk':'file:./vendor/herald-sdk-'+version+'.tgz',
   '@types/node':dev['@types/node'], '@types/react':dev['@types/react'], typescript:dev.typescript,
  }}));
@@ -58,15 +58,20 @@ export default defineExtension({
  },
 });
 `);
- write(join(dir,'web/index.tsx'), `import {Card, defineWebExtension, orgLabel, useExtensionState} from '@herald/sdk/web';
+ write(join(dir,'web/index.tsx'), `import {Card, defineWebExtension, orgLabel, useExtensionState, useExtensionText, extensionText} from '@herald/sdk/web';
 
 function Portal() {
  const data = useExtensionState<{spaces: number}>('${name}');
- return <Card title={orgLabel()}>Visible spaces: {data?.spaces ?? 0}</Card>;
+ const tr = useExtensionText('${name}');
+ return <Card title={orgLabel()}>{tr('spaces', {count:data?.spaces ?? 0})}</Card>;
 }
 
 export default defineWebExtension({
- pages: [{id: '${name}', label: 'Team portal', component: Portal}],
+ locales: {
+  en: {title:'Team portal', spaces:'Visible spaces: {count}'},
+  'zh-CN': {title:'团队门户', spaces:'可访问的工作空间：{count}'},
+ },
+ pages: [{id: '${name}', get label(){return extensionText('${name}','title');}, component: Portal}],
 });
 `);
  console.log('Created', dir);
@@ -162,7 +167,7 @@ function pack(root, dest, pkg) {
   collect('web/sdk.d.ts');
   const {dependencies:d,devDependencies:dev}=pkg;
   write(join(kit,'package.json'), json({
-   name:'@herald/sdk',version:pkg.version,private:true,type:'module',license:pkg.license,
+   name:'@herald/sdk',version:pkg.version,private:true,type:'module',license:pkg.license,engines:pkg.engines,
    exports:{'.':{types:'./core/sdk.d.ts'},'./driver':{types:'./core/sdk-base.d.ts'},'./web':{types:'./web/sdk.d.ts'}},
    dependencies:{fastify:d.fastify,zod:d.zod,'@types/node':dev['@types/node'],'@types/react':dev['@types/react']},
   }));

@@ -8,6 +8,7 @@
 // (Channel.preload): Feishu by message resource keys, QQ by URLs on the message, WeChat by media keys.
 import {existsSync, readdirSync} from 'node:fs';
 import {join} from 'node:path';
+import {getLocale, t as tr} from '../i18n/server.ts';
 import {db, root} from '../store.ts';
 import {channelOf} from '../channel.ts';
 import {readFileIn, sessionHome, writeFileIn} from '../container/files.ts';
@@ -44,7 +45,7 @@ function preloadWebImages(spaceId: string, images: {url: string}[], home: string
  return images.map(image => {
   const file = String(image.url).split('/').pop() || '';
   if (!SAFE_UPLOAD_FILE_RE.test(file) || image.url !== webUploadUrl(spaceId, file)) {
-   throw new Error('图片不属于本次对话的空间');
+   throw new Error(tr('This image belongs to a different workspace.','图片不属于本次对话的空间'));
   }
   const rel = `downloads/${file}`;
   writeFileIn(home, rel, readFileIn([dir], join(dir, file), MAX_WEB_IMAGE_BYTES));
@@ -64,7 +65,17 @@ export async function preloadAttachments(t:any,origin:any,home:string):Promise<s
 export function attachmentNote(t:any){
  let rows:any[]=[];try{rows=db.prepare('SELECT * FROM task_attachments WHERE task_id=? ORDER BY earlier,created').all(t.id) as any[];}catch{return '';}
  let origin:any={};try{origin=JSON.parse(t.origin||'{}');}catch{}
- const missingRef=!rows.length&&!origin.implicit&&/\[(?:文件|图片)(?:\s|\]|：|:)/.test(String(t.prompt||''))&&!hasSessionDownloads(t);
+ const missingRef=!rows.length&&!origin.implicit&&/\[(?:文件|图片|File|Image)(?:\s|\]|：|:)/i.test(String(t.prompt||''))&&!hasSessionDownloads(t);
+ if(getLocale()==='en'){
+  if(!rows.length)return missingRef?'[Missing attachment] The referenced file or image could not be downloaded. Do not guess its contents. Tell the sender which attachment is missing and ask them to resend it in a DM or mention the bot.':'';
+  const lines=rows.filter(x=>x.kind==='file'||x.earlier||!x.path).map(x=>{
+   const file=x.path?x.path+(x.name?' (original name: '+x.name+')':''):(x.name||x.key)+' (download failed, message '+x.message_id+', key '+x.key+')';
+   return (x.earlier?'Earlier in the conversation: ':'Attached: ')+file;
+  });
+  if(!lines.length)return '';
+  const warn=rows.some(x=>!x.path)?' Do not infer the contents of missing attachments. Explain which files are missing and ask for them again.':'';
+  return '[Attachments] '+lines.join('\n')+'\nRead relevant files first. Use Python or a suitable skill for documents, and view_image for images.'+warn;
+ }
  if(!rows.length){
   return missingRef?'【附件缺失】原消息提到了文件或图片，但本轮未能下载到本地实体（可能未在群里 @ 机器人、文件过大或链接已过期）。严禁凭文件名猜测或编造附件内容；先直接告诉对方哪份附件未读到，请对方 @ 机器人重发或私聊发送。':'';
  }

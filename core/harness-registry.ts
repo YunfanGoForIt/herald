@@ -1,3 +1,4 @@
+import {t as tr} from './i18n/server.ts';
 // The Harness interface every harnesses/<id>/harness.ts implements, task roles and efforts, and loading the harness
 // folders at startup (loadHarnesses, harnessOf, allHarnesses). Part of the harness facade (harness.ts).
 import {bundledDirs,harnessDirs} from './extension-paths.ts';
@@ -24,8 +25,8 @@ export function registerTaskRole(role: TaskRoleMeta & {id: string}): void;
 export function registerTaskRole(role: string | (TaskRoleMeta & {id: string}), options: TaskRoleMeta = {}) {
  const {id: raw, ...meta} = typeof role === 'string' ? {...options, id: role} : role || {};
  const id = typeof raw === 'string' ? raw.trim() : '';
- if (!id || Object.hasOwn(Object.prototype, id)) throw new Error('task role 无效');
- if (meta.defaultEffort && !EFFORTS.includes(meta.defaultEffort)) throw new Error('task role defaultEffort 无效');
+ if (!id || Object.hasOwn(Object.prototype, id)) throw new Error(tr("Invalid task role.", "task role 无效"));
+ if (meta.defaultEffort && !EFFORTS.includes(meta.defaultEffort)) throw new Error(tr("Invalid defaultEffort for the task role.", "task role defaultEffort 无效"));
  CUSTOM_ROLES.set(id, {...meta});
  if (!ROLES.includes(id)) ROLES.push(id);
 }
@@ -115,7 +116,7 @@ function readManifest(dir: string) {
  try {
   return JSON.parse(readFileSync(join(dir, 'harness.json'), 'utf8'));
  } catch {
-  throw new Error('缺少或无法解析 harness.json');
+  throw new Error(tr("Missing or invalid harness.json.", "缺少或无法解析 harness.json"));
  }
 }
 /** Loads harnesses/<id>/harness.ts (profile.harnesses, when set, lists which), plus folders in HERALD_HARNESSES. */
@@ -131,15 +132,15 @@ export async function loadHarnesses() {
   try {
    const manifest = readManifest(dir);
    if (manifest.name !== dir.split('/').pop() || !/^\d+\.\d+\.\d+/.test(String(manifest.version))) {
-    throw new Error('harness.json 要有 name（= 文件夹名）和 version（x.y.z）');
+    throw new Error(tr("harness.json must declare the directory name and a version in x.y.z format.", "harness.json 要有 name（= 文件夹名）和 version（x.y.z）"));
    }
-   if (harnesses.has(manifest.name)) throw new Error('重名');
+   if (harnesses.has(manifest.name)) throw new Error(tr("Duplicate harness name.", "重名"));
    const warn = requireCompatible(manifest);
    if (warn) console.warn(`[harness ${dir.split('/').pop()}] ${warn}`);
    const h: Harness = (await import(pathToFileURL(join(dir, 'harness.ts')).href)).default;
-   if (!h?.id || h.id !== dir.split('/').pop()) throw new Error(`id 必须与文件夹名一致（${h?.id}）`);
-   if (harnesses.has(h.id)) throw new Error('重名');
-   harnesses.set(h.id, {...h, dir});
+   if (!h?.id || h.id !== dir.split('/').pop()) throw new Error(tr("The harness ID must match the directory name ({first}).", "id 必须与文件夹名一致（{first}）", {first: h?.id}));
+   if (harnesses.has(h.id)) throw new Error(tr("Duplicate harness name.", "重名"));
+   harnesses.set(h.id, Object.assign(Object.create(Object.getPrototypeOf(h), Object.getOwnPropertyDescriptors(h)), {dir}));
    if (h.connectors) {
     const cards = Object.entries(h.connectors).map(([id, c]) => [id, {order: 'first' as const, ...c}]);
     registerConnectors(Object.fromEntries(cards));

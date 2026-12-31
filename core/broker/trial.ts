@@ -1,3 +1,4 @@
+import {t as tr} from '../i18n/server.ts';
 // owner_config action=extension op=try: the extension's code runs once in a throwaway container before anyone is asked to
 // approve it. No network, read-only, no capabilities, an empty data directory and a random key: nothing of the service is
 // reachable, so no approval is needed. The result goes to the task that asked.
@@ -13,7 +14,7 @@ const MAX_MS = 45000, MAX_OUT = 512 * 1024;
 let running = 0;
 
 export async function runTrial(name: string, dir: string, input: {secrets?: any, mock?: any, call?: any, start?: boolean}) {
- if (running >= 2) throw fail('已有两个试跑在进行，稍后再试', 429);
+ if (running >= 2) throw fail(tr("Two trials are already running. Try again later.", "已有两个试跑在进行，稍后再试"), 429);
  running++;
  const box = `herald-trial-${randomBytes(4).toString('hex')}`;
  const mount = (p: string) => existsSync(resolve(p)) ? ['-v', `${resolve(p)}:/t/${p}:ro`] : [];
@@ -26,15 +27,15 @@ export async function runTrial(name: string, dir: string, input: {secrets?: any,
   return await new Promise<any>((done, bad) => {
    const p = spawn('docker', args, {stdio: ['pipe', 'pipe', 'pipe']});
    let out = '', err = '';
-   const timer = setTimeout(() => { spawn('docker', ['kill', box], {stdio: 'ignore'}).on('error', () => {}); bad(fail(`试跑超过 ${MAX_MS / 1000} 秒，已终止（死循环、一直等待，或 start 没有返回）`, 408)); }, MAX_MS);
+   const timer = setTimeout(() => { spawn('docker', ['kill', box], {stdio: 'ignore'}).on('error', () => {}); bad(fail(tr("Trial stopped after {first} seconds. Check for loops, unresolved waits or a start hook that never returned.", "试跑超过 {first} 秒，已终止（死循环、一直等待，或 start 没有返回）", {first: MAX_MS / 1000}), 408)); }, MAX_MS);
    p.stdout.on('data', d => { if (out.length < MAX_OUT) out += d; });
    p.stderr.on('data', d => { if (err.length < 16384) err += d; });
-   p.on('error', e => { clearTimeout(timer); bad(fail('试跑沙箱没能启动：' + e.message, 500)); });
+   p.on('error', e => { clearTimeout(timer); bad(fail(tr("Could not start the trial sandbox: ", "试跑沙箱没能启动：") + e.message, 500)); });
    p.on('close', code => {
     clearTimeout(timer);
     const line = out.split('\n').reverse().find(l => l.startsWith('@@TRIAL '));
-    if (!line) return bad(fail(`试跑没有结果（exit ${code}）：${err.slice(-800)}`, 500));
-    try { done({...JSON.parse(line.slice(8)), note: 'fetches 只记录 fetch；直接开 TCP、起子进程的访问不在里面（沙箱断网，都连不上）'}); } catch { bad(fail('试跑结果太大，无法解析', 500)); }
+    if (!line) return bad(fail(tr("Trial returned no result (exit {code}): {second}", "试跑没有结果（exit {code}）：{second}", {code, second: err.slice(-800)}), 500));
+    try { done({...JSON.parse(line.slice(8)), note: tr("Only fetch calls are recorded. Direct TCP or child-process requests are unavailable in the offline sandbox.", "fetches 只记录 fetch；直接开 TCP、起子进程的访问不在里面（沙箱断网，都连不上）")}); } catch { bad(fail(tr("Trial result too large to parse.", "试跑结果太大，无法解析"), 500)); }
    });
    p.stdin.on('error', () => {});
    p.stdin.end(JSON.stringify({name, ...input}));

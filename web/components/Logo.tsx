@@ -1,6 +1,11 @@
 import { useEffect, useState } from 'react';
 import { brand } from '../brand';
 
+import { createTranslator } from '../i18n';
+import messages from '../locales/overview';
+
+const tr = createTranslator(messages);
+
 /** Circular agent avatar with optional live status dot and warm monogram fallback. */
 export function AgentAvatar({
   size = 34,
@@ -28,7 +33,7 @@ export function AgentAvatar({
     <span
       className={`agent-avatar ${className}`.trim()}
       style={{ width: size, height: size }}
-      aria-label={label}
+      aria-label={online === undefined ? label : tr(online ? 'online' : 'offline', { name: label })}
     >
       {url && !failed ? (
         <img
