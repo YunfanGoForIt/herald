@@ -279,3 +279,46 @@ test('CLI, background failure and restart recovery publish the resulting task st
  assert.deepEqual(states('resume'), ['task.queued']);
  assert.deepEqual(states('uncertain'), ['task.blocked']);
 });
+
+test('CLI account hooks apply the same name and access checks across SDK versions', async t => {
+ const {readExtension, cliUserOpOf, cliUserFields, memberValueLabels, toolManifest} = await import('../core/extensions.ts');
+ const fixture = async (name, fields) => {
+  const folder = join(root, name);
+  mkdirSync(folder);
+  writeFileSync(join(folder, 'extension.json'), JSON.stringify({name, version: '1.0.0', description: 'Accounts', herald: '>=0.2'}));
+  writeFileSync(join(folder, 'index.mjs'), 'export default ' + fields);
+  return readExtension(folder);
+ };
+ const op = '{locale: {description: "Language", memberValue: true, run: () => "ok"}}';
+ for (const [name, ops, fields] of [['accounts', 'cliUserOps', 'cliUserFields'], ['legacy-accounts', 'friendOps', 'friendFields']]) {
+  const ext = await fixture(name, `{${ops}: ${op}, ${fields}: ["locale"]}`);
+  checkNames(ext);
+  extensions.push(ext);
+  try {
+   assert.equal(cliUserOpOf('locale').run(), 'ok');
+   assert.equal(cliUserOpOf('constructor'), null);
+   const {valueOnly} = await import('../core/access/policy.ts');
+   const change = {action:'friend', op:'locale'};
+   assert.equal(valueOnly(change), true);
+   ext.cliUserOps.locale.memberValue = 'false';
+   assert.equal(valueOnly(change), false);
+   assert.deepEqual(memberValueLabels().cliUserOps, []);
+   ext.cliUserOps.locale.memberValue = true;
+   assert.deepEqual(cliUserFields(), ['locale']);
+   assert.deepEqual(memberValueLabels().cliUserOps, ['locale']);
+   const guest = toolManifest({space_id:'guest', origin:'{}'});
+   assert.deepEqual(guest.cliUserOps, []);
+   assert.equal(guest.friendOps, guest.cliUserOps);
+   const owner = toolManifest({space_id:'private', origin:'{"isOwner":true}'});
+   assert.equal(owner.cliUserOps[0].name, 'locale');
+   assert.equal(owner.friendOps, owner.cliUserOps);
+   assert.throws(() => checkNames({name:'duplicate', cliUserOps:ext.cliUserOps}), /locale/);
+  } finally {
+   extensions.splice(extensions.indexOf(ext), 1);
+  }
+  const invalid = await fixture(name+'-reserved', `{${ops}: {approve:{memberValue:true}}}`);
+  assert.throws(() => checkNames(invalid), /approve/);
+ }
+ await assert.rejects(fixture('ambiguous-ops', `{friendOps:${op}, cliUserOps:${op}}`), /only one/);
+ await assert.rejects(fixture('ambiguous-fields', '{friendFields:[], cliUserFields:[]}'), /only one/);
+});

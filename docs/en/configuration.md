@@ -130,7 +130,7 @@ These words extend the outgoing check in `core/conversation/collab.ts`, which al
 |---|---|---|
 | `extensions` | unset | Which folders in `extensions/` to load, e.g. `["my-extension", "example"]`. Unset: all of them except those marked `optIn` (like `example`). `[]`: none. Folders in `HERALD_EXTENSIONS` load regardless. See [extensions.md](extensions.md). |
 | `harnesses` | unset | Which folders in `harnesses/` to load, e.g. `["claude-code", "codex"]`. Unset: all. Folders in `HERALD_HARNESSES` load regardless. |
-| `models.defaults` | unset | Default model per harness and task role: `{"<harness id>": {"work": "…", "qa": "…", "light": "…", "cli": "…", "quiet": "…"}}`; a missing role uses `work`. A model the owner picks on the dashboard wins. |
+| `models.defaults` | unset | Default model per harness and task role: `{"<harness id>": {"work": "…", "listen": "…", "light": "…", "cli": "…"}}`; a missing role uses `work`. A model the owner picks on the dashboard wins. |
 | `selfInstall` | unset (off) | `true` lets the agent install extensions it wrote into the running service (`owner_config action=extension op=install`), each one only after the owner approves its exact files in his own chat. Otherwise the install is refused; small tools that run in the task's container (`op=tool_save`) stay available. |
 
 ### Operations

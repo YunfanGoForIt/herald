@@ -91,7 +91,7 @@ harnesses/<id>/
 
 所以**一个执行器都没配好时，新任务会立刻被阻塞**（「……，且没有可接手的执行器」）。
 
-**按角色选模型。** 角色（`Role`）：`work`、`qa`、`light`（后台：知识整理轮、旁听轮）、`cli`（成员的命令行请求）、`quiet`（安静群里的旁听轮）。`harnessModel(id, role, space)` 依次取第一个非空的：`model(space, role)` → 本人按角色的设置（`perRole` 时）或连接里的 `model` → 部署默认值 `profile.models.defaults[<id>][role]`（再退到其中的 `work`）→ 执行器的 `models.defaults[role]` → `models.defaults.work`。推理强度来自协作设置（`work`、`qa`）或角色强度（默认 `light: low`、`cli: medium`、`quiet: medium`）。
+**按角色选模型。** 内置角色有 `work`（交互任务）、`listen`（群聊旁听）、`light`（后台处理）和 `cli`（非所有者的命令行请求）。`harnessModel(id, role, space)` 依次取第一个非空的：`model(space, role)` → 本人按角色的设置（`perRole` 时）或连接里的 `model` → 部署默认值 `profile.models.defaults[<id>][role]`（再退到其中的 `work`）→ 执行器的 `models.defaults[role]` → `models.defaults.work`。交互任务使用协作设置中的推理强度，其他角色使用各自的设置。旁听兼容原问答强度设置，默认低强度。后台和命令行任务默认中等强度。
 
 ## 运行器拿到什么
 

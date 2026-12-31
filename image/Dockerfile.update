@@ -17,5 +17,8 @@ RUN npm install --global --ignore-scripts --no-audit --no-fund "$(node -p 'requi
 COPY image/authoring.package.json /opt/authoring/package.json
 COPY image/authoring.package-lock.json /opt/authoring/package-lock.json
 RUN cd /opt/authoring && npm ci --ignore-scripts --no-audit --no-fund && npm cache clean --force
-USER herald
+COPY --chmod=755 core/profile.mjs image/prepare.mjs image/herald-tool.mjs ./
+COPY prompts/*.mjs ./prompts/
+USER 10001:10001
 WORKDIR /workspace
+ENTRYPOINT ["node"]

@@ -241,7 +241,7 @@ An extension with `optIn: true` that is not named is skipped silently.
    - `mcpTools` names follow the tool name rules, may not equal the extension's own tool names, and each entry has `forward` or `dispatch`.
    - `ownerActions` names are not kernel actions: `member_work`, `rule_add`, `rule_remove`, `list`, `approve`, `pending`, `task`, `answer`, `friend`, `executor`, `extension`, `secret`, `op`, `grant`, `settings`, `wakes`, and not another extension's.
    - `connectors` ids are not `gitlab`, `feishu_login`, a channel id, or another extension's or harness's card.
-   - `friendOps` are not `list`, `approve`, `revoke`, `role`, `daily`, nor another extension's.
+   - `cliUserOps` are not `list`, `approve`, `revoke`, `role`, `daily`, `rename`, `link`, `issue`, nor another extension's.
    - `sections`: `context` not `spaces`, `documents`, `tasks`, `messages`; `history` not `checkpoints`, `operations`; `ops` not `help`, `health`, `tasks`, `task`, `events`, `logs`, `sql`; none taken by another extension.
    - `uploadTargets` names match `^[a-z][a-z0-9-]{0,30}$`, are not `path`, `offset`, `total`, nor another extension's.
    - `dataDirs` entries are relative paths inside the data root (no empty, `.` or `..` segment, no leading `-`).
@@ -257,7 +257,7 @@ import {defineExtension} from '../../core/sdk.ts';
 export default defineExtension({ /* every field is optional */ });
 ```
 
-`defineExtension(e)` returns its argument unchanged; it exists for type checking. Types come from the SDK: `import type {HeraldExtension, ExtensionTool, McpTool, Worker, PromptTask, Setting, BrokerContext, CliContext, OwnerAction, FriendOp, UploadTarget} from '../../core/sdk.ts'`.
+`defineExtension(e)` returns its argument unchanged; it exists for type checking. Types come from the SDK: `import type {HeraldExtension, ExtensionTool, McpTool, Worker, PromptTask, Setting, BrokerContext, CliContext, OwnerAction, CliUserOp, UploadTarget} from '../../core/sdk.ts'`.
 
 `Worker` is the broker's view of a caller: `{task_id, space_id, task, ...}` where `w.task` is the full `tasks` row (`id`, `space_id`, `mode`, `approved`, `origin` as a JSON string, `executor`, `session_key`, `taint`, …).
 
@@ -304,8 +304,8 @@ export default defineExtension({
 | `webSearch` | `(w: Worker, args: {query: string, num: number}) => Promise<any>` | Backend of the `web_search` MCP tool for harnesses without a hosted search (the runner sets `webSearch` in the MCP config). The first loaded extension that has one serves `POST /web-search`. `num` is 1–10, `query` at most 400 characters. |
 | `mcpServers` | `(task: any) => ExtensionMcpServer[] \| undefined` | Called at each task start. Returns servers shaped like `config/mcp.json` entries plus a name: `{name, url?, headers?, command?, args?, env?, audience?}` (default audience: owner only). A name that is invalid, `herald`, already in `config/mcp.json` or already returned by an earlier extension is skipped. A throw is logged and treated as none. See [integrations.md](integrations.md). |
 | `ownerActions` | `Record<string, OwnerAction>` | New `owner_config action=<name>`. `OwnerAction = {description, params?, memberValues?, run(w, body)}`. `params` are JSON Schema properties merged into `owner_config`'s schema. Before `run`, the broker checks `config.change`: the owner's own task, or a primary workspace member when `memberValues.allowed(body)` is true (`memberValues = {label, allowed}`; `label` names the part in prompts). Errors with `statusCode` are returned as `{error}` with that code, others as 400. |
-| `friendOps` | `Record<string, FriendOp>` | New `owner_config action=friend op=<name>`. `FriendOp = {description, params?, memberValue?, run(w, body, user)}`; `user` is the `cli_users` row; `memberValue: true` lets a primary workspace member use it. |
-| `friendFields` | `string[]` | Columns your extension added to `cli_users`, shown in `friend op=list` only. Use `cliUserInfo` for the CLI admin list. |
+| `cliUserOps` | `Record<string, CliUserOp>` | Add a CLI account operation via `owner_config action=friend op=<name>`. `CliUserOp = {description, params?, memberValue?, run(w, body, user)}`; `user` is the `cli_users` row; `memberValue: true` lets a primary workspace member use it. |
+| `cliUserFields` | `string[]` | Columns your extension added to `cli_users`, shown in `friend op=list` only. Use `cliUserInfo` for the CLI admin list. |
 | `sections` | `{context?, history?, ops?, taskDetail?}` | Extra parts of the kernel's read tools: `company_context section=<name>` (`{description, run(w, args)}`), `task_history section=<name>` (`{description, run(taskId, limit)}`), `herald_ops action=<name>` (`{description, run(args)}`); `taskDetail(taskId)` adds fields to `herald_ops action=task`. |
 | `settings` | `Record<string, Setting>` | Keys `owner_config action=settings` can read and write. `Setting = {desc, check(v), get(), set(v)}`: `check` returns the normalised value or throws (use `statusCode: 400`). A key the kernel already has is ignored. Name keys `<extension>.<what>`. |
 
@@ -773,7 +773,7 @@ External extensions use `@herald/sdk`, dashboard components use `@herald/sdk/web
 | `defineChannel` | `(c: Channel) => Channel` | Default export of `channel.ts` ([channels.md](channels.md)). |
 | `defineCapabilities` | `(defs: Record<string, {who: string, check: (task, ctx) => string \| null}>) => void` | Add capability rows ([permissions.md](permissions.md#defining-your-own-capabilities)). |
 | `defineChoiceKind` | `(kind: string, def: ChoiceKind) => void` | Register a kind of owner message with reply buttons (`enqueue(..., {kind})`); the owner's answer is handled by `def.answer.handle(ref)` without a model run. |
-| Types | `HeraldExtension, Worker, PromptTask, Setting, ExtensionTool, McpTool, BrokerContext, CliContext, OwnerAction, FriendOp, UploadTarget, Harness, HarnessField, Role, Audience, CliTier, Capability, Channel, ChannelContext, Received, Inbound, RichMessage, Choice, ChoiceKind, ChoiceState` | `import type {…} from '../../core/sdk.ts'`. |
+| Types | `HeraldExtension, Worker, PromptTask, Setting, ExtensionTool, McpTool, BrokerContext, CliContext, OwnerAction, CliUserOp, UploadTarget, Harness, HarnessField, Role, Audience, CliTier, Capability, Channel, ChannelContext, Received, Inbound, RichMessage, Choice, ChoiceKind, ChoiceState` | `import type {…} from '../../core/sdk.ts'`. |
 
 ### 16.2 Data
 
@@ -863,7 +863,7 @@ Structure
 
 Names
 - [ ] Tool, alias and MCP entry names are valid, not reserved, not `my_…`, unique; no `tool` argument.
-- [ ] `ownerActions`, `friendOps`, `sections`, `uploadTargets`, connector ids and settings keys do not collide with the kernel's or other extensions'.
+- [ ] `ownerActions`, `cliUserOps`, `sections`, `uploadTargets`, connector ids and settings keys do not collide with the kernel's or other extensions'.
 - [ ] Routes live under `/api/<name>/`, `/api/cli/<name>/`, `/api/hooks/<name>/`, and broker `/<name>/…`; tables and settings keys carry the extension name.
 
 Permissions

@@ -83,7 +83,7 @@ The owner orders them on the dashboard. The first available harness runs new tas
 - the model service behind a relayed harness fails;
 - the model's own safeguards refuse a turn.
 
-Each harness keeps its own native session; on a switch the new one reads the hand-over record. Model defaults per role (`work`, `qa`, `light`, `cli`, `quiet`) can come from the profile (`models.defaults`) or the dashboard. See [harnesses.md](harnesses.md).
+Each harness keeps its own native session; on a switch the new one reads the hand-over record. Model defaults per role (`work`, `listen`, `light`, `cli`) can come from the profile (`models.defaults`) or the dashboard. See [harnesses.md](harnesses.md).
 
 ## The broker
 
@@ -126,7 +126,7 @@ Details: [permissions.md](permissions.md).
 | channel | A chat platform connector. Its dashboard card is a *connector*. | `channels/<id>/` |
 | connector | A card on a scene's connection page; channels, harnesses and extensions can add one. | `core/extensions.ts` |
 | task mode | `work`, `qa`, `distill`. | `tasks.mode` |
-| role | What a task is, for picking a model: `work`, `qa`, `light`, `cli`, `quiet`. | `core/harness.ts` |
+| role | What a task is, for picking a model: `work`, `listen`, `light`, `cli`. | `core/harness.ts` |
 | audience | Who a task works for: `owner`, `member`, `guest`. | `core/access/who.ts` |
 | CLI tier | `owner`, `friend`, `visitor`. | [cli.md](cli.md) |
 | taint | The scopes a task has read; decides where its output may go. | `core/access/disclosure.ts` |

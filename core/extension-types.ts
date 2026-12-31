@@ -6,7 +6,7 @@ import type {Actor, ActorRole} from './auth/guard.ts';
 import type {Channel} from './channel.ts';
 import type {Inbound} from './conversation/collab.ts';
 import {taskAudience, type Audience} from './access/who.ts';
-import {cliRedact, cliUserInfo, cliUserPatch, dataDirs, friendFields, guestBase, guestRoutes, taskFolders} from './extension-hooks.ts';
+import {cliRedact, cliUserInfo, cliUserPatch, dataDirs, cliUserFields, guestBase, guestRoutes, taskFolders} from './extension-hooks.ts';
 import {extensions, mcpTools, tools} from './extension-loader.ts';
 import {hookLimits} from './extension-start.ts';
 export type {Audience};
@@ -207,8 +207,12 @@ export interface HeraldExtension {
   *  may change too (label for the prompts, allowed for the check). */
  ownerActions?: Record<string, OwnerAction>;
  /** CLI account operations. Set memberValue to allow changes by members of the primary workspace. */
- friendOps?: Record<string, FriendOp>;
+ cliUserOps?: Record<string, CliUserOp>;
  /** Columns of cli_users (the extension adds them) returned by owner_config friend op=list. Use cliUserInfo for the CLI admin list. */
+ cliUserFields?: string[];
+ /** @deprecated Use cliUserOps. */
+ friendOps?: Record<string, CliUserOp>;
+ /** @deprecated Use cliUserFields. */
  friendFields?: string[];
  /** Sections of the read tools that come from this extension: company_context section=<name> (the owner's own scene),
   *  task_history section=<name>, herald_ops action=<name> (with its description), and a task's detail in herald_ops. */
@@ -288,5 +292,7 @@ export function extensionMcpServers(task: any): (ExtensionMcpServer & {ext: stri
 export type OwnerAction = {description: string, params?: Record<string, any>, memberValues?: {label: string, allowed: (body: any) => boolean},
  run: (w: Worker, body: any) => Promise<any>};
 export type UploadTarget = {find: (user: any, id: string) => any, push: (user: any, target: any, rel: string, dest: string) => Promise<string>, hint?: string};
-export type FriendOp = {description: string, params?: Record<string, any>, memberValue?: boolean, run: (w: Worker, body: any, user: any) => any};
+/** @deprecated Use CliUserOp. */
+export type FriendOp = CliUserOp;
+export type CliUserOp = {description: string, params?: Record<string, any>, memberValue?: boolean, run: (w: Worker, body: any, user: any) => any};
 export type LoadedExtension = HeraldExtension & {name: string, dir: string, manifest: ExtensionManifest};

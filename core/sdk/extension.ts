@@ -2,7 +2,7 @@
 import type {HeraldExtension} from '../extensions.ts';
 export type {
  HeraldExtension, Worker, PromptTask, Setting, ExtensionTool, McpTool, BrokerContext, CliContext,
- OwnerAction, FriendOp, UploadTarget, PluginMigration, AuthProvider, ChatCommand, CoreEvent,
+ OwnerAction, CliUserOp, FriendOp, UploadTarget, PluginMigration, AuthProvider, ChatCommand, CoreEvent,
  TaskRoleMeta, PluginSchedule,
  AuthProviderContext, ExternalIdentity, AuthorizationResource, InboundContext, InboundResult,
  ConnectorDef, ExtensionMcpServer, ExtensionContext, ExtensionManifest, TaskEvent, TaskStatus,

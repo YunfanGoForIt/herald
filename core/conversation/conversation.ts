@@ -369,7 +369,7 @@ function handoffLine(x:any,latest:boolean,locale:Locale){
  return `- [${when}] 请求：${String(x.title).slice(0,80)}\n  请求原文（末尾）：${asked}\n  ${AGENT} 的答复：${spokenResult(x).replace(/\n+/g,' ').slice(0,ANSWER_MAX)}`;
 }
 // Model and effort per task: the task's role (work = direct conversations & escalated tasks, listen = overheard rounds
-// in isolated lightweight sessions, light = background knowledge passes & tidy, cli = a request from a CLI member) picks the
+// in isolated lightweight sessions, light = background knowledge passes & tidy, cli = a friend's CLI request) picks the
 // harness's model for that role and the role's effort. A task resuming a warm conversation on the same harness
 // keeps that turn's model when compatible, so the prompt cache isn't thrown away.
 /** A remembered turn that ran on a regular model (not listen/quiet); older records name only the model. */

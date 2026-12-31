@@ -10,7 +10,7 @@ import {executionBinding, executionCredentialKind, executionKey, executionSnapsh
 import {type Harness, ROLES, type Role, harnessLabel, harnessOf, harnesses} from './harness-registry.ts';
 // ---- state: the owner's order, harnesses taken out of rotation (key refused), harnesses over their usage limit.
 /** A standing assignment from the owner: tasks of one matter (a chat, a topic, keywords) go to one harness. */
-/** roles: the kinds of work it covers (taskRole: work, qa, light = overheard rounds, cli = CLI account requests, quiet). */
+/** Optional execution role filter. Omit it to match any role. */
 export type Route = {id: string, name: string, use: string, source?: string, chat?: string, thread?: string, words?: string[], roles?: Role[], created: string};
 type State = {order: string[], down: Record<string, {reason: string, since: string, cred: string}>, limited: Record<string, string>, routes: Route[], denyRoles?: Record<string, Role[]>};
 const state = (): State => ({order: [], down: {}, limited: {}, routes: [], denyRoles: {}, ...(getSetting('harnesses', {}) || {})});

@@ -15,7 +15,7 @@ import {ownerConfig} from './context.ts';
 import {findCliAccount} from '../access/who.ts';
 import {longWakeStatus} from '../tasks/longwake.ts';
 import {AGENT, CLI_KEY_PREFIX, OWNER, profile} from '../profile.mjs';
-import {CORE_FRIEND_OPS, friendFields, friendOpList, friendOpOf} from '../extensions.ts';
+import {CORE_CLI_USER_OPS, cliUserFields, cliUserOpList, cliUserOpOf} from '../extensions.ts';
 import {extensionAction} from './install.ts';
 import {secretAction} from './secrets.ts';
 import {mcpAction} from './mcp.ts';
@@ -105,8 +105,8 @@ async function taskAction(b: any) {
 
 const MAX_FRIEND_DAILY = 500;
 const FRIEND_COLUMNS = ['id', 'name', 'role', 'status', 'daily', 'note', 'created'];
-/** Friends with the core columns and the ones extensions add (friendFields). */
-const friendsSql = () => `SELECT ${[...FRIEND_COLUMNS, ...friendFields()].join(',')} FROM cli_users WHERE role!='owner' ORDER BY created`;
+/** Friends with the core columns and the ones extensions add (cliUserFields). */
+const friendsSql = () => `SELECT ${[...FRIEND_COLUMNS, ...cliUserFields()].join(',')} FROM cli_users WHERE role!='owner' ORDER BY created`;
 
 async function friendAction(w: any, b: any) {
  const op = String(b.op || 'list');
@@ -152,9 +152,9 @@ async function friendAction(w: any, b: any) {
   event('auth', tr("{first} linked {platform} user {sender} to CLI user {name}.", "{first}在对话里把 {platform} 用户 {sender} 绑定为命令行用户 {name}", {first: changedBy(w), platform, sender, name: u.name}));
   return {ok: true, id: u.id, name: u.name, linked: {platform, app, sender}};
  }
- const extra = friendOpOf(op);
+ const extra = cliUserOpOf(op);
  if (extra) return extra.run(w, b, u);
- throw fail(tr("Choose an operation from {first}.", "op 只能是 {first}", {first: [...CORE_FRIEND_OPS, ...friendOpList().map(o => o.name)].join(' / ')}));
+ throw fail(tr("Choose an operation from {first}.", "op 只能是 {first}", {first: [...CORE_CLI_USER_OPS, ...cliUserOpList().map(o => o.name)].join(' / ')}));
 }
 
 /** Issue a new CLI key for an existing friend/visitor or create a new active account and DM the raw key to the owner.

@@ -12,7 +12,7 @@ export type {Locale, LocalePack, Catalog, Params} from './i18n/shared.ts';
 // ---- definitions
 export {defineExtension} from './sdk/extension.ts';
 export {defineHarness} from './sdk/harness.ts';
-export type {HeraldExtension, Worker, PromptTask, Setting, ExtensionTool, McpTool, BrokerContext, CliContext, OwnerAction, FriendOp, UploadTarget, PluginMigration, AuthProvider, ChatCommand, CoreEvent, TaskRoleMeta, PluginSchedule,
+export type {HeraldExtension, Worker, PromptTask, Setting, ExtensionTool, McpTool, BrokerContext, CliContext, OwnerAction, CliUserOp, FriendOp, UploadTarget, PluginMigration, AuthProvider, ChatCommand, CoreEvent, TaskRoleMeta, PluginSchedule,
  AuthProviderContext, ExternalIdentity, AuthorizationResource, InboundContext, InboundResult,
  ConnectorDef, ExtensionMcpServer, ExtensionContext, ExtensionManifest, TaskEvent, TaskStatus} from './sdk/extension.ts';
 export type {Harness, HarnessField, Role} from './sdk/harness.ts';

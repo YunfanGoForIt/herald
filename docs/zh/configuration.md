@@ -130,7 +130,7 @@ Herald 0.2.0 将内网探测迁移到随附的 `intranet` 扩展。配置了代�
 |---|---|---|
 | `extensions` | 未设置 | 加载 `extensions/` 下哪些目录，如 `["my-extension", "example"]`。未设置：全部加载，标了 `optIn` 的除外（如 `example`）。`[]`：一个都不加载。`HERALD_EXTENSIONS` 里的目录不受它限制。见 [extensions.md](extensions.md)。 |
 | `harnesses` | 未设置 | 加载 `harnesses/` 下哪些目录，如 `["claude-code", "codex"]`。未设置：全部。`HERALD_HARNESSES` 里的目录不受它限制。 |
-| `models.defaults` | 未设置 | 各执行器按任务角色的默认模型：`{"<执行器 id>": {"work": "…", "qa": "…", "light": "…", "cli": "…", "quiet": "…"}}`；缺的角色用 `work`。主人在看板里选的模型优先。 |
+| `models.defaults` | 未设置 | 各执行器按任务角色的默认模型：`{"<执行器 id>": {"work": "…", "listen": "…", "light": "…", "cli": "…"}}`；缺的角色用 `work`。主人在看板里选的模型优先。 |
 | `selfInstall` | 未设置（关闭） | 设为 `true` 时，智能体可以把自己写的扩展装进运行中的服务（`owner_config action=extension op=install`），每一个都要主人在私聊里批准确切的文件后才装。否则安装被拒绝；在任务容器里跑的小工具（`op=tool_save`）照常可用。 |
 
 ### 运维

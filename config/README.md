@@ -50,7 +50,7 @@ cp config/profile.example.json config/profile.json   # 然后按下面的说明�
 | `scenes` | `[]` | 部署自己的公司场景：`[{id, name, platform, position, short?, main?, larkFrom?}]`。启动时给还没有位置的同 id 场景设好名字、平台和看板位置；`short` 是提示词里提到这家公司时的简称；`main: true` 标出主工作区（知识整理提示里会点名）；`larkFrom` 是没有自己飞书连接的场景（如 QQ）借用谁的飞书工具（看板设置 `larkBorrow` 优先）。 |
 | `companyMarkers` | 未设置 | `{场景 id: [名称…]}`：只属于某家公司的名称。发给另一家公司聊天（全局入口群除外）、且不是本人的消息里出现它们时，消息改发给本人。区分大小写的子串，写得具体一些。 |
 | `privacy.serverAddresses` / `privacy.platformNames` / `privacy.secretTerms` / `privacy.selfNames` | `[]` | 外发检查（`core/conversation/collab.ts`）额外拦下的：服务器自己的地址；外部服务名称（「我的 <平台> token/额度」这类说法）；单独出现就算泄露的凭据名；部署自己的执行器或框架、不该对外说出的名字。只对本人以外的收件人生效。 |
-| `models.defaults` | 未设置 | 各执行器按任务角色的默认模型：`{<执行器 id>: {work, qa, light, cli, quiet}}`，缺的角色用 `work`。看板里本人选的模型优先。 |
+| `models.defaults` | 未设置 | 各执行器按任务角色的默认模型：`{<执行器 id>: {work, listen, light, cli}}`，缺的角色用 `work`。看板里本人选的模型优先。 |
 | `harnesses` | 未设置 | 加载哪些执行器（`harnesses/<id>/`），如 `["claude-code", "codex"]`。未设置时全部加载。 |
 | `ops.restartCommand` | 空 | 服务自己重启时用的命令（如装好扩展后）；默认 `deploy/restart-safe.sh`。 |
 | `ops.restartLog` | 空 | `herald_ops action=health` 会显示它的最后几行（重启脚本的日志）。 |

@@ -83,7 +83,7 @@ awaiting_approval ──批准──▶ queued ──▶ running ──▶ compl
 - 经中转的执行器背后的模型服务出故障；
 - 模型自身的安全机制拒绝了这一轮。
 
-每个执行器保存自己的原生会话；换执行器时，新的那个读交接记录接着做。各任务角色（`work`、`qa`、`light`、`cli`、`quiet`）的默认模型可以来自 profile（`models.defaults`）或看板。见 [harnesses.md](harnesses.md)。
+每个执行器保存自己的原生会话；换执行器时，新的那个读交接记录接着做。各任务角色（`work`、`listen`、`light`、`cli`）的默认模型可以来自 profile（`models.defaults`）或看板。见 [harnesses.md](harnesses.md)。
 
 ## broker
 
@@ -126,7 +126,7 @@ awaiting_approval ──批准──▶ queued ──▶ running ──▶ compl
 | 通道（channel） | 聊天平台接入。它在看板上的卡片叫「连接」（connector）。 | `channels/<id>/` |
 | 连接卡片（connector） | 场景「连接」页上的一张卡片；通道、执行器、扩展都可以提供。 | `core/extensions.ts` |
 | 任务模式 | `work`、`qa`、`distill`。 | `tasks.mode` |
-| 角色（role） | 选模型用的任务类别：`work`、`qa`、`light`、`cli`、`quiet`。 | `core/harness.ts` |
+| 角色（role） | 选模型用的任务类别：`work`、`listen`、`light`、`cli`。 | `core/harness.ts` |
 | 受众（audience） | 任务为谁工作：`owner`、`member`、`guest`。 | `core/access/who.ts` |
 | 命令行级别 | `owner`、`friend`、`visitor`。 | [cli.md](cli.md) |
 | 来源标记（taint） | 任务读过的资料范围，决定输出能发到哪里。 | `core/access/disclosure.ts` |

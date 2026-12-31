@@ -8,7 +8,7 @@
 
 ## [未发布]
 
-## 0.2.3 · 开发中
+## [0.2.3] - 2026-12-31
 
 - SDK 可查询数据库、备份和组件清单各自的格式版本，保留原有备份文件头。
 - 看板批量刷新前重新验证权限，按工作空间限制文档读取量。空闲发送队列在下次到期时唤醒。
@@ -249,7 +249,8 @@
 
 - 看板和服务端消息目前是中文，界面文字还没有抽出来做翻译。
 
-[未发布]: https://github.com/jgwy/herald/compare/v0.2.2...HEAD
+[未发布]: https://github.com/jgwy/herald/compare/v0.2.3...HEAD
+[0.2.3]: https://github.com/jgwy/herald/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/jgwy/herald/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/jgwy/herald/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/jgwy/herald/compare/v0.1.8...v0.2.0

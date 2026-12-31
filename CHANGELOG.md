@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-## 0.2.3 · Unreleased
+## [0.2.3] - 2026-12-31
 
 - Report independent database, backup and component manifest versions through the SDK. The existing backup header remains readable.
 - Batch dashboard refreshes with fresh permission checks. Limit document reads per workspace and wake idle deliveries when due.
@@ -249,7 +249,8 @@ First public release.
 
 - The dashboard and server messages are in Chinese; strings are not yet extracted for translation.
 
-[Unreleased]: https://github.com/jgwy/herald/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/jgwy/herald/compare/v0.2.3...HEAD
+[0.2.3]: https://github.com/jgwy/herald/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/jgwy/herald/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/jgwy/herald/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/jgwy/herald/compare/v0.1.8...v0.2.0

@@ -16,7 +16,7 @@ import {pathToFileURL} from 'node:url';
 import {db, extraConnectors, now} from './store.ts';
 import {profile} from './profile.mjs';
 import {fingerprint, installedExtensions, rememberDataDirs, saveInstalled, versionDir} from './ext-store.ts';
-import {connectorOf, friendOpOf, ownerActionOf, sectionOf, uploadTargetOf} from './extension-hooks.ts';
+import {connectorOf, cliUserOpOf, ownerActionOf, sectionOf, uploadTargetOf} from './extension-hooks.ts';
 import {CORE_CONNECTORS, type ExtensionTool, type HeraldExtension, type LoadedExtension, type McpTool, type PluginMigration} from './extension-types.ts';
 export const extensions: LoadedExtension[] = [];
 setExtensionLocaleLookup(name=>extensions.find(e=>e.name===name)?.locales);
@@ -95,6 +95,12 @@ export async function readExtension(dir: string): Promise<LoadedExtension> {
  let ext: HeraldExtension;
  try { ext = (await import(pathToFileURL(entry).href)).default; } finally { capabilitiesOwner(''); }
  if (!ext || typeof ext !== 'object') throw new Error('扩展入口缺少默认导出 HeraldExtension');
+ // Normalize legacy account hooks before conflict and permission checks.
+ if ((ext.cliUserOps && ext.friendOps && ext.cliUserOps !== ext.friendOps) || (ext.cliUserFields && ext.friendFields && ext.cliUserFields !== ext.friendFields)) {
+  throw new Error('Specify only one name for each CLI account hook');
+ }
+ if (ext.friendOps) ext.cliUserOps = ext.friendOps;
+ if (ext.friendFields) ext.cliUserFields = ext.friendFields;
  // The folder name is the extension's name everywhere (web components are matched by folder).
  const name = basename(dir);
  if (ext.locales) validateLocalePack(ext.locales);
@@ -142,14 +148,14 @@ export function checkNames(ext: LoadedExtension, replacing?: LoadedExtension) {
  for (const c of Object.keys(ext.connectors || {})) if (CORE_CONNECTORS.includes(c) || channelOf(c) || (connectorOf(c) && !replacing?.connectors?.[c])) throw new Error(`连接名不可用：${c}`);
  // The new namespaces too: a name the core handles itself would make the policy check read the extension's flag while
  // the core runs its own operation (e.g. friend op=approve marked memberValue).
- for (const o of Object.keys(ext.friendOps || {})) if (CORE_FRIEND_OPS.includes(o) || (friendOpOf(o) && !replacing?.friendOps?.[o])) throw new Error(`friend op 不可用：${o}`);
+ for (const o of Object.keys(ext.cliUserOps || {})) if (CORE_CLI_USER_OPS.includes(o) || (cliUserOpOf(o) && !replacing?.cliUserOps?.[o])) throw new Error(`friend op 不可用：${o}`);
  for (const [kind, core] of Object.entries(CORE_SECTIONS) as [keyof typeof CORE_SECTIONS, string[]][]) {
   for (const s of Object.keys(ext.sections?.[kind] || {})) if (core.includes(s) || (sectionOf(kind, s) && !(replacing?.sections?.[kind] as any)?.[s])) throw new Error(`分区名不可用：${kind}.${s}`);
  }
  for (const u of Object.keys(ext.uploadTargets || {})) if (!/^[a-z][a-z0-9-]{0,30}$/.test(u) || UPLOAD_QUERY.includes(u) || (uploadTargetOf(u) && !replacing?.uploadTargets?.[u])) throw new Error(`上传目标名不可用：${u}`);
 }
 /** Names the core keeps for itself in the namespaces extensions extend. */
-export const CORE_FRIEND_OPS = ['list', 'approve', 'revoke', 'role', 'daily', 'rename', 'link', 'issue'];
+export const CORE_CLI_USER_OPS = ['list', 'approve', 'revoke', 'role', 'daily', 'rename', 'link', 'issue'];
 const CORE_SECTIONS = {context: ['spaces', 'documents', 'tasks', 'messages'], history: ['checkpoints', 'operations'],
  ops: ['help', 'health', 'tasks', 'task', 'events', 'logs', 'sql']};
 const UPLOAD_QUERY = ['path', 'offset', 'total'];

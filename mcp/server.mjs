@@ -107,16 +107,16 @@ const extTools=new Map((ext.tools||[]).filter(t=>t.mcp!==false).map(t=>[t.name,t
 const ownerTool=baseTools.find(t=>t.name==='owner_config');
 // Extension actions and friend ops: named after the core ones, their arguments added to the schema (core ones win).
 const newActions=(ext.ownerActions||[]).filter(a=>!ownerTool?.inputSchema.properties.action.enum.includes(a.name));
-const friendOps=ext.friendOps||[];
+const cliUserOps=ext.cliUserOps ?? ext.friendOps ?? [];
 const describe=(list,prefix='')=>list.map(item=>english
  ? `${prefix}${item.name} (${item.description})`
  : `${prefix}${item.name}（${item.description}）`).join(english?', ':'；');
-if(ownerTool&&(newActions.length||friendOps.length)){
+if(ownerTool&&(newActions.length||cliUserOps.length)){
  const props=ownerTool.inputSchema.properties;
- if(friendOps.length)ownerTool.description+=english?` Additional CLI account operations include ${describe(friendOps,'op=')}.`:`命令行账号操作另有 ${describe(friendOps,'op=')}。`;
+ if(cliUserOps.length)ownerTool.description+=english?` Additional CLI account operations include ${describe(cliUserOps,'op=')}.`:`命令行账号操作另有 ${describe(cliUserOps,'op=')}。`;
  if(newActions.length)ownerTool.description+=english?` Extension actions include ${describe(newActions)}.`:`扩展：${describe(newActions)}。`;
  props.action.enum.push(...newActions.map(a=>a.name));
- for(const x of [...friendOps,...newActions])for(const [k,v] of Object.entries(x.params||{}))if(!props[k])props[k]=v;
+ for(const x of [...cliUserOps,...newActions])for(const [k,v] of Object.entries(x.params||{}))if(!props[k])props[k]=v;
  if(newActions.length)ownerTool.inputSchema.additionalProperties=true;
 }
 // Sections extensions serve in the read tools (company_context, task_history, herald_ops): added to the enum and named.

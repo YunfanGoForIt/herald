@@ -91,7 +91,7 @@ harnesses/<id>/
 
 So **with no harness configured, a new task is blocked at once** ("…, and no executor can take it").
 
-**Models per role.** Roles (`Role`): `work`, `qa`, `light` (background: knowledge rounds, overheard rounds), `cli` (a request from a CLI member), `quiet` (an overheard round in a quiet group). `harnessModel(id, role, space)` takes the first non-empty of: `model(space, role)` → the owner's per-role setting (`perRole`) or the connection's `model` → the deployment default `profile.models.defaults[<id>][role]` (else its `work`) → the harness's `models.defaults[role]` → `models.defaults.work`. Reasoning effort comes from the collaboration settings (`work`, `qa`) or the role efforts (`light: low`, `cli: medium`, `quiet: medium` by default).
+**Models per role.** Built-in roles are `work` for interactive tasks, `listen` for passive listening, `light` for background work and `cli` for non-owner CLI requests. `harnessModel(id, role, space)` takes the first non-empty of: `model(space, role)` → the owner's per-role setting (`perRole`) or the connection's `model` → the deployment default `profile.models.defaults[<id>][role]` (else its `work`) → the harness's `models.defaults[role]` → `models.defaults.work`. Reasoning effort comes from the collaboration settings for `work`. Other roles use per-role effort settings. The listening role supports the legacy QA effort setting and defaults to low. Background and CLI tasks default to medium.
 
 ## What the runner receives
 

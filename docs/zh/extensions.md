@@ -241,7 +241,7 @@ extensions/<name>/
    - `mcpTools` 的名字按工具名规则检查，不能和本扩展的工具同名，每项都要有 `forward` 或 `dispatch`。
    - `ownerActions` 不能用内核的 action：`member_work`、`rule_add`、`rule_remove`、`list`、`approve`、`pending`、`task`、`answer`、`friend`、`executor`、`extension`、`secret`、`op`、`grant`、`settings`、`wakes`，也不能和别的扩展重名。
    - `connectors` 的 id 不能是 `gitlab`、`feishu_login`、某个通道 id，也不能和别的扩展、执行器的卡片重名。
-   - `friendOps` 不能用 `list`、`approve`、`revoke`、`role`、`daily`，也不能和别的扩展重名。
+   - `cliUserOps` 不能用 `list`、`approve`、`revoke`、`role`、`daily`、`rename`、`link`、`issue`，也不能和别的扩展重名。
    - `sections`：`context` 不能用 `spaces`、`documents`、`tasks`、`messages`；`history` 不能用 `checkpoints`、`operations`；`ops` 不能用 `help`、`health`、`tasks`、`task`、`events`、`logs`、`sql`；都不能和别的扩展重名。
    - `uploadTargets` 的名字匹配 `^[a-z][a-z0-9-]{0,30}$`，不能是 `path`、`offset`、`total`，也不能和别的扩展重名。
    - `dataDirs` 的每项是数据根目录下的相对路径（不能有空段、`.`、`..`，不能以 `-` 开头）。
@@ -257,7 +257,7 @@ import {defineExtension} from '../../core/sdk.ts';
 export default defineExtension({ /* 下面的字段全部可选 */ });
 ```
 
-`defineExtension(e)` 原样返回参数，只为类型检查。类型都从 SDK 引用：`import type {HeraldExtension, ExtensionTool, McpTool, Worker, PromptTask, Setting, BrokerContext, CliContext, OwnerAction, FriendOp, UploadTarget} from '../../core/sdk.ts'`。
+`defineExtension(e)` 原样返回参数，只为类型检查。类型都从 SDK 引用：`import type {HeraldExtension, ExtensionTool, McpTool, Worker, PromptTask, Setting, BrokerContext, CliContext, OwnerAction, CliUserOp, UploadTarget} from '../../core/sdk.ts'`。
 
 `Worker` 是 broker 对调用者的描述：`{task_id, space_id, task, ...}`，其中 `w.task` 是 `tasks` 表的整行（`id`、`space_id`、`mode`、`approved`、JSON 字符串形式的 `origin`、`executor`、`session_key`、`taint` 等）。
 
@@ -304,8 +304,8 @@ export default defineExtension({
 | `webSearch` | `(w: Worker, args: {query: string, num: number}) => Promise<any>` | 给没有自带搜索的执行器提供 `web_search` 工具的后端（运行器在 MCP 配置里打开 `webSearch`）。第一个提供它的扩展负责 `POST /web-search`。`num` 为 1–10，`query` 最多 400 字。 |
 | `mcpServers` | `(task: any) => ExtensionMcpServer[] \| undefined` | 每个任务开始时调用。返回和 `config/mcp.json` 条目同形、再加一个名字的服务：`{name, url?, headers?, command?, args?, env?, audience?}`（受众默认只有本人）。名字不合法、是 `herald`、已在 `config/mcp.json` 里或已被前面的扩展用掉的，跳过。抛异常时记日志并当作没有。见 [integrations.md](integrations.md)。 |
 | `ownerActions` | `Record<string, OwnerAction>` | 新的 `owner_config action=<名字>`。`OwnerAction = {description, params?, memberValues?, run(w, body)}`。`params` 是 JSON Schema 属性，并入 `owner_config` 的参数。调用 `run` 前 broker 检查 `config.change`：本人自己的任务，或 `memberValues.allowed(body)` 为真时的主工作区成员（`memberValues = {label, allowed}`，`label` 是提示词里对这部分的叫法）。带 `statusCode` 的错误按该状态码返回 `{error}`，其他按 400。 |
-| `friendOps` | `Record<string, FriendOp>` | 新的 `owner_config action=friend op=<名字>`。`FriendOp = {description, params?, memberValue?, run(w, body, user)}`；`user` 是 `cli_users` 行；`memberValue: true` 表示主工作区成员也能用。 |
-| `friendFields` | `string[]` | 扩展自己加到 `cli_users` 的列，显示在 `friend op=list`。命令行管理列表使用 `cliUserInfo`。 |
+| `cliUserOps` | `Record<string, CliUserOp>` | 新的 `owner_config action=friend op=<名字>`。`CliUserOp = {description, params?, memberValue?, run(w, body, user)}`；`user` 是 `cli_users` 行；`memberValue: true` 表示主工作区成员也能用。 |
+| `cliUserFields` | `string[]` | 扩展自己加到 `cli_users` 的列，显示在 `friend op=list`。命令行管理列表使用 `cliUserInfo`。 |
 | `sections` | `{context?, history?, ops?, taskDetail?}` | 内核读工具里由扩展提供的分区：`company_context section=<名>`（`{description, run(w, args)}`）、`task_history section=<名>`（`{description, run(taskId, limit)}`）、`herald_ops action=<名>`（`{description, run(args)}`）；`taskDetail(taskId)` 给 `herald_ops action=task` 加字段。 |
 | `settings` | `Record<string, Setting>` | `owner_config action=settings` 能读写的键。`Setting = {desc, check(v), get(), set(v)}`：`check` 返回规范化后的值，不合法就抛（用 `statusCode: 400`）。和内核同名的键被忽略。键名写成 `<扩展名>.<什么>`。 |
 
@@ -773,7 +773,7 @@ deploy/restart-safe.sh         # 等不能被打断的工作结束后重启
 | `defineChannel` | `(c: Channel) => Channel` | `channel.ts` 的 default export（[channels.md](channels.md)）。 |
 | `defineCapabilities` | `(defs: Record<string, {who: string, check: (task, ctx) => string \| null}>) => void` | 增加能力行（[permissions.md](permissions.md)）。 |
 | `defineChoiceKind` | `(kind: string, def: ChoiceKind) => void` | 登记一种带回复按钮的本人消息（`enqueue(..., {kind})`）；本人的回答由 `def.answer.handle(ref)` 处理，不跑模型。 |
-| 类型 | `HeraldExtension, Worker, PromptTask, Setting, ExtensionTool, McpTool, BrokerContext, CliContext, OwnerAction, FriendOp, UploadTarget, Harness, HarnessField, Role, Audience, CliTier, Capability, Channel, ChannelContext, Received, Inbound, RichMessage, Choice, ChoiceKind, ChoiceState` | `import type {…} from '../../core/sdk.ts'`。 |
+| 类型 | `HeraldExtension, Worker, PromptTask, Setting, ExtensionTool, McpTool, BrokerContext, CliContext, OwnerAction, CliUserOp, UploadTarget, Harness, HarnessField, Role, Audience, CliTier, Capability, Channel, ChannelContext, Received, Inbound, RichMessage, Choice, ChoiceKind, ChoiceState` | `import type {…} from '../../core/sdk.ts'`。 |
 
 ### 16.2 数据
 
@@ -863,7 +863,7 @@ deploy/restart-safe.sh         # 等不能被打断的工作结束后重启
 
 命名
 - [ ] 工具、别名、MCP 入口的名字合规，不是保留名，不以 `my_` 开头，不重复；参数里没有 `tool`。
-- [ ] `ownerActions`、`friendOps`、`sections`、`uploadTargets`、连接卡片 id、设置键不和内核或别的扩展冲突。
+- [ ] `ownerActions`、`cliUserOps`、`sections`、`uploadTargets`、连接卡片 id、设置键不和内核或别的扩展冲突。
 - [ ] 路由在 `/api/<名字>/`、`/api/cli/<名字>/`、`/api/hooks/<名字>/` 和 broker 的 `/<名字>/…` 下；表名、设置键带扩展名。
 
 权限

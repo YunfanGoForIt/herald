@@ -10,7 +10,7 @@ export {authorizedWork, taskOrigin} from './authority.ts';
 import {AGENT, OWNER} from '../profile.mjs';
 import {ownerSpoke, ownerApproved, ownerSeat, memberConfig, taskAudience} from './who.ts';
 import {ownerReleased, disclosable} from './disclosure.ts';
-import {extensions, friendOpOf, memberValueAllowed, memberValueLabels, ownerActionOf, pluginAuthorize} from '../extensions.ts';
+import {extensions, cliUserOpOf, memberValueAllowed, memberValueLabels, ownerActionOf, pluginAuthorize} from '../extensions.ts';
 import {getSetting, sessionContainsTest} from '../store.ts';
 import {actorForUserId} from '../auth/actor.ts';
 
@@ -30,11 +30,11 @@ export const ownerAsked = (t: any) => { const o = origin(t); return ownerSpoke(t
 
 /** owner_config parts a primary workspace member may use: values only (settings, a CLI member's daily limit, and what extensions mark). */
 export const valueOnly = (b: any) => (b?.action === 'settings' && !['ownerAliases', 'ownerDirectGithub', 'executor.main', 'executor.order'].includes(String(b?.key || ''))) || memberValueAllowed(b)
- || (b?.action === 'friend' && (String(b.op) === 'daily' || !!friendOpOf(String(b.op))?.memberValue));
+ || (b?.action === 'friend' && (String(b.op) === 'daily' || cliUserOpOf(String(b.op))?.memberValue === true));
 /** Format member-editable settings for prompts and access errors. */
 export function memberValueText() {
  const ext = memberValueLabels();
- return ['action=settings', ...ext.actions, `friend op=${[...ext.friendOps, 'daily'].join('/')}`].join(text(', ', '、'));
+ return ['action=settings', ...ext.actions, `friend op=${[...ext.cliUserOps, 'daily'].join('/')}`].join(text(', ', '、'));
 }
 /** owner_config parts a request the owner approved may use: read, check, try and propose an extension. Putting one in
  *  still waits for his yes to the exact files (requireApproval), as for his own tasks. */

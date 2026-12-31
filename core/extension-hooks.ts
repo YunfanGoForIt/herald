@@ -1,7 +1,7 @@
 import {requestSource,taskOrigin} from './access/authority.ts';
 import {t as tr} from './i18n/server.ts';
 import {teamContext} from './team/context.ts';
-// The points where the core asks extensions: tools and MCP servers, owner actions and friend ops, prompt text,
+// The points where the core asks extensions: tools and MCP servers, owner actions and CLI account operations, prompt text,
 // sections, container extras, connectors, status lines, outbound rewrites and routes. Part of the extensions facade
 // (extensions.ts).
 import {failedPlugins, mountIsolated, onPluginFailed} from './isolate.ts';
@@ -39,6 +39,7 @@ export function toolManifest(task: any) {
  const a = taskAudience(task);
  const hook=fromHook(taskOrigin(task));
  const restricted=hook || a==='guest';
+ const cliUserOps = restricted ? [] : cliUserOpList();
  return {
   tools: [
    ...[...tools].filter(([name, x]) => !x.alias && (x.tool.hookOnly ? hookToolAllowed(task, name) : !hook && manifestVisible(x.tool, a))).map(([name, {tool}]) => ({name, description: tool.description, inputSchema: tool.inputSchema, ...(tool.mcpResult ? {mcpResult: true} : {}), ...(tool.mcp === false ? {mcp: false} : {}), ...(tool.after ? {after: tool.after} : {}), ...(tool.help !== undefined ? {help: tool.help} : {})})),
@@ -46,7 +47,7 @@ export function toolManifest(task: any) {
   ],
   // Keep tool definitions stable for prompt caching. The broker checks access on each call.
   ownerActions: restricted ? [] : ownerActionList(),
-  friendOps: restricted ? [] : friendOpList(),
+  cliUserOps, friendOps: cliUserOps, // Older MCP clients use the same filtered list.
   sections: restricted ? {} : {context: sectionList('context'), history: sectionList('history'), ops: sectionList('ops')},
   webSearch: !taskOrigin(task).connectionGrantId && !!searchProvider(),
  };
@@ -61,7 +62,7 @@ export function extensionCall(task: any, body: any) {
 }
 export const toolNames = () => ({taken: [...RESERVED, ...tools.keys(), ...mcpTools.keys()]});
 export const hasExtensionTool = (name: string) => tools.has(name);
-/** Runs an extension tool from core code (e.g. an upload to an extension target); throws 404 when no extension has it. */
+/** Runs an extension tool from core code (e.g. the CLI pushing an upload into a CLI workspace); throws 404 when no extension has it. */
 export function runExtensionTool(name: string, w: Worker, args: any) { const x = tools.get(name); if (!x) throw fail(`没有 ${name} 工具（扩展未加载）`, 404); return x.tool.run(w, args); }
 export const guestAllowed = (task: any, name: string) => { const x = tools.get(name); return !!x && visible(x.tool, taskAudience(task)); };
 export const guestRoutes = () => new Set(extensions.flatMap(e => e.guestRoutes || []));
@@ -70,14 +71,14 @@ export const searchProvider = () => extensions.find(e => e.webSearch)?.webSearch
 
 export function ownerActionOf(name: string) { for (const e of extensions) { const a = e.ownerActions?.[name]; if (a) return a; } return null; }
 export const ownerActionList = () => extensions.flatMap(e => Object.entries(e.ownerActions || {}).map(([name, a]) => ({name, description: a.description, params: a.params || {}})));
-export function friendOpOf(name: string) { for (const e of extensions) { const o = e.friendOps?.[name]; if (o) return o; } return null; }
-export const friendOpList = () => extensions.flatMap(e => Object.entries(e.friendOps || {}).map(([name, o]) => ({name, description: o.description, params: o.params || {}})));
-export const friendFields = () => [...new Set(extensions.flatMap(e => e.friendFields || []))];
+export function cliUserOpOf(name: string) { for (const e of extensions) { const ops = e.cliUserOps; if (ops && Object.hasOwn(ops, name)) return ops[name]; } return null; }
+export const cliUserOpList = () => extensions.flatMap(e => Object.entries(e.cliUserOps || {}).map(([name, o]) => ({name, description: o.description, params: o.params || {}})));
+export const cliUserFields = () => [...new Set(extensions.flatMap(e => e.cliUserFields || []))];
 /** List the extension operations available to members of the primary workspace. */
 export function memberValueLabels() {
  const actions = extensions.flatMap(e => Object.values(e.ownerActions || {}).flatMap(a => a.memberValues ? [a.memberValues.label] : []));
- const ops = extensions.flatMap(e => Object.entries(e.friendOps || {}).filter(([, o]) => o.memberValue).map(([name]) => name));
- return {actions, friendOps: ops};
+ const ops = extensions.flatMap(e => Object.entries(e.cliUserOps || {}).filter(([, o]) => o.memberValue === true).map(([name]) => name));
+ return {actions, cliUserOps: ops};
 }
 export const memberValueAllowed = (body: any) => !!ownerActionOf(String(body?.action || ''))?.memberValues?.allowed(body);
 /** The first extension section of that kind and name, or null. */
