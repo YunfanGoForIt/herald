@@ -146,6 +146,7 @@ addColumns('outbox', [
  ['rich', 'TEXT'],
  ['card_scope', 'TEXT'],
  ['superseded_by', 'TEXT'],
+ ['card_closed', 'TEXT'],
  ['not_before', 'TEXT'],
  ['attempts', 'INTEGER NOT NULL DEFAULT 0'],
  ['retry_at', 'TEXT'],

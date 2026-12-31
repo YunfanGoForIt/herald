@@ -259,7 +259,7 @@ const LOGGED_BOT_EVENTS = 5;
 
 export default defineChannel({
  id: 'feishu',
- cards: ['supersede','subtitle','image','timeline','buttons','buttonLayout','text','select','multiSelect','checkbox'],
+ cards: ['supersede','close','subtitle','image','timeline','buttons','buttonLayout','text','select','multiSelect','checkbox'],
  get label(){return tr('Feishu bot','飞书机器人');},
  get appName(){return tr('Feishu','飞书');},
  get description(){return tr('Workspace bot with live messages and reaction receipts. The supervisor handles owner DMs.','公司的飞书机器人：长连接收消息，表情作回执，监督机器人承载本人私聊和全局群。');},

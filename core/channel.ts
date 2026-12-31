@@ -40,7 +40,7 @@ export type CardField = {name: string; label: string; required?: boolean} & (
  | {type: 'checkbox'; initial?: boolean}
 );
 export type CardForm = {extension: string; action: string; submit?: string; fields: CardField[]};
-export type CardFeature = 'subtitle' | 'image' | 'timeline' | 'buttons' | 'buttonLayout' | 'supersede' | NonNullable<CardField['type']>;
+export type CardFeature = 'subtitle' | 'image' | 'timeline' | 'buttons' | 'buttonLayout' | 'supersede' | 'close' | NonNullable<CardField['type']>;
 export type TimelineItem = {
  label: string; time?: string; detail?: string; badge?: string; items?: string[];
  state?: 'done' | 'active' | 'pending' | 'failed';
@@ -118,8 +118,8 @@ export interface Channel {
  /** Send one outbox message; files are read by the channel from the sending task's folders (roots). Returns the
   *  platform's message id. outbox.rich (JSON RichMessage) and the replies it offers (choicesOf in
   *  core/conversation/choices.ts) may be rendered; outbox.body is always the complete plain text.
-  *  Channels supporting supersede call confirmCard only after sending the interactive card itself.
-  *  Reject callbacks and render read-only when outbox.superseded_by is set. */
+  *  Channels supporting supersede or close call confirmCard only after sending the interactive card itself.
+  *  Reject callbacks and render read-only when outbox.superseded_by or outbox.card_closed is set. */
  deliver(config: any, origin: any, outbox: any, files: {path: string, name: string}[], roots: string[], confirmCard?: () => void): Promise<string | null>;
  /** Sending the same outbox row again never posts it twice (Feishu: the uuid of each piece), so a send that got no answer
   *  (timeout, 5xx, rate limit) is retried a few times instead of being left for the owner to check. */
