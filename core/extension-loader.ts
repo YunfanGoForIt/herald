@@ -2,6 +2,7 @@
 // rollbacks); the registry the lookups read. Part of the extensions facade (extensions.ts).
 import {capabilitiesOwner, dropCapabilitiesOf} from './access/policy.ts';
 import {startExtension, stopExtension} from './extension-start.ts';
+import {modules, selectModules} from './modules.ts';
 import {externalDirs, serverEntry} from './extension-paths.ts';
 import './sdk/register.ts';
 import {isAsyncFunction} from 'node:util/types';
@@ -54,14 +55,15 @@ function selfInstalled(): string[] {
 /** Folders to load: every folder in $HERALD_EXTENSIONS (explicit), then extensions/* (filtered by profile.extensions when
  *  it is a list), then the self-installed ones. */
 function folders(): {dir: string, explicit: boolean}[] {
- const wanted: string[] | null = Array.isArray(profile.extensions) ? profile.extensions.map(String) : null, base = resolve('extensions');
+ const wanted: string[] | null = modules.extensions ?? (Array.isArray(profile.extensions) ? profile.extensions.map(String) : null), base = resolve('extensions');
  const local = existsSync(base) ? readdirSync(base, {withFileTypes: true}).filter(d => d.isDirectory() && !/^[._]/.test(d.name) && (!wanted || wanted.includes(d.name)))
   .map(d => ({dir: join(base, d.name), explicit: !!wanted})) : [];
  const env = externalDirs(process.env.HERALD_EXTENSIONS).map(dir => ({dir, explicit: true}));
  for (const {dir} of env) if (!serverEntry(dir)) console.warn('[extensions] Missing server entry in', dir);
- const installed = selfInstalled().map(dir => ({dir, explicit: true}));
+ const installed = (modules.extensions ? [] : selfInstalled()).map(dir => ({dir, explicit: true}));
  const seen = new Set<string>();
- return [...env, ...local, ...installed].filter(f => !seen.has(f.dir) && !!seen.add(f.dir) && !!serverEntry(f.dir));
+ const dirs = [...env, ...local, ...installed].filter(f => !seen.has(f.dir) && !!seen.add(f.dir) && !!serverEntry(f.dir));
+ return selectModules('extensions',dirs,f=>basename(f.dir));
 }
 
 /** Imports every enabled extension once. A broken extension is reported and skipped; the core keeps running. */

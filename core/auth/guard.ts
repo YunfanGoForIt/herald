@@ -136,6 +136,7 @@ export function taskVisibility(actor: Actor, alias = 'tasks'): {sql: string; par
  // The task API carries the full prompt and events. Peers use only the chat projection.
  const scope = `${spaceScope}
   AND (coalesce(json_extract(${o},'$.sharedThread'),0)=0 OR (${sharedTurn(alias)} AND ${sharedDataAllowed(alias)}))
+  AND json_extract(${o},'$.connectionGrantId') IS NULL
   AND json_extract(${o},'$.ownerAnswerId') IS NULL
   AND NOT (coalesce(json_extract(${o},'$.answeredByOwner'),0) AND ${alias}.prompt LIKE '本人回复了你此前提出的问题。%')`;
  if (actor.role === 'admin') {

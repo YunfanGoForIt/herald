@@ -1,34 +1,29 @@
+import {modules, requireModules} from './modules.ts';
+import {clientRoutes} from './api/client.ts';
+import {extensions} from './extensions.ts';
+import {harnesses} from './harness.ts';
+import {channelIds} from './channel.ts';
 // Herald control service: the owner's dashboard API (127.0.0.1:18760) plus startup of the runtime and chat connectors.
-import {harnessRoutes} from './api/harnesses.ts';
-import {executionRoutes} from './api/execution.ts';
 import {loadChannels, mountChannelRoutes} from './channel.ts';
-import {stateRoutes} from './api/state.ts';
 import {languageHooks,languageRoutes} from './api/languages.ts';
 import {localizeValidationError} from './i18n/errors.ts';
 import {t} from './i18n/context.ts';
-import {connectionsRoutes} from './api/connections.ts';
-import {collabRoutes} from './api/collab.ts';
 import {tasksRoutes} from './api/tasks.ts';
-import {secretRoutes} from './broker/secrets.ts';
-import {mcpRoutes} from './api/mcp.ts';
 import {documentsRoutes, saveDocument} from './api/documents.ts';
 import {healthRoutes} from './api/health.ts';
 import {chatRoutes} from './api/chat.ts';
-import {usersRoutes} from './api/users.ts';
 import {observe, pruneAccessLogs, requestId} from './observe.ts';
-import {backupRoutes} from './api/backup.ts';
 import Fastify from 'fastify';
 import cookie from '@fastify/cookie';
-import staticFiles from '@fastify/static';
 import rateLimit from '@fastify/rate-limit';
 import {readFileSync, readdirSync, existsSync, rmSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {z} from 'zod';
 import {db, root, INSTANCE_TAG, credential, saveCredential, seal, setSetting, event} from './store.ts';
 import {authRoutes, authenticated} from './api/auth.ts';
-import {avatarRoutes} from './api/avatar.ts';
 import {startRuntime, stopBroker} from './broker/runtime.ts';
-import {maintenance, recoverTasks} from './tasks/scheduler.ts';
+import {manageIdleEgress} from './container/egress.ts';
+import {maintenance, recoverTasks, running} from './tasks/scheduler.ts';
 import {retireInactiveCliWork} from './tasks/cli-account.ts';
 import {startConnectors} from './conversation/connectors.ts';
 import {flushInbound} from './conversation/inbound.ts';
@@ -37,7 +32,6 @@ import {loadHarnesses, mountHarnessRoutes} from './harness.ts';
 import {artifactRoutes} from './api/artifacts.ts';
 import {kbSyncAsync} from './knowledge/kb.ts';
 import {startGitForwarder} from './tools/gitremote.ts';
-import {cliRoutes} from '../channels/cli/server.ts';
 import {profile, HERALD_PORT} from './profile.mjs';
 import {mountAuthProviders} from './extension-auth.ts';
 import {loadExtensions, mountRoutes, mountHooks, startExtensions, stopExtensions, HOOK_PREFIX} from './extensions.ts';
@@ -75,7 +69,7 @@ app.addHook('onRequest', async (req, reply) => {
  reply.header('X-Content-Type-Options', 'nosniff').header('X-Frame-Options', 'DENY')
   .header('Referrer-Policy', 'no-referrer').header('Cache-Control', 'no-store');
  const host = req.headers.host || '';
- if (!allowedHosts.includes(host)) return reply.code(403).send({error: '无效的访问地址'});
+ if (!allowedHosts.includes(host)) return reply.code(403).send({code:'INVALID_HOST',error:t('Invalid host.','无效的访问地址')});
  // Writes must come from our own page (CSRF); a missing or unparsable Origin is refused.
  // The CLI API authenticates every call with a bearer key and never uses cookies, so it needs no Origin check; an
  // extension's webhooks (/api/hooks/<name>/…) verify their callers' signatures themselves and never use cookies either.
@@ -84,10 +78,10 @@ app.addHook('onRequest', async (req, reply) => {
  if (!selfAuth && !['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
   let originHost = '';
   try { originHost = new URL(req.headers.origin || '').host; } catch {}
-  if (originHost !== host) return reply.code(403).send({error: '请求来源不匹配，请刷新页面'});
+  if (originHost !== host) return reply.code(403).send({code:'ORIGIN_MISMATCH',error:t('Request origin mismatch. Reload the page.','请求来源不匹配，请刷新页面')});
  }
  if (path.startsWith('/api/') && !selfAuth && !path.startsWith('/api/auth/') && !authenticated(req)) {
-  return reply.code(401).send({error: '请先登录'});
+  return reply.code(401).send({code:'AUTH_REQUIRED',error:t('Sign in first.','请先登录')});
  }
 });
 
@@ -109,35 +103,25 @@ app.setErrorHandler((error: any, req, reply) => {
 await loadChannels();
 await loadExtensions();
 await loadHarnesses();
+requireModules('channels',channelIds());
+requireModules('harnesses',harnesses.keys());
+requireModules('extensions',extensions.map(e=>e.name));
 await authRoutes(app);
 languageRoutes(app);
-avatarRoutes(app);
 mountAuthProviders(app);
-await usersRoutes(app);
 healthRoutes(app);
-// The dashboard's own errors (web/main.tsx), behind the login like every /api/ route; a few per minute at most.
-app.post('/api/client-log', {config: {rateLimit: {max: 10, timeWindow: '1 minute'}}}, async (req: any) => {
- const b = req.body || {};
- event('client', `看板页面出错（${String(b.page || '').slice(0, 80)}）：${String(b.message || '').slice(0, 300)}${b.stack ? '\n' + String(b.stack).slice(0, 600) : ''}`);
- return {ok: true};
-});
-cliRoutes(app);
+clientRoutes(app);
+if (modules.cli) (await import('../channels/cli/server.ts')).cliRoutes(app);
+else (await import('../channels/cli/login.ts')).loginRoutes(app,false);
+if (modules.dashboard) await (await import('./api/dashboard.ts')).dashboardRoutes(app);
 artifactRoutes(app);
 
 // Dashboard API, one module per domain (core/api/).
-stateRoutes(app);
 chatRoutes(app);
-connectionsRoutes(app);
 // Channels' own dashboard routes (declared by channels/<id>/channel.ts).
 mountChannelRoutes(app);
-collabRoutes(app);
 tasksRoutes(app);
-harnessRoutes(app);
-executionRoutes(app);
-secretRoutes(app);
-mcpRoutes(app);
 documentsRoutes(app);
-backupRoutes(app);
 // ---------------------------------------------------------------------------------------------
 // Static dashboard and startup
 // ---------------------------------------------------------------------------------------------
@@ -146,9 +130,13 @@ backupRoutes(app);
 mountRoutes(app);
 mountHooks(app);
 mountHarnessRoutes(app);
-await app.register(staticFiles, {root: resolve('dist'), prefix: '/'});
-app.setNotFoundHandler((req, reply) =>
- req.url.startsWith('/api/') ? reply.code(404).send({error: '接口不存在'}) : reply.sendFile('index.html'));
+if (modules.dashboard) {
+ await app.register((await import('@fastify/static')).default, {root: resolve('dist'), prefix: '/'});
+ app.setNotFoundHandler((req, reply) =>
+ req.url.startsWith('/api/') ? reply.code(404).send({code:'NOT_FOUND',error:t('Not found','接口不存在')}) : reply.sendFile('index.html'));
+} else {
+ app.setNotFoundHandler((_req, reply) => reply.code(404).send({code:'NOT_FOUND',error:t('Not found','接口不存在')}));
+}
 
 // Credential scratch dirs belong to this process (extensions sweep their own); any left from a previous run (crash or restart mid-call) are removed.
 const shmPrefix = INSTANCE_TAG ? `herald-${INSTANCE_TAG}-` : 'herald-';
@@ -197,10 +185,19 @@ const kbSyncTimer = setInterval(() => {
 kbSyncTimer.unref();
 startGitForwarder();
 await startRuntime(saveDocument);
+const stopIdleEgress=manageIdleEgress(()=>running.size>0);
 await recoverTasks();
 await retireInactiveCliWork();
 await startConnectors();
-await startExtensions();
+try {
+ await startExtensions();
+ requireModules('extensions',extensions.map(e=>e.name));
+} catch (error) {
+ stopIdleEgress();
+ clearInterval(kbSyncTimer);
+ await Promise.allSettled([stopExtensions(),app.close(),stopBroker()]);
+ throw error;
+}
 try { flushSelfDeployNotices(); } catch (e: any) { event('error', '自部署上线回执发送失败：' + String(e?.message || e).slice(0, 200)); }
 event('system', `${profile.agent.name} 控制服务已启动`);
 
@@ -219,6 +216,7 @@ let shuttingDown = false;
 async function gracefulShutdown(signal: string) {
  if (shuttingDown) return;
  shuttingDown = true;
+ stopIdleEgress();
  clearInterval(kbSyncTimer);
  console.error(`[shutdown] received ${signal}, draining in-flight requests (up to 5s)...`);
  const hardTimer = setTimeout(() => {

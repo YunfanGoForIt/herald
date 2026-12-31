@@ -1,3 +1,4 @@
+import {groupQuietUntil} from '../../conversation/quiet-hours.ts';
 import {t as tr, translate, localeForOrigin} from '../../i18n/server.ts';
 // Broker routes — Talking to people: the inbox, messages (with the disclosure check), images, follow-up wakes.
 // Registered by messagesRoutes: POST /inbox, /schedule (a follow-up wake), /send (send_message: to the chat, another
@@ -179,6 +180,7 @@ function sendMessage(req:any,reply:any){
   if(b.question===true)return reply.code(400).send({error:tr("Questions must be sent immediately.", "问题要马上发，不能定时")});
   if(ms>Date.now())notBefore=new Date(ms).toISOString();
  }
+ if (!target.ambient && !target.implicit) notBefore=groupQuietUntil(target,notBefore ? Date.parse(notBefore) : Date.now()) ?? notBefore;
  const discloseDenied=can(w.task,'message.disclose',{target});
  if(discloseDenied)return reply.code(403).send({error:discloseDenied});
  const question=b.question===true&&b.to==='owner';
@@ -287,6 +289,10 @@ function cardOf(c:any,body:string):{rich?:RichMessage,droppedButtons:string[]}{
   if(unsafeButton(l)){droppedButtons.push(l);return false;}
   return true;
  }).map((l:string)=>({label:l,reply:l})).slice(0,6);
+ const links=list(c.links).map((l:any)=>({label:str(l?.label,20)||'',url:str(l?.url,2000)||''})).filter((l:any)=>l.label&&/^https?:\/\//.test(l.url)).slice(0,4);
+ const fields=list(c.fields).map((f:any)=>({label:str(f?.label,20)||'',value:str(f?.value,200)||''})).filter((f:any)=>f.label&&f.value).slice(0,12);
+ // A title alone adds chrome to a message the recipient can already read.
+ if(!buttons.length && !links.length && !fields.length && !str(c.headline,120))return {droppedButtons};
  return {
   droppedButtons,
   rich:{
@@ -294,8 +300,7 @@ function cardOf(c:any,body:string):{rich?:RichMessage,droppedButtons:string[]}{
    tone:CARD_TONES.includes(c.tone)?c.tone:'info',
    headline:str(c.headline,120),
    lines:body.split('\n'),
-   fields:list(c.fields).map((f:any)=>({label:str(f?.label,20)||'',value:str(f?.value,200)||''})).filter((f:any)=>f.label&&f.value).slice(0,12),
-   links:list(c.links).map((l:any)=>({label:str(l?.label,20)||'',url:str(l?.url,2000)||''})).filter((l:any)=>l.label&&/^https?:\/\//.test(l.url)).slice(0,4),
+   fields,links,
    // A tap sends exactly the words on the button (nothing hidden behind a harmless label), and never an approval or a
    // command: a model-made card must not be a way to make the owner approve something unseen.
    buttons,

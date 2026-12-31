@@ -176,7 +176,14 @@ export function pickHarness(t: any, role?: Role): HarnessPick {
  const ownerPin = pin && !origin.executorAuto;
  const resume = origin.executorAuto ? origin.executorProfileAuto : t.mode === 'distill' ? origin.resumeProfile : undefined;
  const tried = origin.executorAuto && t.execution_tried ? JSON.parse(t.execution_tried) : [];
+ const strict = origin.cli && origin.test && origin.executor && !origin.executorAuto;
+ if (strict && !pin) return {id: String(origin.executor), problem: tr('Unknown test harness.', '指定的测试执行器不存在。')};
  const assigned = pickExecution(t, role || 'work', preferred, !!ownerPin, tried, s, resume);
+ // A diagnostic must never silently run on another harness, including inside a profile pool.
+ if (strict && pin && (assigned ? assigned.id !== pin || assigned.problem : !available(pin, s))) {
+  return {id: pin, problem: tr('The selected test harness {id} is unavailable. Automatic takeover is disabled for this test.',
+   '指定的测试执行器 {id} 不可用，本次测试不会自动切换执行器。',{id:pin})};
+ }
  if (assigned) return assigned;
  if (origin.executorAuto && t.execution_profile) return {id: pin || '', problem: tr("The handoff profile has been removed.", "接手任务的执行档案已移除")};
  if (preferred && (ownerPin || allowsRole(preferred, role, s)) && available(preferred, s)) return {id: preferred};

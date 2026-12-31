@@ -41,8 +41,8 @@ test('concurrent CLI pages isolate locale-specific help, install text and releas
  assert.doesNotMatch(zh.body,/Send a request and wait for the answer/);
  assert.equal(explicit.body,zh.body);
  assert.match(installer.body,/下一步运行/);
- assert.match(logEn.json()[0].items[0],/--lang en/);
- assert.match(logZh.json()[0].items[0],/中英文/);
+ assert.match(logEn.json()[0].items[0],/Guest workspaces/);
+ assert.match(logZh.json()[0].items[0],/访客工作区/);
  assert.equal(logEn.json()[0].version,logZh.json()[0].version);
  assert.match((await read('/api/auth/feishu/start','zh-CN')).body,/尚未配置飞书登录/);
  assert.match((await read('/api/auth/feishu/start','en')).body,/Feishu sign-in is not configured/);
@@ -106,4 +106,18 @@ test('language flag overrides environment and terminal without translating paylo
  }
  assert.match(run(['--lang','zh-CN','status','--bad'],{},2),/未知选项/);
  assert.match(run(['--lang','unsupported','help'],{},2),/--lang/);
+});
+
+test('dashboard OAuth is independent of CLI sessions',async()=>{
+ const {loginRoutes}=await import('../channels/cli/login.ts');
+ const host=Fastify();
+ loginRoutes(host,false);
+ try {
+  assert.ok(host.hasRoute({method:'GET',url:'/api/auth/feishu/start'}));
+  assert.ok(host.hasRoute({method:'GET',url:'/api/auth/feishu/callback'}));
+  assert.ok(!host.hasRoute({method:'POST',url:'/api/cli/login/start'}));
+  const disabled=await host.inject('/api/auth/feishu/start?purpose=cli');
+  assert.equal(disabled.statusCode,404);
+  assert.equal(disabled.json().code,'CLI_DISABLED');
+ } finally {await host.close();}
 });

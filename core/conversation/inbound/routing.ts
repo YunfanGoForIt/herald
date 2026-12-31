@@ -1,3 +1,4 @@
+import {groupQuietUntil} from '../quiet-hours.ts';
 import {t as tr, getLocale, localeForOrigin, translate, withLocale} from '../../i18n/server.ts';
 import {chatAdmission} from '../../team/policy.ts';
 // Inbound message routing pipeline: hooks, small-talk filter, approvals/questions, slash commands, and task dispatch.
@@ -26,6 +27,9 @@ const TASK_PREFIX = /^\/(?:任务|task)\s+/i;
 /** One received message of `channel` for the scene `configSpace` (whose bot config is `config`). */
 export async function receive(channel: Channel, configSpace: string, config: any, m: Inbound, x: Received) {
  const c = config;
+ const react=(emoji?:string)=>{
+  if (!groupQuietUntil(m)) void channel.react?.(c,m.messageId,emoji);
+ };
  if (!m.messageId || !m.chatId) return;
  const recorded = record(configSpace, c.appId, m, x.self, c.ownerId || '');
  const {row, fresh, implicitThread} = recorded;
@@ -49,6 +53,7 @@ export async function receive(channel: Channel, configSpace: string, config: any
   if (!ambient) event('collab', translate(localeForOrigin({configSpace},configSpace),'{channel} ignored a message from an unauthorized sender ({id}…).','{channel}里有未授权的用户发来消息（{id}…），没有回复',{channel:channel.label,id:m.senderId.slice(0,8)}),configSpace);
   return;
  }
+ if ((ambient || (row.implicit && implicit)) && groupQuietUntil(m)) { markHandled(row.id,'quiet'); return; }
  if (ambient) return ambientCollect(configSpace, channel, c, m, row);
  if (m.backfill || !(row.addressed || (row.implicit && collabSettings().implicitReplies))) return;
  const privateEntry = isSupervisor(configSpace, channel.id, c.appId) && m.isPrivate && isOwner && !!c.privateChatId && m.chatId === c.privateChatId;
@@ -82,7 +87,7 @@ export async function receive(channel: Channel, configSpace: string, config: any
    if (!id) markHandled(row.id, 'ignored');
    else {
     db.prepare('UPDATE chat_messages SET task_id=? WHERE id=?').run(id, row.id);
-    void channel.react?.(c, m.messageId);
+    react();
    }
    return;
   }
@@ -102,14 +107,14 @@ export async function receive(channel: Channel, configSpace: string, config: any
   const command = typeof hookRes?.m?.text === 'string' ? hookRes.m.text.trim() : command0;
   const link = (id: string) => {
    db.prepare('UPDATE chat_messages SET task_id=? WHERE id=?').run(id, row.id);
-   if (!implicit) void channel.react?.(c, m.messageId);
+   if (!implicit) react();
   };
   const small = !command.startsWith('/') && !x.hasFiles ? trivialKind(command, m.senderType === 'app') : null;
   if (small && !shouldBypassTrivialAck(c, m, command, small, repliedTo, x.self)) {
    if (channel.react) {
     markHandled(row.id, implicit ? 'ignored' : 'reacted');
     const cs = collabSettings();
-    if (!implicit) void channel.react(c, m.messageId, small === 'ack' ? cs.okEmoji || 'Get' : cs.socialEmoji || 'OBSESSED');
+    if (!implicit) react(small === 'ack' ? cs.okEmoji || 'Get' : cs.socialEmoji || 'OBSESSED');
    } else {
     const quick = implicit ? null : channel.greet?.(command, isOwner) || null;
     markHandled(row.id, quick ? 'replied' : 'ignored');
@@ -136,7 +141,7 @@ export async function receive(channel: Channel, configSpace: string, config: any
    if (t && repliedTo.kind === 'approval' && t.status === 'awaiting_approval' && (approvalWords.test(command) || rejectWords.test(command))) {
     const yes = approvalWords.test(command);
     decide(t, yes);
-    if (quietRefusal(origin, yes)) void channel.react?.(c, m.messageId, collabSettings().okEmoji || 'Get');
+    if (quietRefusal(origin, yes)) react(collabSettings().okEmoji || 'Get');
     else enqueue(origin, (yes ? tr('Approved: ','已批准：') : tr('Rejected: ','已拒绝：'))+t.title, {kind: 'notice'});
     link(t.id);
     return;
@@ -153,7 +158,7 @@ export async function receive(channel: Channel, configSpace: string, config: any
     try { reply = k.answer.handle(ref); } catch (e: any) { reply = String(e?.message || e); }
     enqueue(origin, reply, {kind: 'notice'});
     markHandled(row.id, 'reacted');
-    void channel.react?.(c, m.messageId, collabSettings().okEmoji || 'Get');
+    react(collabSettings().okEmoji || 'Get');
     return;
    }
    const code = plain.match(APPROVAL_CODE);
@@ -167,14 +172,14 @@ export async function receive(channel: Channel, configSpace: string, config: any
       {action:yes?tr('Approved','已批准'):tr('Rejected','已拒绝'), id:r.id, summary:r.summary.slice(0,150),after}), {kind:'notice'});
     } catch (e: any) { enqueue(origin, e.message, {kind: 'notice'}); }
     markHandled(row.id, 'reacted');
-    void channel.react?.(c, m.messageId, collabSettings().okEmoji || 'Get');
+    react(collabSettings().okEmoji || 'Get');
     return;
    }
    const said = decideHere(plain, origin);
    if (said) {
     if (!quietRefusal(origin, !said.rejected)) enqueue(origin, said.message, {kind: 'notice'});
     markHandled(row.id, 'reacted');
-    void channel.react?.(c, m.messageId, collabSettings().okEmoji || 'Get');
+    react(collabSettings().okEmoji || 'Get');
     return;
    }
   }
@@ -182,7 +187,7 @@ export async function receive(channel: Channel, configSpace: string, config: any
    const reply = ownerCommand(command, {space, origin, sessionBase: sessionBase(space, origin)});
    if (reply) {
     if (!quietRefusal(origin,!/^\/(拒绝|reject)(?:\s|$)/i.test(command))) enqueue(origin,reply,{kind:'notice'});
-    else void channel.react?.(c,m.messageId,collabSettings().okEmoji||'Get');
+    else react(collabSettings().okEmoji||'Get');
     return;
    }
   }
@@ -199,7 +204,7 @@ export async function receive(channel: Channel, configSpace: string, config: any
    return;
   }
   const delegated = memberDirect && (origin as any).teamAdmission !== 'review';
-  if (!implicit) void channel.react?.(c, m.messageId);
+  if (!implicit) react();
   const CONTINUATION_RE = /^(?:(?:continue|go ahead|start|use this|also|yes|ok|add|update)\b|直接|继续|开始|用这|改一下|按这|再|补|顺便|还有|好的|行|可以|对|是的|嗯)/i;
   const linkOnly = (id: string) => db.prepare('UPDATE chat_messages SET task_id=? WHERE id=?').run(id, row.id);
   const item: BurstItem = {command, origin, link: linkOnly, continued: repliedTo?.task_id || null};
@@ -244,11 +249,11 @@ export async function receive(channel: Channel, configSpace: string, config: any
     space, prompt.replace(/\s+/g, ' ').slice(0, 80), prompt, source.mode, incoming, approved, sessionKey,
    );
    for (const i of items) i.link(id);
-   channel.typing?.(c, at);
+   if (!groupQuietUntil(at)) channel.typing?.(c, at);
    const granted = work && !isOwner && !delegated && !memberDirect ? await startGranted(id, space) : '';
-   if (granted) enqueue(at, tr('Starting task {id} under {owner}’s standing grant “{grant}”.','按{owner}的预先授权「{grant}」直接开始（{id}）。',{owner:OWNER,grant:granted,id:id.slice(0,8)}), {taskId: id, kind: 'notice'});
+   if (granted) enqueue(at, tr('Starting task {id} under {owner}’s standing grant “{grant}”.','按{owner}的预先授权「{grant}」直接开始（{id}）。',{owner:OWNER,grant:granted,id:id.slice(0,8)}), {taskId: id, kind: 'progress'});
    if (work && !isOwner && !delegated && !granted) {
-    enqueue(at, tr('Request {id} is waiting for {owner} to approve it.','已记录请求，等待{owner}批准（{id}）。',{owner:OWNER,id:id.slice(0,8)}), {taskId: id, kind: 'notice'});
+    enqueue(at, tr('Request {id} is waiting for {owner} to approve it.','已记录请求，等待{owner}批准（{id}）。',{owner:OWNER,id:id.slice(0,8)}), {taskId: id, kind: 'progress'});
     const ownerLocale = localeForOrigin({isPrivate:true,ownerDM:true},configSpace);
     const where = chatContext(c.appId, m.chatId, now()).chatName || withLocale(ownerLocale,()=>channel.appName+(m.isPrivate ? tr(' DM','私聊') : tr(' group','群聊')));
     const who = `${m.senderName || m.senderId}${m.senderType === 'app' ? translate(ownerLocale,' (agent)','（agent）') : ''}`;

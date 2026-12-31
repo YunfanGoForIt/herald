@@ -33,6 +33,11 @@ const NAV = [
     { slug: 'cli', en: 'CLI', zh: '命令行' },
   ] },
   { group: { en: 'Developers', zh: '开发者' }, pages: [
+    { slug: 'modules', en: 'Module selection', zh: '模块选择' },
+    { slug: 'devkit', en: 'Developer toolkit', zh: '开发工具包' },
+    { slug: 'client', en: 'HTTP client', zh: 'HTTP 客户端' },
+    { slug: 'connections', en: 'Scoped connections', zh: '受限连接' },
+    { slug: 'task-events', en: 'Task events', zh: '任务事件' },
     { slug: 'extensions', en: 'Extensions', zh: '扩展' },
     { slug: 'channels', en: 'Channels', zh: '渠道' },
     { slug: 'harnesses', en: 'Harnesses', zh: '执行器' },

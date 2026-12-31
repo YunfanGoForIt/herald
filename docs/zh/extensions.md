@@ -2,6 +2,8 @@
 
 # 扩展（Extension）
 
+配对设备和外部服务的接入方式见[受限外部连接](connections.md)。
+
 扩展是一个 TypeScript 文件夹，在不改内核的前提下给 Herald 加上部署自己的能力：给智能体的工具、MCP 服务、HTTP 路由（看板、命令行、broker、签名 webhook）、看板卡片、命令行命令、提示词和指南、技能、设置项、后台任务。一个部署 = 原样发布的内核 + 它的 `extensions/` + 它的 `config/`；内核可以随时升级，扩展不用动。
 
 这一页既是开发指南，也是精确的接口规范。英文版同时作为智能体自己的 `extension-spec` 指南，所以写成不依赖其他页面也能读懂。本页与代码不一致时以代码为准：接口定义是 `core/extensions.ts` 里的 `HeraldExtension`，SDK 是 `core/sdk.ts`。
@@ -103,7 +105,7 @@ pnpm start
 
 生成的项目提供一个团队门户页面、`GET /api/team-portal/summary` 和名为 `summary` 的服务。登录后访问 `/#/team-portal`，页面只统计当前账号能读的空间。例子会随模块启动，适合在独立开发实例试用。服务端使用 `@herald/sdk`，网页使用 `@herald/sdk/web`。运行时和 Vite 解析到当前宿主，同一个进程只有一套数据库、角色和扩展注册表。保留旧的 `#herald/sdk`、`@herald/web-sdk` 和仓库内相对路径。
 
-`check` 在宿主上校验清单、版本范围、入口语法和 TypeScript。它不执行扩展。若在独立仓库使用编辑器或单独做类型检查，到自动生成的扩展目录执行 `pnpm install`。生成的依赖指向本地压缩包。包内只有类型声明和包元数据，运行时由宿主提供。已有项目先运行 `node scripts/sdk.mjs pack ../team-portal/vendor` 生成本地声明包，再到扩展目录用 `pnpm add -D ./vendor/herald-sdk-0.2.2.tgz`。升级宿主后重新打包和检查。编译扩展时将 SDK 和 React 标记为外部依赖。
+`check` 在宿主上校验清单、版本范围、入口语法和 TypeScript。它不执行扩展。若在独立仓库使用编辑器或单独做类型检查，到自动生成的扩展目录执行 `pnpm install`。生成的依赖指向本地压缩包。包内只有类型声明和包元数据，运行时由宿主提供。已有项目先运行 `node scripts/sdk.mjs pack ../team-portal/vendor` 生成本地声明包，再到扩展目录用 `pnpm add -D ./vendor/herald-sdk-0.2.3.tgz`。升级宿主后重新打包和检查。编译扩展时将 SDK 和 React 标记为外部依赖。
 
 `HERALD_EXTENSIONS` 接受扩展目录或只包含可信扩展的父目录，同一个值用于构建和启动。服务端按 `index.ts`、`index.mjs`、`index.js` 的顺序寻找入口。前端支持 `web/index.tsx`、`.jsx`、`.mjs` 和 `.js`。修改前端需要重新构建。扩展与控制服务同进程运行，只加载受信代码。
 
@@ -281,6 +283,7 @@ export default defineExtension({
 
 - `selectHarness` 在初选与故障接手时只收到当前可用且允许该类型的候选项，返回 `null` 表示沿用默认顺序。
 - `onEvent` 可订阅 `task.queued`、`task.running`、`task.completed`、`task.scheduled` 和 `task.blocked` 等状态。通知含 `taskId`、`spaceId`、`ts` 和任务状态摘要。通知在进程内分发，重启后不会重放。扩展也能用 `emitCoreEvent` 发布自定义事件。
+- 使用 `onTaskEvent` 接收宿主产生的生命周期回调。[任务事件](task-events.md)支持按权限读取、游标续订、历史补收、操作结果、技能读取及显式反馈。
 - `authorize(actor, action, resource)` 是同步检查。内核权限始终生效。任一扩展返回 `false` 或抛错都会拒绝请求，返回 `null` 表示交给其余规则。看板检查包括 `role.check`、`space.read`、`space.write`，任务检查使用 `can` 或 `must` 收到的能力名。扩展自己的任务接口应调用 `requireTaskAccess(req, task, 'read')` 或 `'write'`。
 - 全局 `state()` 仅供可见全部空间的 owner 和 admin 使用。通过 `stateForActor(actor)` 显式开放给其他用户，包括被授权规则限制空间的管理员。查询时按 `actor.spaces` 过滤，并按需再限制任务归属。未实现该方法时，受限用户的 `state.extensions` 会省略这个扩展。
 - 登录页使用服务端启用的扩展。配置 `authProviders` 后，至少一个提供者的 `enabled()` 返回真才显示该扩展的登录组件。仅提供登录界面的扩展可在服务端声明 `loginUi: true`。

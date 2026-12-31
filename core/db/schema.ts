@@ -5,6 +5,7 @@ import {OWNER} from '../profile.mjs';
 import {db, root} from './connection.ts';
 import {now} from './crypto.ts';
 import {getSetting, setSetting} from './settings.ts';
+import {installTaskFacts} from './task-facts.ts';
 
 // Keep the partial index and dashboard query on the same visibility predicate.
 export const MAIN_WHERE = `
@@ -43,6 +44,7 @@ CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, expires INTEGER NOT 
 CREATE TABLE IF NOT EXISTS spaces(id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, created TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS credentials(space_id TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL, updated TEXT NOT NULL,
  PRIMARY KEY(space_id, kind));
+CREATE TABLE IF NOT EXISTS connection_bindings(id TEXT PRIMARY KEY, policy TEXT NOT NULL, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, space_id TEXT NOT NULL REFERENCES spaces(id), title TEXT NOT NULL,
  prompt TEXT NOT NULL, status TEXT NOT NULL, mode TEXT NOT NULL, origin TEXT NOT NULL DEFAULT '{}', session_id TEXT,
  result TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', created TEXT NOT NULL, updated TEXT NOT NULL, approved TEXT,
@@ -185,6 +187,10 @@ CREATE INDEX IF NOT EXISTS active_chat_destinations ON chats(chat_id,space_id,ap
 CREATE INDEX IF NOT EXISTS chat_messages_chat ON chat_messages(app_id, chat_id, created);
 CREATE INDEX IF NOT EXISTS chat_messages_calls ON chat_messages(created DESC) WHERE addressed=1 OR for_owner=1 OR implicit=1;
 CREATE INDEX IF NOT EXISTS chat_messages_space_created ON chat_messages(space_id, created DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS tasks_connection_request ON tasks(json_extract(origin,'$.connectionRequest'))
+ WHERE json_extract(origin,'$.connectionGrantId') IS NOT NULL AND json_extract(origin,'$.connectionRequest') IS NOT NULL;
+CREATE INDEX IF NOT EXISTS tasks_binding ON tasks(json_extract(origin,'$.connectionGrantId'))
+ WHERE json_extract(origin,'$.connectionGrantId') IS NOT NULL;
 CREATE INDEX IF NOT EXISTS tasks_created ON tasks(created);
 CREATE INDEX IF NOT EXISTS tasks_space_created_id ON tasks(space_id,created DESC,id DESC);
 CREATE INDEX IF NOT EXISTS tasks_status ON tasks(status);
@@ -229,6 +235,8 @@ CREATE INDEX IF NOT EXISTS tasks_web_user ON tasks(space_id, json_extract(origin
  WHERE json_extract(origin,'$.platform')='web';
 CREATE INDEX IF NOT EXISTS web_threads_space_user ON web_threads(space_id, user_id, updated DESC);
 `);
+
+installTaskFacts();
 
 // Seed built-in spaces (idempotent on every boot).
 for (const [id, name, kind, position] of [['private', '个人全局记忆', 'private', 1], ['shared', '共同知识', 'shared', 2]] as const) {

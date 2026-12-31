@@ -8,6 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## 0.2.3 · Unreleased
+
+- Select channels, extensions and harnesses at startup. Run without the dashboard or CLI and share a startup budget across local instances.
+- Develop and test extensions outside the server checkout. A versioned client API supports scoped tasks, decisions and task events.
+- Close confirmed private cards by issuer and receipt. Task selection uses less memory when queues contain long prompts.
+- Guest workspaces have a 10 GiB limit. Existing files remain available for download and deletion.
+
 ## [0.2.2] - 2026-12-31
 
 ### Added

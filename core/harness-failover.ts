@@ -107,6 +107,7 @@ export function handleFailure(t: any, err: string, lastSaid: string): string | n
  const cur = t.executor, h = harnessOf(cur);
  let failOrigin: any = {};
  try { failOrigin = JSON.parse(t.origin || '{}'); } catch {}
+ if (failOrigin.cli && failOrigin.test && failOrigin.executor && !failOrigin.executorAuto) return null;
  const lastRun = t.session_key && getSetting('sessionRuns', {})?.[t.session_key];
  const failRole: Role = t.execution_role || lastRun?.role || builtinRole(t, failOrigin);
  const requeue = (to: string, error: string, pin = false, profileId?: string, tried?: string[]) => {

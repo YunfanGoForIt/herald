@@ -83,7 +83,7 @@ export function attachmentWorkspace(u: any, space?: string) {
 /** The owner's workspace as is; a member's is created on first use. */
 export const ownWorkspace = (u: any) => u.role === 'owner' ? workspaceRoot(u) : ensureWorkspace(u);
 
-const GUEST_CAP = 20 * GB;
+const GUEST_CAP = 10 * GB;
 // Visitors only attach files to questions: smaller per file and in total, and only under inbox/.
 const VISITOR_CAP = GB;
 export const VISITOR_FILE_CAP = 50 * MB;

@@ -26,3 +26,11 @@ Herald is a self-hosted agent platform: chat channels (Feishu/Lark, QQ, WeChat),
 | [Development](development.md) | Repository layout, kernel rules, checks and tests, contributing changes. |
 
 New here? Read [Concepts](concepts.md) first, then follow [Getting started](getting-started.md).
+
+## Application development
+
+- [Module selection](modules.md)
+- [Developer toolkit](devkit.md)
+- [HTTP client](client.md)
+- [Scoped connections](connections.md)
+- [Task events](task-events.md)

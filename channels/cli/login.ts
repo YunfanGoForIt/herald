@@ -86,8 +86,9 @@ const approvalNotice = (name: string, id: string) => withLocale(localeForUser('o
 ].join('\n'));
 
 /** Feishu login for the dashboard, binding the owner, and CLI sign-in. */
-export function loginRoutes(app: any) {
+export function loginRoutes(app: any, cliEnabled = true) {
  app.get('/api/auth/feishu/start', perMinute(20), async (req: any, reply: any) => {
+  if (!cliEnabled && req.query?.purpose === 'cli') return reply.code(404).send({code:'CLI_DISABLED',error:msg('CLI disabled','命令行入口已关闭')});
   const c = loginApp();
   if (!c) return reply.code(409).type('text/html').send(page(msg('Feishu sign-in is not configured',"尚未配置飞书登录"), msg('Please sign in another way.',"请使用其他方式登录。")));
   sweep();
@@ -119,7 +120,7 @@ export function loginRoutes(app: any) {
   const cookieState = readCookie(req.headers?.cookie, OAUTH_STATE_COOKIE);
   const st = states.get(queryState);
   const html = (t: string, b: string, code = 200) => reply.code(code).type('text/html').send(page(t, b));
-  if (!st || st.expires < Date.now()) {
+  if (!st || (!cliEnabled && st.purpose === 'cli') || st.expires < Date.now()) {
    states.delete(queryState);
    reply.header('set-cookie', oauthCookie('', 0));
    return html(msg('Sign-in expired',"登录已过期"), msg('Please start again.',"请重新登录。"), 400);
@@ -193,6 +194,7 @@ export function loginRoutes(app: any) {
   });
  });
 
+ if (!cliEnabled) return;
  app.post('/api/cli/login/start', perMinute(10), async () => {
   if (!loginApp()) throw fail(msg('Feishu sign-in is not configured on the server; ask the owner for a key: herald login --key <key>',"服务器未配置飞书登录，请向所有者索取密钥后运行 herald login --key <密钥>"), 409);
   sweep();

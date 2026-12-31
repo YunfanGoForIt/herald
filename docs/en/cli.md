@@ -53,7 +53,7 @@ The owner's own CLI key comes from Feishu sign-in with his bound account (admin 
 | Runs in | `private` scene by default; `--space` picks another | the isolated `guest` scene | the `guest` scene |
 | Requests per day (default) | 1000 | 100 | 20 |
 | In progress at once | no limit | 3 | 1 |
-| Workspace | — | 20 GB, up to 500 MB per file | 1 GB of attachments, up to 50 MB per file |
+| Workspace | — | 10 GiB, up to 500 MB per file | 1 GB of attachments, up to 50 MB per file |
 
 The server enforces the tiers; `herald help` shows each account only what it may use. Requests from CLI members and visitors are one-shot: Herald answers once and doesn't keep tracking them. They run in the `guest` space on the `herald-guest` network, with their own workspace, without the deployment's persona and without access to the owner's information.
 

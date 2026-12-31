@@ -18,7 +18,7 @@ import {ownToolCall, ownToolList} from '../owntools.ts';
 import {exec} from '../../tasks/scheduler.ts';
 import {extensionCall, toolManifest, searchProvider, ownerActionOf, ownerActionList} from '../../extensions.ts';
 import {delegatedTask, ownerSpoke, grantWrite, grantCovers} from '../../access/index.ts';
-import {can, must, fromHook, taskOrigin, hookCoreTools, guestCoreTools} from '../../access/index.ts';
+import {can, must, fromHook, taskOrigin, hookTools, guestCoreTools} from '../../access/index.ts';
 
 import type {FastifyInstance} from 'fastify';
 import {worker, recorded, tracked} from '../context.ts';
@@ -226,7 +226,7 @@ export function toolsRoutes(broker: FastifyInstance) {
  broker.get('/tools', async (req: any) => {
   const t = worker(req).task;
   const m = toolManifest(t);
-  if (fromHook(taskOrigin(t))) return {...m,coreTools:hookCoreTools};
+  if (fromHook(taskOrigin(t))) return {...m,coreTools:hookTools(taskOrigin(t))};
   return {...m, tools: [...m.tools, ...ownToolList(t)], coreTools: guestCoreTools(t)};
  });
  broker.post('/tool', async (req: any) => {

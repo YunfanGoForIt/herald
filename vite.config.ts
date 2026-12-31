@@ -1,3 +1,4 @@
+import {modules} from './core/modules.ts';
 import { existsSync, readdirSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { bundledDirs, channelDirs, externalDirs, harnessDirs, webEntry } from './core/extension-paths.ts';
@@ -57,7 +58,7 @@ function heraldPlugins(): Plugin {
         ...webEntries(process.env.HERALD_EXTENSIONS,'extension.json'),
         ...scanExternalDirs(process.env.HERALD_PLUGIN_DIRS || ''),
         ...scanDirEntries(resolve('extensions')),
-      ]);
+      ]).filter(([id]) => !modules.extensions || modules.extensions.includes(id));
       const hcPairs = dedupe([
         ...harnessDirs(bundledDirs('harness')),
         ...channelDirs(bundledDirs('channel')),

@@ -74,7 +74,7 @@ test('an account disabled while its disk usage is checked leaves no task or inli
  try {
   const res = await ask('revoked');
   assert.equal(res.statusCode, 403);
-  assert.deepEqual(readdirSync(join(workspace, 'inbox')), []);
+  assert.throws(()=>readdirSync(join(workspace, 'inbox')),{code:'ENOENT'});
   assert.equal(db.prepare("SELECT COUNT(*) n FROM tasks WHERE json_extract(origin,'$.cliUser')='pending-revoke'").get().n, 0);
  } finally {
   revokeDuringCheck = null;

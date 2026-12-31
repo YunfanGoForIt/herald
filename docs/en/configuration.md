@@ -249,3 +249,7 @@ export function finish(actor: Actor, state: string, granted: boolean) {
 4. The host checks current account, space, channel and shared thread access before queuing the same task with its original source, authority and session. Cancellation, manual resumption and changes to the request or attempt invalidate the callback. Expired, consumed or mismatched states return 409. Revoked permissions return 403. Unconfirmed external writes block automatic resumption.
 
 Use these server-side calls outside a database transaction. Pending requests survive service restarts. Perform authorization as a preflight step before entering a recorded write operation.
+
+## Group quiet hours
+
+Set `groupQuietHours` to `{"start":"22:00","end":"07:00"}` in the profile to pause group delivery in the configured time zone. Omit it or set it to `false` to disable the rule. The start is inclusive and the end is exclusive. Pending messages are checked again before delivery. Overheard remarks and transient progress expire instead of being replayed. Direct messages continue normally. Restart after editing the profile.

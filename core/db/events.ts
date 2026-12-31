@@ -64,7 +64,7 @@ export function publishTaskState(task: string, kind = 'task', ts = now()) {
  } as TaskEvent));
 }
 
-export function event(kind: string, message: string, space: string | null = null, task: string | null = null) {
+export function event(kind: string, message: string, space: string | null = null, task: string | null = null, options?:{announced?:boolean}) {
  const ts = now();
  db.prepare('INSERT INTO events(space_id,task_id,kind,message,created) VALUES(?,?,?,?,?)').run(space, task, kind, message, ts);
  for (const listener of listeners) {
@@ -73,7 +73,7 @@ export function event(kind: string, message: string, space: string | null = null
  if (task && taskEvents.has(kind)) publishTaskState(task, kind, ts);
 
  // Questions and blocks (and completions of dashboard tasks) are pushed to the owner.
- if (!task || !['question', 'blocked', 'complete'].includes(kind)) return;
+ if (options?.announced || !task || !['question', 'blocked', 'complete'].includes(kind)) return;
  const row: any = db.prepare("SELECT title,origin,mode FROM tasks WHERE id=? AND mode!='distill'").get(task);
  if (!row) return;
  const o = JSON.parse(row.origin || '{}');

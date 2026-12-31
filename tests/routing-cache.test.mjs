@@ -164,3 +164,20 @@ test('distill follows a warm profile and falls back to a digest when the profile
   db.prepare("UPDATE tasks SET status='complete' WHERE id=?").run(job.id);
  }
 }));
+
+test('a pinned CLI test never substitutes another harness before or after launch', async t=>{
+ const {pickHarness,handleFailure}=await import('../core/harness.ts');
+ let available=false;
+ const target={id:'target',ready:()=>({ok:available}),refused:()=>true};
+ harnesses.set(target.id,target);
+ t.after(()=>harnesses.delete(target.id));
+ const origin={cli:true,test:true,executor:'target'};
+ const task={id:'probe',executor:'target',space_id:'private',mode:'work',origin:JSON.stringify(origin)};
+ const blocked=pickHarness(task,'work');
+ assert.equal(blocked.id,'target');
+ assert.ok(blocked.problem && !blocked.retryAt);
+ assert.equal(pickHarness({...task,origin:JSON.stringify({...origin,test:false})},'work').id,'demo');
+ available=true;
+ assert.deepEqual(pickHarness(task,'work'),{id:'target'});
+ assert.equal(handleFailure(task,'refused',''),null);
+});

@@ -8,6 +8,9 @@ registerHooks({
  resolve(specifier, context, next) {
   if (specifier === '@herald/sdk' || specifier === '#herald/sdk') return {url:sdk,shortCircuit:true};
   if (specifier === '@herald/sdk/driver') return {url:driver,shortCircuit:true};
+  if (specifier === '@herald/sdk/tasks' || specifier === '@herald/sdk/messaging') {
+   return {url:new URL('./'+specifier.slice('@herald/sdk/'.length)+'.ts',import.meta.url).href,shortCircuit:true};
+  }
   return next(specifier,context);
  },
 });

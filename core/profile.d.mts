@@ -20,7 +20,7 @@ export const HERALD_ETC_DIR: string;
 export function sceneOf(id: string): Record<string, any> | undefined;
 export function sceneLabel(id: string): string;
 export function childProfile(): Record<string, any>;
-export function profileEnv(locale?: 'en'|'zh-CN',replyLocale?:'en'|'zh-CN'): {HERALD_PROFILE: string};
+export function profileEnv(locale?: 'en'|'zh-CN',replyLocale?:'en'|'zh-CN',scoped?:boolean): {HERALD_PROFILE: string};
 export function tzOffset(at?: Date): number;
 export function formatMoney(amount: number, currency?: string, locale?: string): string;
 export function localTime(at?: Date | number | string, len?: number): string;

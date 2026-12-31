@@ -47,7 +47,7 @@ echo >> "$CALLS"
  const run = (file, extra = {}) => execFileSync('bash', [file], {env: {...env, ...extra}, encoding: 'utf8'});
  const output = run('deploy/install.sh', {
   HERALD_APP_DIR: app, HERALD_SYSTEMD_DIR: dir, HERALD_DATA: data,
-  HERALD_PORT: '23123', HERALD_SERVICE: 'team-service',
+  HERALD_LOW_MEMORY:'1', HERALD_PORT: '23123', HERALD_SERVICE: 'team-service',
   HERALD_SUBNET_INTERNAL: '172.24.35.0/24', HERALD_SUBNET_GUEST: '172.24.36.0/24',
   HERALD_NET_INTERNAL: 'isolated', HERALD_BROKER_PORT: '23567', HERALD_EGRESS_OWNER_IP: '172.24.35.70',
  });
@@ -56,6 +56,7 @@ echo >> "$CALLS"
  for (const part of ['WorkingDirectory=' + app, app + '/core/main.ts', 'ReadWritePaths=' + data, etc + '/master.key', etc + '/instance.env']) {
   assert.ok(unit.includes(part), part);
  }
+ assert.match(unit,/--optimize-for-size --max-semi-space-size=2/);
  const saved = parseEnv(readFileSync(join(etc, 'instance.env'), 'utf8'));
  const result = execFileSync(process.execPath, ['--input-type=module', '-e', `
   import {instance} from './core/instance.ts';
@@ -74,8 +75,17 @@ echo >> "$CALLS"
  assert.ok(values[10].includes('HTTPS_PROXY=http://172.24.35.60:8080'));
  assert.ok(values[11].includes('HTTPS_PROXY=http://172.24.36.60:8080'));
  run('deploy/egress/run.sh');
+ assert.ok(readFileSync(env.CALLS,'utf8').includes('--gateway 172.24.35.1 isolated'));
+ assert.match(readFileSync(env.CALLS,'utf8'),/--name team.two-egress-rw /);
+ writeFileSync(saved.HERALD_CONFIG,'{"network":{"serverWriteProxy":false,"ownerWrite":true}}');
+ writeFileSync(env.CALLS,'');
+ run('deploy/egress/run.sh');
+ const next=readFileSync(env.CALLS,'utf8');
+ assert.doesNotMatch(next,/--name team.two-egress-rw /);
+ assert.match(next,/io.herald.egress=team.two:read/);
+ assert.match(next,/io.herald.egress=team.two:owner/);
  run('deploy/restart-safe.sh');
  const calls = readFileSync(env.CALLS, 'utf8');
- for (const part of ['--gateway 172.24.35.1 isolated', 'name=isolated,ip=172.24.35.70', 'HERALD_INSTANCE=team.two',
+ for (const part of ['name=isolated,ip=172.24.35.70', 'HERALD_INSTANCE=team.two',
    '--filter network=isolated', 'restart team-service']) assert.ok(calls.includes(part), part);
 });

@@ -7,6 +7,7 @@ import {readFileSync} from 'node:fs';
 import {basename, join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {type FastifyInstance} from 'fastify';
+import {modules} from './modules.ts';
 import {profile} from './profile.mjs';
 import {executionConfig, type ExecutionProvider} from './execution/profiles.ts';
 import {registerConnectors, type ConnectorDef, type Setting, type TaskRoleMeta} from './extensions.ts';
@@ -128,7 +129,7 @@ export async function loadHarnesses() {
  const available = harnessDirs(builtin);
  const included = new Set(builtin);
  for (const dir of available) {
-  if (want && included.has(dir) && !want.includes(basename(dir))) continue;
+  if (!modules.harnesses && want && included.has(dir) && !want.includes(basename(dir))) continue;
   try {
    const manifest = readManifest(dir);
    if (manifest.name !== dir.split('/').pop() || !/^\d+\.\d+\.\d+/.test(String(manifest.version))) {

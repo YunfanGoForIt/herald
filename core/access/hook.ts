@@ -7,6 +7,7 @@
 import {hookToolAllowed} from '../extension-hooks.ts';
 import {taskOrigin} from './authority.ts';
 import {harnessRelayRoutes} from '../harness.ts';
+import {t as text} from '../i18n/context.ts';
 import {fromHook} from './who.ts';
 
 /** Broker paths a webhook's task may call: its own run, its container, guides and skills, web search, request_work,
@@ -22,6 +23,12 @@ const TOOLS = new Set(['guide', 'skills', 'knowledge-search', 'knowledge-read', 
 export const hookCoreTools = ['bash','view_image','read_guide','knowledge','recall','task_history',
  'list_skills','read_skill','schedule_wake','request_work','web_search'];
 
+const BOUND_ROUTES = new Set(['/result','/failure','/progress','/checkpoint','/idle','/shell','/image','/tools']);
+export function hookTools(origin:any) {
+ if (!origin.connectionGrantId) return hookCoreTools;
+ return ['bash','view_image',...(origin.knowledge==='shared'?['knowledge']:[])];
+}
+
 const REFUSED = '外部推送（webhook）建的任务不能使用这个功能：它只能查共享知识、公开网页，在自己的会话里做事；要本人的资料、聊天或权限，用 request_work 登记给本人';
 
 /** A harness's own model relay (the relay itself checks the executor). */
@@ -34,6 +41,13 @@ export function hookBlock(t: any, url: string, b: any): string | null {
  const origin = taskOrigin(t);
  if (!fromHook(origin)) return null;
  if (relay(url)) return null;
+ if (origin.connectionGrantId) {
+  if (BOUND_ROUTES.has(url)) return null;
+  if (origin.knowledge==='shared' && (url==='/knowledge/read' ||
+    (url==='/tool' && ['knowledge-search','knowledge-read'].includes(b?.tool)))) return null;
+  if (url==='/tool' && typeof b?.tool==='string' && hookToolAllowed(t,b.tool)) return null;
+  return text('This connection cannot use that feature.','当前连接无权使用该功能。');
+ }
  if (!URLS.has(url)) return REFUSED;
  if (url === '/tool') {
   const name = typeof b?.tool === 'string' ? b.tool : '';

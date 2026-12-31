@@ -60,7 +60,7 @@ function fieldRows(fields: {label: string, value: string}[]) {
  return rows;
 }
 
-function folded(more: {title: string, lines: string[]}) {
+function folded(more: {title: string, lines: string[]}, literal:boolean) {
  return {
   tag: 'collapsible_panel',
   expanded: false,
@@ -72,7 +72,7 @@ function folded(more: {title: string, lines: string[]}) {
   },
   border: {color: 'grey', corner_radius: '6px'},
   padding: '4px 8px 4px 8px',
-  elements: [markdown(more.lines.slice(0, MAX_MORE_LINES).join('\n'))],
+  elements: [(literal?plain:markdown)(more.lines.slice(0, MAX_MORE_LINES).join('\n'))],
  };
 }
 
@@ -137,17 +137,17 @@ function formBlock(id: string, form: CardForm) {
 }
 
 /** One card from a structured message; buttons: the action row (choices or links), footer: a closing line. */
-function renderCard(r: RichMessage, buttons: any[], footer?: string, template?: string, formId?: string) {
+function renderCard(r: RichMessage, buttons: any[], footer?: string, template?: string, formId?: string, literal=false) {
  const elements: any[] = [];
  if (r.image?.key) {
   elements.push({tag:'img', img_key:r.image.key, alt:{tag:'plain_text',content:r.image.alt}, mode:'fit_horizontal'});
   if (r.image.caption) elements.push(plain(r.image.caption,'notation','grey'));
  }
  if (r.headline) elements.push(markdown(`**${r.headline}**`, 'heading'));
- if (r.lines?.length) elements.push(markdown(r.lines.slice(0, MAX_LINES).join('\n')));
+ if (r.lines?.length) elements.push((literal?plain:markdown)(r.lines.slice(0, MAX_LINES).join('\n')));
  if (r.fields?.length) elements.push(...fieldRows(r.fields));
  if (r.timeline?.length) elements.push(...r.timeline.map(timelineRow));
- if (r.more?.lines.length) elements.push(folded(r.more));
+ if (r.more?.lines.length) elements.push(folded(r.more,literal));
  if (formId && r.form) elements.push(formBlock(formId, r.form));
  if (buttons.length) elements.push(...buttonRows(buttons, r.buttonLayout));
  if (footer) elements.push(markdown(footer));
@@ -172,7 +172,6 @@ const CHOICE_TITLE: Record<string, string> = {
 };
 const CHOICE_NOUN: Record<string, string> = {get opapproval(){return tr('Operation','操作');}, get approval(){return tr('Request','请求');}};
 const REMINDER = /^(提醒|reminder\b)/i;
-const QUESTION_KINDS = ['ask', 'question'];
 
 function fromBody(body: string, title: string): RichMessage {
  const parts = String(body || '').trim().split(/\n{2,}/);
@@ -190,7 +189,6 @@ export function richOf(o: any): RichMessage | null {
   const title = REMINDER.test(String(o.body)) ? tr('Reminder: approval needed','提醒：请求还在等你批准') : CHOICE_TITLE[o.kind];
   return fromBody(o.body, title);
  }
- if (QUESTION_KINDS.includes(o.kind)) return fromBody(o.body, tr('Your answer is needed','等你回答'));
  return null;
 }
 
@@ -218,7 +216,7 @@ function renderFor(o:any,origin:any) {
  const replies = (formId || choices.length ? [] : r.buttons || []).slice(0, MAX_REPLY_BUTTONS).map((b, i) => replyButton(b, i, o.id));
  const refs = r.image?.url ? [...r.links || [], {label:r.image.alt, url:r.image.url}] : r.links || [];
  const links = refs.map((l, i) => linkButton(l, !formId && !choices.length && !replies.length && i === 0));
- const card = renderCard(r, [...choices.map(c => choiceButton(c, o.id)), ...replies, ...links], undefined, undefined, formId);
+ const card = renderCard(r, [...choices.map(c => choiceButton(c, o.id)), ...replies, ...links], undefined, undefined, formId, !!CHOICE_TITLE[o.kind]);
  if (Buffer.byteLength(JSON.stringify(card)) > MAX_CARD_BYTES) return null;
  return card;
 }
@@ -236,7 +234,7 @@ export function settledCard(o: any, state: ChoiceState) {
  const title = getLocale()==='en'
   ? (own ? r.title+' ('+label+')' : noun ? noun+' '+label.toLowerCase() : label)
   : own ? `${r.title}（${label}）` : (noun || '') + label;
- return renderCard({...r, title, note: undefined}, [], footer, SETTLED_TEMPLATE[state]);
+ return renderCard({...r, title, note: undefined}, [], footer, SETTLED_TEMPLATE[state], undefined, !!CHOICE_TITLE[o.kind]);
 }
 
 export function submittedCard(r: RichMessage, label: string) {

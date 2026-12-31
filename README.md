@@ -58,7 +58,7 @@ To try the dashboard without a server: `VITE_MOCK=1 pnpm exec vite`.
 
 ## Standalone extension development
 
-Run `node scripts/sdk.mjs init ../team-portal` to generate a sample project with the SDK type package. Check it with `node scripts/sdk.mjs check ../team-portal`. See the [extension guide](docs/en/extensions.md) and [v0.2.2 release assets](https://github.com/jgwy/herald/releases/tag/v0.2.2).
+Run `node scripts/sdk.mjs init ../team-portal` to generate a sample project with the SDK type package. Check it with `node scripts/sdk.mjs check ../team-portal`. See the [extension guide](docs/en/extensions.md) and [latest release assets](https://github.com/jgwy/herald/releases/latest).
 
 Run `node scripts/sdk.mjs features` to see the interfaces available on this host. Declare the ones your extension needs in `extension.json` under `requiresSdk`. Use `node scripts/sdk.mjs check-channel <directory>` to check a channel before loading it with `HERALD_CHANNELS`. The [skill review](examples/example-skill-review/README.md) and [peer collaboration](examples/example-fleet/README.md) examples are opt-in extensions.
 
@@ -83,7 +83,7 @@ Contributing: [CONTRIBUTING.md](CONTRIBUTING.md). Changes: [CHANGELOG.md](CHANGE
 
 ## Status
 
-Herald **0.2.2** is an early release. Interfaces, the SDK and the database schema may change between minor versions.
+Herald **0.2.3** is an early release. Interfaces, the SDK and the database schema may change between minor versions.
 
 ## Security
 
@@ -102,13 +102,13 @@ If Herald helps your research or product, please cite it. GitHub's **Cite this r
   author  = {Zhang, Zhengming},
   title   = {Herald: A Self-Hosted AI Agent Platform},
   year    = {2026},
-  version = {0.2.2},
+  version = {0.2.3},
   url     = {https://github.com/jgwy/herald},
   license = {AGPL-3.0-only}
 }
 ```
 
-> Zhang, Z. (2026). *Herald: A self-hosted AI agent platform* (Version 0.2.2) [Computer software]. https://github.com/jgwy/herald
+> Zhang, Z. (2026). *Herald: A self-hosted AI agent platform* (Version 0.2.3) [Computer software]. https://github.com/jgwy/herald
 
 ## License
 

@@ -26,3 +26,11 @@ Herald 是一套自托管的智能体平台：聊天渠道（飞书、QQ、微�
 | [开发](development.md) | 仓库结构、内核规范、检查与测试、贡献代码。 |
 
 第一次接触？先读[概念](concepts.md)，再照着[快速开始](getting-started.md)部署。
+
+## 应用开发
+
+- [模块选择](modules.md)
+- [开发工具包](devkit.md)
+- [HTTP 客户端](client.md)
+- [受限连接](connections.md)
+- [任务事件](task-events.md)

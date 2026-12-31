@@ -1,4 +1,4 @@
-import {localeForOrigin, localeForTask, t as tr, translate} from '../i18n/server.ts';
+import {localeForOrigin, localeForTask, withLocale, t as tr, translate} from '../i18n/server.ts';
 import {answeredOrigin} from '../access/authority.ts';
 // Owner inbox routing, question/request announcements, request expiry sweep, and answer handling.
 // Split out from core/broker/desk.ts (which re-exports everything here).
@@ -9,7 +9,7 @@ import {grantRequest} from '../access/grants.ts';
 import {isSupervisor} from '../access/index.ts';
 import {botChannels, channelOf} from '../channel.ts';
 import {ownerConfig} from './context.ts';
-import {AGENT} from '../profile.mjs';
+import {decisionNotice,taskLink} from '../conversation/decision-notice.ts';
 
 const fail = (m: string, c = 400) => Object.assign(new Error(m), {statusCode: c});
 const origin = (t: any) => { try { return JSON.parse(t?.origin || '{}'); } catch { return {}; } };
@@ -60,22 +60,27 @@ export function ownerInboxVia(via: string) {
 export function announceQuestion(task: any, questionId: string, body: any) {
  const to = ownerInboxFor(task);
  const locale = localeForOrigin(to);
- const text = typeof body === 'string' ? body : String(body?.question || body?.text || JSON.stringify(body));
- const instructions = origin(task).test ? translate(locale, "Question {questionId}. You can answer on the task page.", "问题编号 {questionId}，可在任务详情中作答。", {questionId}) : translate(locale, "Reply to this message to continue the task.", "直接回复本条即可，任务会拿到你的回答接着做。");
- enqueue(
-  to,
-  translate(locale, "{AGENT} needs your answer for “{second}” in {space_id}.\n{fourth}\n\n{instructions}", "{AGENT} 在等你回答（任务「{second}」，{space_id}）：\n{fourth}\n\n{instructions}", {AGENT, second: short(task.title, 40), space_id: task.space_id, fourth: text.slice(0, 2500), instructions}),
-  {taskId: task.id, kind: 'ask', ref: questionId},
- );
+ const text = typeof body === 'string' ? body : String(body?.question || body?.text || '');
+ const url=taskLink(task.id);
+ const instructions = origin(task).test ? translate(locale, "Question {questionId}. You can answer on the task page.", "问题编号 {questionId}，可在任务详情中作答。", {questionId}) : translate(locale, "Reply to this message to continue the task.", "直接回复本条即可继续。");
+ const question=text.trim() || translate(locale,'Open the task to review the question.','请打开任务查看问题。');
+ const limit=url?360:2500;
+ const preview=question.length>limit ? short(question,limit) : question;
+ const options=Array.isArray(body?.options) ? body.options.filter((item:unknown)=>typeof item==='string' && item.trim()).slice(0,8) : [];
+ const choices=options.map((item:string)=>'• '+short(item,100)).join('\n');
+ const context=short(task.title,60);
+ const message=[preview,choices,context && context!==preview ? translate(locale,'Task: {context}','任务：{context}',{context}) : '',question.length>limit || options.length ? url : '',instructions].filter(Boolean).join('\n');
+ return enqueue(to,message,{taskId:task.id,kind:'ask',ref:questionId});
 }
 
-/** A work request waiting for approval goes to the owner's chat; replying 批准/拒绝 to it decides it (inbound.ts). */
-export function announceRequest(taskId: string, who: string, where: string, text: string, fallback?: {space: string, kind: string, config: any} | null) {
+/** Only the text approved for this destination may appear in the preview. */
+export function announceRequest(taskId: string, who: string, where: string, text: string, fallback?: {space: string, kind: string, config: any} | null, brief?:{impact?:string;recommendation?:string}) {
  const to = ownerInbox(fallback);
  if (!to) return;
- const locale = localeForOrigin(to);
- const body = translate(locale, "{who} sent a request in “{where}”\n{third}\n\nReply “approve” or “reject” to this message. Task {fourth}", "{who} 在「{where}」请求：\n{third}\n\n回复本条「批准」或「拒绝」。任务 {fourth}", {who, where, third: text.slice(0, 1500), fourth: taskId.slice(0, 8)});
- enqueue(to, body, {taskId, kind: 'approval', ref: taskId});
+ const {body,rich}=withLocale(localeForOrigin(to),()=>decisionNotice({
+  kind:'approval',taskId,ref:taskId,source:who+' · '+where,text,impact:brief?.impact,recommendation:brief?.recommendation,
+ }));
+ enqueue(to,body,{taskId, kind:'approval',ref:taskId,rich});
 }
 
 /** A work request one of the owner's standing grants covers starts at once instead of waiting for him (grants.ts);

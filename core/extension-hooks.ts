@@ -29,6 +29,7 @@ export function hookToolAllowed(task: any, name: string) {
  const entry = tools.get(name);
  if (!entry?.tool.hookOnly || task.status !== 'running' || task.space_id === 'guest' || task.mode === 'distill') return false;
  const origin = taskOrigin(task);
+ if (origin.connectionGrantId && !origin.connectionTools?.includes(name)) return false;
  return requestSource(task) === 'hook' && validHookOrigin(origin) && origin.hook === entry.ext.name
   && visible(entry.tool, taskAudience(task)) && extensionReady(entry.ext);
 }
@@ -47,7 +48,7 @@ export function toolManifest(task: any) {
   ownerActions: restricted ? [] : ownerActionList(),
   friendOps: restricted ? [] : friendOpList(),
   sections: restricted ? {} : {context: sectionList('context'), history: sectionList('history'), ops: sectionList('ops')},
-  webSearch: !!searchProvider(),
+  webSearch: !taskOrigin(task).connectionGrantId && !!searchProvider(),
  };
 }
 /** An extension tool call: the tool and its arguments, or null for a core tool. Throws 403 when this task's audience may not use it. */
@@ -146,6 +147,7 @@ export function extensionSkillDirs(task: import('./extension-types.ts').SkillTas
 /** The extensions' extra task folders (taskFolders hooks). */
 export function taskFolders(task: any) {
  const out: {target: string, host: string}[] = [];
+ if (taskOrigin(task).connectionGrantId) return out;
  for (const e of extensions) {
   try { out.push(...(e.taskFolders?.(task) || [])); } catch (err: any) { console.error(`[extension ${e.name}] taskFolders`, String(err?.message || err).slice(0, 200)); }
  }
@@ -159,6 +161,7 @@ export function dataDirs() {
 /** Extra container mounts, environment and PATH entries for a task. */
 export function containerExtras(task: any, executor: string) {
  const out = {mounts: [] as [string, string, string][], env: {} as Record<string, string>, path: [] as string[], appendPath: [] as string[]};
+ if (taskOrigin(task).connectionGrantId) return out;
  for (const e of extensions) {
   // A throwing hook must not stop every task's container from starting: that extension's mounts are skipped.
   let c: any;

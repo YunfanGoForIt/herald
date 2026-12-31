@@ -97,3 +97,54 @@ test('standalone harness instructions use the current turn language',async()=>{
   assert.match(notes({locale:'zh-CN'},{AGENT:'Helper'}),/\p{Script=Han}/u);
  }
 });
+
+test('work decisions keep a short action visible and collapse the supplied details',async()=>{
+ const {cardFor}=await import('../channels/feishu/cards.ts');
+ const {decisionNotice}=await import('../core/conversation/decision-notice.ts');
+ const taskId='abcd1234-1', title='Send the report to reviewers', detail='[Read this](https://example.org)\n'+'long draft '.repeat(200);
+ insert(taskId,'awaiting_approval');
+ setUserMeta('owner','language',{locale:'en'});
+ withLocale('zh-CN',()=>announceRequest(taskId,'Member','Lab',title+'\n'+detail,null,
+  {impact:'Three reviewers will get a copy.',recommendation:'Remove the internal notes first.'}));
+ const outbox=db.prepare('SELECT * FROM outbox WHERE ref=?').get(taskId);
+ const card=cardFor(outbox,JSON.parse(outbox.origin));
+ assert.equal(card.header.title.content,title);
+ assert.match(card.header.subtitle.content,/Member · Lab/);
+ const panel=card.body.elements.find(el=>el.tag==='collapsible_panel');
+ assert.equal(panel.expanded,false);
+ assert.equal(panel.elements[0].text.tag,'plain_text');
+ assert.match(panel.elements[0].text.content,/long draft/);
+ const visible=JSON.stringify(card.body.elements.filter(el=>el!==panel));
+ assert.doesNotMatch(visible,/long draft/);
+ assert.match(visible,/Three reviewers/);
+ assert.match(visible,/Remove the internal notes/);
+ assert.match(visible,/Approve/);
+ assert.match(visible,/Reject/);
+ assert.equal(db.prepare('SELECT status FROM tasks WHERE id=?').get(taskId).status,'awaiting_approval');
+ const op=withLocale('zh-CN',()=>decisionNotice({ref:'abcdef',taskId,kind:'opapproval',source:'发布',text:'合并更改\n目标分支 main'}));
+ const long=withLocale('en',()=>decisionNotice({ref:taskId,taskId,kind:'approval',source:'Review',text:'Review plan\n'+'x'.repeat(1600)+'END'}));
+ if (!long.rich.links?.length) {
+  assert.match(long.rich.more.lines[0],/END$/);
+  assert.ok(long.body.includes(taskId));
+  assert.ok(long.body.length<700);
+ }
+ assert.equal(op.rich.title,'合并更改');
+ assert.match(op.rich.note,/批准 abcdef/);
+ assert.match(op.body,/目标分支 main/);
+ assert.match(op.body,/拒绝 abcdef/);
+});
+
+test('plain questions keep their reply target without generating an empty card or duplicate alert',async()=>{
+ const {cardFor}=await import('../channels/feishu/cards.ts');
+ insert('question-test','running');
+ const task=db.prepare('SELECT * FROM tasks WHERE id=?').get('question-test');
+ const announced=announceQuestion(task,'q42',{question:'Which date works?',options:['Monday','Friday']});
+ event('question','A task is waiting for your answer.',task.space_id,task.id,{announced:!!announced});
+ const rows=db.prepare('SELECT * FROM outbox WHERE task_id=?').all(task.id);
+ assert.equal(rows.length,1);
+ assert.equal(rows[0].ref,'q42');
+ assert.match(rows[0].body,/Which date works/);
+ assert.match(rows[0].body,/Monday[\s\S]*Friday/);
+ assert.equal(cardFor(rows[0],JSON.parse(rows[0].origin)),null);
+ assert.equal(db.prepare("SELECT count(*) n FROM events WHERE task_id=? AND kind='question'").get(task.id).n,1);
+});

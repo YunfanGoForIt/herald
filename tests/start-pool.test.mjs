@@ -1,0 +1,124 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {randomBytes} from 'node:crypto';
+import {DatabaseSync} from 'node:sqlite';
+import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {setImmediate as tick} from 'node:timers/promises';
+import {startPool} from '../core/tasks/start-pool.ts';
+
+function fixture(t){
+ const dir=mkdtempSync(join(tmpdir(),'launch-'));
+ const file=join(dir,'slots.db');
+ const pools=[];
+ t.after(()=>{
+  for(const p of pools)p.close();
+  rmSync(dir,{recursive:true,force:true});
+ });
+ return {dir,file,client(slots=1){const pool=startPool({file,slots});pools.push(pool);return pool;}};
+}
+
+test('a waiting process gets the next slot before a repeated start, and cancellation removes its ticket',t=>{
+ const {client}=fixture(t);
+ const a=client(),b=client(),c=client();
+ const first=a.acquire();
+ assert.ok(first.valid());
+ assert.equal(b.acquire(),null);
+ assert.equal(c.acquire(),null);
+ first.release();first.release();
+ assert.equal(a.acquire(),null);
+ assert.equal(c.acquire(),null);
+ const second=b.acquire();
+ assert.ok(second.valid());
+ c.withdraw();
+ second.release();
+ const third=a.acquire();
+ assert.ok(third.valid());
+ third.release();
+ assert.throws(()=>startPool({file:'relative',slots:1}),/startPool/);
+ assert.throws(()=>client(0),/startPool/);
+});
+
+test('expiry recovers a crashed holder and an abandoned waiter, stale releases cannot free newer leases',t=>{
+ t.mock.timers.enable({apis:['Date']});
+ const {client}=fixture(t);
+ const a=client(),b=client(),c=client();
+ const first=a.acquire();
+ assert.equal(b.acquire(),null);
+ t.mock.timers.tick(30001);
+ assert.equal(first.valid(),false);
+ const next=c.acquire();
+ assert.ok(next.valid());
+ first.release();
+ assert.equal(a.acquire(),null);
+ next.release();
+});
+
+test('closing one process releases only its own tickets and fences its previous starts',t=>{
+ const {client}=fixture(t);
+ const a=client(2),b=client(2),c=client(2);
+ const old=a.acquire();
+ const active=b.acquire();
+ assert.equal(c.acquire(),null);
+ a.close();
+ assert.ok(c.acquire().valid());
+ assert.equal(a.acquire(),null);
+ assert.equal(old.valid(),false);
+ assert.equal(active.valid(),true);
+});
+
+test('slow launches renew their reservation and conflicting limits fail closed',t=>{
+ t.mock.timers.enable({apis:['Date','setInterval']});
+ const {client}=fixture(t);
+ const a=client(),b=client();
+ const lease=a.acquire();
+ for(let i=0;i<7;i++)t.mock.timers.tick(7500);
+ assert.ok(lease.valid());
+ assert.throws(()=>client(2).acquire(),/Conflicting/);
+ assert.equal(b.acquire(),null);
+ lease.release();
+ assert.ok(b.acquire().valid());
+});
+
+test('independent processes share a strict launch bound',()=>{
+ const result=JSON.parse(execFileSync(process.execPath,[join(import.meta.dirname,'start-pool.bench.mjs'),'6','2'],
+  {timeout:15000,encoding:'utf8'}));
+ assert.equal(result.clients,6);
+ assert.equal(result.workers,6);
+ assert.ok(result.peak>=1&&result.peak<=2);
+});
+
+test('blocked dispatch preserves the original session, handles a busy pool and wakes on its own',async t=>{
+ const {dir,file,client}=fixture(t);
+ process.env.HERALD_DATA=dir;
+ process.env.HERALD_KEY=join(dir,'key');
+ process.env.HERALD_PROFILE=JSON.stringify({extensions:[],scheduler:{startPool:{file,slots:1}}});
+ writeFileSync(process.env.HERALD_KEY,randomBytes(32));
+ const {db,now}=await import('../core/store.ts');
+ const {dispatchPoolStatus,dispatchPass,running}=await import('../core/tasks/scheduler.ts');
+ const other=client();
+ const lease=other.acquire();
+ const lock=new DatabaseSync(file);
+ t.mock.timers.enable({apis:['setTimeout']});
+ try{
+  running.set('busy',{sessionKey:'shared'});
+  db.prepare(`INSERT INTO tasks(id,space_id,title,prompt,status,mode,origin,created,updated,session_key)
+   VALUES('pending','private','task','prompt','queued','work','{"webThread":"chat"}',?,?,'shared')`).run(now(),now());
+  lock.exec('BEGIN IMMEDIATE');
+  await dispatchPass();
+  assert.equal(dispatchPoolStatus(),'waiting');
+  lock.exec('ROLLBACK');
+  await dispatchPass();
+  assert.equal(dispatchPoolStatus(),'waiting');
+  const read=()=>db.prepare("SELECT session_key FROM tasks WHERE id='pending'").get().session_key;
+  assert.equal(read(),'shared');
+  lease.release();
+  t.mock.timers.tick(250);
+  await tick();await tick();
+  assert.match(read(),/^shared~p/);
+  assert.equal(dispatchPoolStatus(),'ready');
+  assert.ok(other.acquire().valid());
+ }finally{lock.close();running.clear();db.close();}
+});

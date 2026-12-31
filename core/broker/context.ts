@@ -5,6 +5,7 @@ import {requireCurrentMembership} from '../team/policy.ts';
 // What every broker route shares: the task behind a request (worker: token → task, fenced for CLI tasks), writes
 // that run once (recorded), reads that taint the task with what they touched (tracked), the owner's chat app.
 // Entry points: scheduleKey, worker, recorded, ownerConfig, tracked, trackedRecall.
+import {requireConnection} from '../access/connections.ts';
 import {effectiveTask} from '../access/authority.ts';
 import {setWho} from '../observe.ts';
 import {randomBytes} from 'node:crypto';
@@ -22,8 +23,8 @@ const scheduleKeyPath = join(root, 'control', 'scheduler.key');
 if (!existsSync(scheduleKeyPath)) writeFileSync(scheduleKeyPath, randomBytes(32).toString('base64url'), {mode: 0o600});
 export const scheduleKey = readFileSync(scheduleKeyPath, 'utf8');
 
-function httpError(message: string, statusCode: number) {
- return Object.assign(new Error(message), {statusCode});
+function httpError(message: string, statusCode: number, code?:string) {
+ return Object.assign(new Error(message), {statusCode,code});
 }
 
 // A private-space task started from a chat app still needs the global permission it was started under.
@@ -49,6 +50,8 @@ export function worker(req: any, allowCheckpoint = false) {
  const fence = guestBlock(t, url, req.body) || hookBlock(t, url, req.body);
  if (fence) throw httpError(fence, 403);
  const origin = JSON.parse(t.origin);
+ if (origin.connectionGrantId && t.status !== 'running') throw httpError(tr('Connection task stopped.', '连接任务已停止。'),403);
+ requireConnection(t,origin);
  requireCurrentMembership(t,origin);
  if (origin.platform === 'web') {
   requireWebTaskAccess(t, origin);
@@ -57,7 +60,7 @@ export function worker(req: any, allowCheckpoint = false) {
   if (url === '/transfer') throw httpError(tr("Web tasks cannot switch to a chat session.", "网页任务不能转入聊天会话"), 403);
  } else if (t.space_id === 'private' && origin.platform !== 'dashboard' && !fromHook(origin)) {
   const allowed = privateOriginAllowed(origin);
-  if (!allowed) throw httpError(tr("Global access for this conversation changed. Authorize the task again.", "此会话的全局权限已变更，请重新授权任务"), 403);
+  if (!allowed) throw httpError(tr("Global access for this conversation changed. Authorize the task again.", "此会话的全局权限已变更，请重新授权任务"), 403, 'GLOBAL_ACCESS_CHANGED');
  }
  const task = effectiveTask(t);
  return {...w, task, locale:getLocale(), team:teamContext(task)};

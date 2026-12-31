@@ -24,9 +24,13 @@ jobs:
           cache: pnpm
       - run: npm install -g npm@12.2.3 --ignore-scripts --no-fund --no-audit
       - run: pnpm install --frozen-lockfile
-      - name: Check types, component boundaries, syntax, egress and integration tests
+      - name: Check types, boundaries, headless startup, SDK consumers and integrations
         run: scripts/check
       - name: Dashboard languages, extension slots, MCP permissions and team isolation
         run: node --test tests/web-shell.browser.mjs
+      - name: Check bilingual documentation and internal links
+        run: |
+          npm --prefix site ci --ignore-scripts --no-fund --no-audit
+          npm --prefix site run build
       - name: Audit locked dependencies
         run: pnpm audit --audit-level=high

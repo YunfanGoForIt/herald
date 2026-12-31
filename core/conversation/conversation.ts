@@ -1,3 +1,4 @@
+import {groupQuietUntil} from './quiet-hours.ts';
 import type {ExecutionProfile} from '../execution/profiles.ts';
 import {builtinRole} from '../tasks/role.ts';
 import {ownerApproved, taskOrigin} from '../access/authority.ts';
@@ -413,7 +414,7 @@ export function receiptReminder(task:any):string|null{
  if(!task||task.mode==='distill'||task.mode==='qa'||task.status!=='running')return null;
  let o:any={};
  try{o=JSON.parse(task.origin||'{}');}catch{}
- if(!o.chatId||o.implicit||o.cli||woke(task)||isRedelivery(task))return null;
+ if(!o.chatId||o.implicit||o.cli||groupQuietUntil(o)||woke(task)||isRedelivery(task))return null;
  if(db.prepare("SELECT 1 FROM outbox WHERE task_id=? AND kind='message'").get(task.id))return null;
  const start:any=db.prepare("SELECT MAX(created) at FROM checkpoints WHERE task_id=? AND kind='start'").get(task.id);
  const mins=(Date.now()-Date.parse(start?.at||task.updated))/60000;

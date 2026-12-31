@@ -75,13 +75,7 @@ function tellOwnerBlocked(task: any, o: any, err: string) {
  const where = placeOf(o,locale);
  const asker = askerOf(o,locale);
  const text = translate(locale, "The task “{third}” from {asker} in “{where}” could not finish. The sender received no reply.\nError: {fourth}\nTask {fifth}", "这条没能处理完（{asker} 在「{where}」：{third}），对方没有收到任何回复。\n错误：{fourth}\n任务 {fifth}", {asker, where, third: task.title.slice(0, 60), fourth: err.slice(0, BLOCKED_ERROR_SHOWN), fifth: task.id.slice(0, 8)});
- const rich = {
-  title: translate(locale, "Task incomplete. The sender received no reply.", "没能处理完，对方没收到回复"), tone: 'fail' as const,
-  lines: [`「${task.title.slice(0, 60)}」`],
-  fields: [{label: translate(locale, "Requested by", "谁问的"), value: asker}, {label: translate(locale, "Conversation", "在哪"), value: where}, {label: translate(locale, "Task", "任务"), value: task.id.slice(0, 8)}],
-  note: translate(locale, "Error: {first}", "错误：{first}", {first: err.slice(0, BLOCKED_ERROR_SHOWN)}),
- };
- enqueue(to, text, {taskId: task.id, kind: 'notice', rich});
+ return enqueue(to,text,{taskId:task.id,kind:'notice'});
 }
 
 // Who asked and where, for notices to the owner (approval requests, failures).
@@ -295,10 +289,11 @@ export function lifecycleRoutes(broker: FastifyInstance) {
    db.prepare("UPDATE tasks SET status='blocked',error=?,updated=? WHERE id=?").run(err.slice(0, 1500), now(), w.task_id);
    orphanNotices(w.task);
    const askedFromOutside = (o.chatId && !o.implicit) || fromHook(o);
-   if (askedFromOutside && !db.prepare("SELECT id FROM outbox WHERE task_id=? AND kind='message'").get(w.task_id)) {
-    tellOwnerBlocked(w.task, o, err);
+   let announced=false;
+   if (askedFromOutside && !o.connectionGrantId && !db.prepare("SELECT id FROM outbox WHERE task_id=? AND kind='message'").get(w.task_id)) {
+    announced=!!tellOwnerBlocked(w.task, o, err);
    }
-   event('blocked', tr("Task needs attention.", "任务需要处理"), w.space_id, w.task_id);
+   event('blocked', tr("Task needs attention.", "任务需要处理"), w.space_id, w.task_id,{announced});
   }
   try {
    recordEpisode(w.task_id);
@@ -322,7 +317,7 @@ export function lifecycleRoutes(broker: FastifyInstance) {
   if (granted) return {id, approved: true, note: tr("Standing grant “{granted}” from {OWNER} approved this request. The new task has started.", "{OWNER}的预先授权「{granted}」已批准，这项工作已作为新任务开始，不用等他", {OWNER, granted})};
   // The same notice a member's /任务 request gets (inbound.ts), so no request_work task waits unseen.
   if (origin.test) event('cli_message', tr("Test task requested approval for “{title}” ({id}).", "测试任务申请批准「{title}」（{id}）。", {title, id}), w.space_id, w.task_id);
-  else announceRequest(id, askerOf(origin), placeOf(origin), `${title}\n${prompt}`, ownerConfig(origin));
+  else announceRequest(id, askerOf(origin), placeOf(origin), `${title}\n${prompt}`, ownerConfig(origin),req.body);
   return {id};
  });
  broker.post('/question', async (req: any, reply) => {
@@ -330,8 +325,8 @@ export function lifecycleRoutes(broker: FastifyInstance) {
   if (w.task.mode === 'distill') return reply.code(403).send({error: tr("Knowledge maintenance cannot ask the owner questions.", "知识整理轮不能向本人提问")});
   const id = randomUUID();
   db.prepare('INSERT INTO questions VALUES(?,?,?,?,?)').run(id, w.task_id, JSON.stringify(req.body), null, now());
-  event('question', tr("A task is waiting for your answer.", "任务有问题等待你回答"), w.space_id, w.task_id);
-  announceQuestion(w.task, id, req.body);
+  const announced=announceQuestion(w.task, id, req.body);
+  event('question', tr("A task is waiting for your answer.", "任务有问题等待你回答"), w.space_id, w.task_id, {announced:!!announced});
   return {id};
  });
  broker.get('/question/:id', async (req: any, reply) => {

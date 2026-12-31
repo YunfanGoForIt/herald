@@ -7,7 +7,7 @@
 // Entry point: the default export (the channel definition): start (bot identity + long connection + event handlers),
 // deliver (sendFeishu), react, poll, the lark tool, the config view, preload and routes.
 import {t as tr, withLocale} from '../../core/sdk.ts';
-import * as lark from '@larksuiteoapi/node-sdk';
+import {createRequire} from 'node:module';
 import {createReadStream, fstatSync} from 'node:fs';
 import {db, hash, now, getSetting, setSetting, event, credential, record, registerChat, openFileIn, defineChannel, refused, AGENT, type Inbound} from '../../core/sdk.ts';
 import {contentText, pollChats, botMeta, feishuReceive} from './feishu.ts';
@@ -18,37 +18,62 @@ import {cardFor, cardLocale} from './cards.ts';
 import {cardActions} from './card-taps.ts';
 import {documentComments} from './doc-comments.ts';
 import {reactions} from './reactions.ts';
+import {sendSlot} from './send-budget.ts';
 // One SDK client per bot, so its tenant token is cached instead of fetched again for every message and reaction.
 const clients = new Map<string, any>();
+// Keep the large generated client out of instances without an active bot.
+const require = createRequire(import.meta.url);
+const loadLark = (): typeof import('@larksuiteoapi/node-sdk') => require('@larksuiteoapi/node-sdk');
 
 // Events carry no sender name, only the open_id. A first-time sender used to reach the task nameless until polling filled
 // the name in later; the model then guessed a person (and could file a request under another member's name). Unknown
 // people are looked up in the chat's member list (the bot's own im:chat read) and every member's name is cached.
-const memberReads = new Map<string, number>();
+const memberReads = new Map<string, Promise<void>>();
 const MEMBER_READ_GAP_MS = 10 * 60e3;
 async function senderName(c: any, openId: string, chatId: string, isBot: boolean): Promise<string> {
- const cached = () => (db.prepare('SELECT name FROM agents WHERE app_id=? AND open_id=?').get(c.appId, openId) as any)?.name || '';
- if (cached() || isBot || !openId || !chatId) return cached();
+ const lookup = db.prepare('SELECT name FROM agents WHERE app_id=? AND open_id=?');
+ const cached = () => lookup.get(c.appId, openId)?.name as string || '';
+ const name = cached();
+ if (name || isBot || !openId || !chatId) return name;
  const key = c.appId + ':' + chatId;
- if (Date.now() - (memberReads.get(key) || 0) < MEMBER_READ_GAP_MS) return '';
- memberReads.set(key, Date.now());
- try {
-  let pageToken = '';
-  for (let page = 0; page < 10; page++) {
-   const r: any = await larkClient(c).im.chatMembers.get({path: {chat_id: chatId}, params: {member_id_type: 'open_id', page_size: 100, ...(pageToken ? {page_token: pageToken} : {})}});
-   for (const x of r?.data?.items || []) {
-    if (x.member_id && x.name) db.prepare("INSERT INTO agents(app_id,open_id,name,kind,seen,messages) VALUES(?,?,?,'person',?,0) ON CONFLICT(app_id,open_id) DO UPDATE SET name=excluded.name").run(c.appId, x.member_id, x.name, now());
-   }
-   if (!r?.data?.has_more) break;
-   pageToken = r.data.page_token;
-  }
- } catch (e: any) { console.log('[feishu members]', String(e?.message || e).slice(0, 200)); }
+ let read = memberReads.get(key);
+ if (!read) {
+  read = loadMembers(c,chatId).then(() => {
+   setTimeout(() => memberReads.delete(key), MEMBER_READ_GAP_MS).unref();
+  }, () => {
+   // A transient failure should not hide sender names for a full cache interval.
+   setTimeout(() => memberReads.delete(key), 30000).unref();
+  });
+  memberReads.set(key,read);
+ }
+ await read;
  return cached();
+}
+
+async function loadMembers(c: any, chatId: string) {
+ const save = db.prepare("INSERT INTO agents(app_id,open_id,name,kind,seen,messages) VALUES(?,?,?,'person',?,0) ON CONFLICT(app_id,open_id) DO UPDATE SET name=excluded.name WHERE name IS NOT excluded.name");
+ let pageToken = '';
+ for (let page = 0; page < 10; page++) {
+  const r: any = await larkClient(c).im.chatMembers.get({path: {chat_id: chatId}, params: {member_id_type: 'open_id', page_size: 100, ...(pageToken ? {page_token: pageToken} : {})}});
+  if (!Array.isArray(r?.data?.items)) throw Error('Invalid member list');
+  const seen = now();
+  db.exec('SAVEPOINT feishu_members');
+  try {
+   for (const x of r.data.items) if (x.member_id && x.name) save.run(c.appId,x.member_id,x.name,seen);
+   db.exec('RELEASE feishu_members');
+  } catch (e) {
+   db.exec('ROLLBACK TO feishu_members; RELEASE feishu_members');
+   throw e;
+  }
+  if (!r.data.has_more || !r.data.page_token || pageToken===r.data.page_token) break;
+  pageToken = r.data.page_token;
+ }
 }
 function larkClient(c: any) {
  const key = c.appId + ':' + hash(String(c.appSecret));
  let client = clients.get(key);
  if (!client) {
+  const lark = loadLark();
   client = new lark.Client({appId: c.appId, appSecret: c.appSecret, loggerLevel: lark.LoggerLevel.error});
   clients.set(key, client);
  }
@@ -143,20 +168,26 @@ async function sendFeishu(c: any, origin: any, o: any, files: {path: string, nam
  // Only om_… message IDs can be replied to; omt_… is a thread_id and Feishu rejects it with 400 99992354.
  const replyable = !!replyMessageId && !replyMessageId.startsWith('omt_');
  const reply = replyable && (inThread || !origin.chatId || !(await hasTopic()));
- const createDirect = (payload: any) => client.im.message.create({
-  params: {receive_id_type: origin.chatId ? 'chat_id' : 'open_id'},
-  data: {...payload, receive_id: origin.chatId || origin.openId},
- });
+ const target = origin.chatId ? 'chat:'+origin.chatId : 'user:'+origin.openId;
+ const createDirect = async (payload: any) => {
+  await sendSlot(target);
+  return client.im.message.create({
+   params: {receive_id_type: origin.chatId ? 'chat_id' : 'open_id'},
+   data: {...payload, receive_id: origin.chatId || origin.openId},
+  });
+ };
  // For a fresh group post, anchor follow-up chunks and attachments under the first sent message's thread
  // so one reply never splits into separate topics.
  const shouldAnchorGroup = !reply && !origin.isPrivate && !!origin.chatId;
  let anchorMessageId: string | null = null;
  let anchorThreadId: string | null = null;
- const post = (payload: any): Promise<any> => {
+ const post = async (payload: any): Promise<any> => {
   if (reply && replyMessageId) {
+   await sendSlot(target);
    return client.im.message.reply({path: {message_id: replyMessageId}, data: {...payload, reply_in_thread: inThread}});
   }
   if (anchorMessageId) {
+   await sendSlot(target);
    return client.im.message.reply({path: {message_id: anchorMessageId}, data: {...payload, reply_in_thread: true}});
   }
   return createDirect(payload);
@@ -175,7 +206,7 @@ async function sendFeishu(c: any, origin: any, o: any, files: {path: string, nam
    // An HTTP 4xx (not 429) is the platform's answer; no response, 5xx and rate limits are not.
    const st = e?.response?.status, d = e?.response?.data;
    // If the target message is gone or invalid, send directly to the chat instead of dropping the message.
-   if (st && st < 500 && canFallback(d)) {
+   if (st && st < 500 && st !== 429 && !RATE_LIMITED.has(d?.code) && canFallback(d)) {
     return createDirect(payload).catch((e2: any) => {
      const st2 = e2?.response?.status, d2 = e2?.response?.data;
      if (st2 && st2 < 500 && st2 !== 429 && !RATE_LIMITED.has(d2?.code)) throw refused(tr('Feishu rejected the request (HTTP {status}): ','飞书拒绝（HTTP {status}）：',{status:st2+(d2?.code?' '+d2.code:'')})+String(d2?.msg||e2?.message||'').slice(0,200));
@@ -185,7 +216,7 @@ async function sendFeishu(c: any, origin: any, o: any, files: {path: string, nam
    if (st && st < 500 && st !== 429 && !RATE_LIMITED.has(d?.code)) throw refused(tr('Feishu rejected the request (HTTP {status}): ','飞书拒绝（HTTP {status}）：',{status:st+(d?.code?' '+d.code:'')})+String(d?.msg||e?.message||'').slice(0,200));
    throw e;
   });
-  if (r.code !== 0 && canFallback(r)) {
+  if (r.code !== 0 && !RATE_LIMITED.has(r.code) && canFallback(r)) {
    return unwrap(await createDirect(payload).catch((e2: any) => {
     const st2 = e2?.response?.status, d2 = e2?.response?.data;
     if (st2 && st2 < 500 && st2 !== 429 && !RATE_LIMITED.has(d2?.code)) throw refused(tr('Feishu rejected the request (HTTP {status}): ','飞书拒绝（HTTP {status}）：',{status:st2+(d2?.code?' '+d2.code:'')})+String(d2?.msg||e2?.message||'').slice(0,200));
@@ -308,6 +339,7 @@ export default defineChannel({
    }
   };
   await lookup(LOOKUP_TRIES);
+  const lark = loadLark();
   const ws = new lark.WSClient({appId: c.appId, appSecret: c.appSecret, loggerLevel: lark.LoggerLevel.error});
   let botEvents = 0;
 

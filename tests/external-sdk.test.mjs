@@ -1,7 +1,7 @@
 import {after, test} from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, symlinkSync} from 'node:fs';
+import {existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, symlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {randomBytes} from 'node:crypto';
 import {join,resolve} from 'node:path';
@@ -45,7 +45,9 @@ test('external checkout → typecheck → same SDK registry → restricted route
  assert.deepEqual(JSON.parse(readFileSync(join(dest,'package.json'),'utf8')).engines,hostPackage.engines);
  for(const dep of ['@types','fastify','react','zod']) symlinkSync(join(process.cwd(),'node_modules',dep),join(modules,dep),'dir');
  writeFileSync(join(portal,'card-test.ts'),`
-  import {enqueue,closeCards,supportsCard,decisions,hookOrigin,type Actor,type DecisionInput,type ExtensionMcpServer,type ExtensionTool,type SdkFeature} from '@herald/sdk';
+  import {enqueue,closeCards,supportsCard} from '@herald/sdk/messaging';
+  import {decisions,type DecisionInput} from '@herald/sdk/tasks';
+  import {hookOrigin,type Actor,type ExtensionMcpServer,type ExtensionTool,type SdkFeature} from '@herald/sdk';
   export const required: SdkFeature[] = ['web.chat-aside','channel.supersede','channel.close','hooks.tools','team.decisions','mcp.sources','web.conditional-slots'];
   export const hook = hookOrigin('desk',{id:'sender'},'event','west');
   export const server:ExtensionMcpServer = {name:'docs',command:'node',audience:['member'],sources:['hook:desk:west']};
@@ -188,4 +190,90 @@ test('external host harness is discovered and its driver can resolve the lightwe
   {encoding:'utf8',cwd:directory}),/driver initialized/);
  const bundle=await build({logLevel:'error',build:{write:false,minify:false}});
  assert.ok(bundle.output.some(chunk=>chunk.type==='chunk' && chunk.code.includes('External driver settings')));
+});
+
+test('installed toolkit scaffolds, checks, tests and builds an extension outside the host',async()=>{
+ const dir=join(root,'toolkit');
+ const dev=join(dir,'node_modules','@herald','dev');
+ const version=JSON.parse(readFileSync('package.json','utf8')).version;
+ sdk('pack',dir);
+ mkdirSync(dev,{recursive:true});
+ execFileSync('tar',['-xzf',join(dir,'herald-dev-'+version+'.tgz'),'-C',dev,'--strip-components=1']);
+ // Supply only the declared package dependencies, with no host source checkout.
+ const pkg=JSON.parse(readFileSync(join(dev,'package.json'),'utf8'));
+ assert.equal(pkg.name,'@herald/dev');
+ for(const id of Object.keys(pkg.dependencies)){
+  if(id.startsWith('@'))mkdirSync(join(dir,'node_modules',id.split('/')[0]),{recursive:true});
+  symlinkSync(resolve('node_modules',id),join(dir,'node_modules',id),'dir');
+ }
+ const cli=join(dev,pkg.bin['herald-dev']);
+ const run=(...args)=>execFileSync(process.execPath,[cli,...args],{cwd:dir,encoding:'utf8',stdio:'pipe'});
+ assert.equal(JSON.parse(run('doctor')).mode,'standalone');
+ assert.deepEqual(JSON.parse(run('features')),JSON.parse(sdk('features')));
+ const source=join(dir,'packages','reader');
+ run('init',source);
+ writeFileSync(join(source,'subpaths.ts'),`
+  import {teamTasks,decisions} from '@herald/sdk/tasks';
+  import {closeCards} from '@herald/sdk/messaging';
+  export const actions={teamTasks,decisions,closeCards};
+ `);
+ writeFileSync(join(source,'tests','fixture.test.mjs'),`
+  import {test} from 'node:test';
+  import assert from 'node:assert/strict';
+  import {fixtureActor,withTestInstance} from '@herald/dev/testing';
+  import {existsSync} from 'node:fs';
+  test('fixture',async()=>{
+   const actor=fixtureActor({spaces:['library']});
+   assert.equal(actor.isOwner,false);
+   assert.deepEqual(actor.spaces,['library']);
+   const nested=await withTestInstance(env=>{
+    assert.notEqual(env.HERALD_KEY,process.env.HERALD_KEY);
+    assert.ok(existsSync(env.HERALD_KEY));
+    return env.HERALD_KEY;
+   });
+   assert.ok(!existsSync(nested));
+  });
+ `);
+ assert.match(run('check',source),/SDK check: OK/);
+ run('test',source);
+ const manifestFile=join(source,'extension.json');
+ const manifest=JSON.parse(readFileSync(manifestFile,'utf8'));
+ for(const path of ['library','skills/guide','companion','assets'])mkdirSync(join(source,path),{recursive:true});
+ const resources=['library/overview.md','skills/guide/SKILL.md','companion/tool.py'];
+ for(const path of [...resources,'library/private.md','library/.draft.md','library/test-notes.md','assets/.env','companion/other.py']){
+  writeFileSync(join(source,path),path);
+ }
+ symlinkSync(join(source,'companion'),join(source,'assets/link'),'dir');
+ symlinkSync(join(source,'library/overview.md'),join(source,'assets/link.md'));
+ for(const path of ['../reader/library/overview.md','companion/../library/overview.md','assets/.env','assets/link.md',
+  'assets/link/tool.py','library/private.md','library/test-notes.md','assets/.git/config','assets/unknown.py']){
+  writeFileSync(manifestFile,JSON.stringify({...manifest,assets:[path]}));
+  assert.throws(()=>run('build',source),err=>err.status!==0);
+ }
+ writeFileSync(manifestFile,JSON.stringify({...manifest,assets:['companion/tool.py']}));
+ run('build',source);
+ const built=join(source,'dist','reader');
+ for(const path of resources)assert.equal(readFileSync(join(built,path),'utf8'),path);
+ for(const path of ['assets','library/private.md','library/.draft.md','library/test-notes.md','companion/other.py','tests']) {
+  assert.equal(existsSync(join(built,path)),false);
+ }
+ assert.match(readFileSync(join(built,'web/index.mjs'),'utf8'),/@herald\/sdk\/web/);
+ const {readExtension}=await import('../core/extension-loader.ts');
+ assert.throws(()=>run('test',built),err=>err.status!==0);
+ const compiled=await readExtension(built);
+ assert.equal(compiled.name,'reader');
+ // One compiler invocation must still keep ambient globals per project.
+ const second=join(dir,'packages','second');
+ run('init',second);
+ writeFileSync(join(source,'helper.d.ts'),'declare const accidental: string;');
+ writeFileSync(join(second,'accidental.ts'),'export const leak = accidental;');
+ assert.throws(()=>run('check',join(dir,'packages')),err=>String(err.stdout).includes('accidental'));
+ rmSync(join(second,'accidental.ts'));
+ assert.match(run('check',join(dir,'packages')),/SDK check: OK \(2\)/);
+ writeFileSync(join(second,'extension.json'),JSON.stringify({name:'second',description:'x',version:'1.0.0',requiresSdk:['future.feature']}));
+ for(const [locale,message] of [['en','Missing SDK features'],['zh-CN','当前宿主缺少 SDK 接口']]){
+  assert.throws(()=>execFileSync(process.execPath,[cli,'check',second],{
+   cwd:dir,env:{...process.env,HERALD_LANG:locale},stdio:'pipe',
+  }),err=>String(err.stderr).includes(message));
+ }
 });

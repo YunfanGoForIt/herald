@@ -8,7 +8,9 @@ import {t, localeForUser, withLocale} from '../i18n/server.ts';
 import {db, now, event} from '../store.ts';
 import {useGrant} from './grants.ts';
 import {waitForWriteApproval} from '../tasks/operations.ts';
-import {AGENT, OWNER} from '../profile.mjs';
+import {decisionNotice} from '../conversation/decision-notice.ts';
+import type {RichMessage} from '../channel.ts';
+import {OWNER} from '../profile.mjs';
 import {randomBytes, createHash} from 'node:crypto';
 
 db.exec(`CREATE TABLE IF NOT EXISTS op_approvals(id TEXT PRIMARY KEY,task_id TEXT NOT NULL,tool TEXT NOT NULL,fingerprint TEXT NOT NULL,
@@ -27,11 +29,11 @@ db.prepare(`UPDATE op_approvals SET status='closed',decided=?,note='任务已停
 
 // Pre-execution denials are safe to retry after authorization.
 const fail = (m: string, c = 403) => Object.assign(new Error(m), {statusCode: c, retrySafe: true});
-let notify: (text: string, ref: string, taskId: string) => void = () => {};
+let notify: (text: string, ref: string, taskId: string, rich: RichMessage) => void = () => {};
 /** Wired by the runtime: how an approval request reaches the owner (his private chat). */
 /** Cuts a text shown for approval, saying how much was left out: what is approved is the whole operation, not the visible part. */
 export const clip = (s: string, n: number) => s.length <= n ? s : s.slice(0,n)+t('… ({count} more characters)','…（另有 {count} 字未显示）',{count:s.length-n});
-export function onApprovalRequest(f: (text: string, ref: string, taskId: string) => void) { notify = f; }
+export function onApprovalRequest(f: (text: string, ref: string, taskId: string, rich: RichMessage) => void) { notify = f; }
 
 export const fingerprint = (x: any) => createHash('sha256').update(JSON.stringify(x)).digest('hex').slice(0, 32);
 
@@ -67,10 +69,11 @@ async function waitForDecision(task: any, tool: string, fp: string, summary: str
   const id = randomBytes(3).toString('hex');
   db.prepare("INSERT INTO op_approvals(id,task_id,tool,fingerprint,summary,status,created) VALUES(?,?,?,?,?,'pending',?)").run(id, task.id, tool, fp, clip(summary, 1500), now());
   event('approval', t('Awaiting owner approval ({id}): {summary}','等待本人批准（{id}）：{summary}',{id,summary:summary.slice(0,200)}), task.space_id, task.id);
-  withLocale(localeForUser('owner'),()=>notify(t(
-   '{agent} needs your approval for “{task}”.\n{summary}\n\nReply “approve {id}” or “reject {id}”.',
-   '{agent} 想执行一项需要你批准的操作（任务「{task}」）：\n{summary}\n\n回复「批准 {id}」或「拒绝 {id}」。',
-   {agent:AGENT,task:String(task.title||'').slice(0,40),summary:clip(summary,1500),id}), id, task.id));
+  withLocale(localeForUser('owner'),()=>{
+   const {body,rich}=decisionNotice({kind:'opapproval',taskId:task.id,ref:id,
+    source:String(task.title || tool),text:clip(summary,1500)});
+   notify(body,id,task.id,rich);
+  });
   row = {id, status: 'pending'};
  }
  const until = Date.now() + waitMs;

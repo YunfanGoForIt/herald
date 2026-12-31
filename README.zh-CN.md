@@ -58,7 +58,7 @@ pnpm start                                            # = node core/main.ts；�
 
 ## 独立扩展开发
 
-运行 `node scripts/sdk.mjs init ../team-portal` 创建带本地 SDK 类型包的示例项目。用 `node scripts/sdk.mjs check ../team-portal` 检查清单与类型。参见[扩展开发指南](docs/zh/extensions.md)和 [v0.2.2 发布附件](https://github.com/jgwy/herald/releases/tag/v0.2.2)。
+运行 `node scripts/sdk.mjs init ../team-portal` 创建带本地 SDK 类型包的示例项目。用 `node scripts/sdk.mjs check ../team-portal` 检查清单与类型。参见[扩展开发指南](docs/zh/extensions.md)和 [最新发布附件](https://github.com/jgwy/herald/releases/latest)。
 
 运行 `node scripts/sdk.mjs features` 查看宿主提供的接口。在 `extension.json` 的 `requiresSdk` 中声明扩展所需的能力。独立渠道可用 `node scripts/sdk.mjs check-channel <目录>` 检查，再通过 `HERALD_CHANNELS` 加载。[技能评审](examples/example-skill-review/README.md)和[实例协作](examples/example-fleet/README.md)是按需启用的独立扩展。
 
@@ -83,7 +83,7 @@ pnpm start                                            # = node core/main.ts；�
 
 ## 状态
 
-Herald **0.2.2** 仍处于早期，接口、SDK 和数据库结构可能在次版本升级时发生变化。
+Herald **0.2.3** 仍处于早期，接口、SDK 和数据库结构可能在次版本升级时发生变化。
 
 ## 安全
 
@@ -102,13 +102,13 @@ Herald 由东南大学的 **Zhengming Zhang**（[montyzhang.com](https://montyzh
   author  = {Zhang, Zhengming},
   title   = {Herald: A Self-Hosted AI Agent Platform},
   year    = {2026},
-  version = {0.2.2},
+  version = {0.2.3},
   url     = {https://github.com/jgwy/herald},
   license = {AGPL-3.0-only}
 }
 ```
 
-> Zhang, Z. (2026). *Herald: A self-hosted AI agent platform* (Version 0.2.2) [Computer software]. https://github.com/jgwy/herald
+> Zhang, Z. (2026). *Herald: A self-hosted AI agent platform* (Version 0.2.3) [Computer software]. https://github.com/jgwy/herald
 
 ## 许可证
 

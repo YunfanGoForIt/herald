@@ -81,7 +81,7 @@ export async function distill(sessionKey: string, space: string, last: string, w
  if (sessionContainsTest(sessionKey)) return false;
  // Private transcripts must stay outside the shared knowledge library.
  const privateSession = db.prepare(`SELECT 1 FROM tasks WHERE session_key=? AND
-  (json_extract(origin,'$.ownerAnswerId') IS NOT NULL OR
+  (json_extract(origin,'$.connectionGrantId') IS NOT NULL OR json_extract(origin,'$.ownerAnswerId') IS NOT NULL OR
    (json_extract(origin,'$.answeredByOwner') AND prompt LIKE '本人回复了你此前提出的问题。%') OR
    json_extract(origin,'$.platform')='web' OR
    (json_extract(origin,'$.teamAdmission') IS NOT NULL AND json_extract(origin,'$.isPrivate')=1) OR

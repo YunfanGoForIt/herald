@@ -1,5 +1,6 @@
 import {withLocale,t as tr,taskLanguages} from '../i18n/server.ts';
 import {teamContext} from '../team/context.ts';
+import {requireConnection} from '../access/connections.ts';
 import {requireCurrentMembership} from '../team/policy.ts';
 import {effectiveTask} from '../access/authority.ts';
 // Starting one task: pick the harness, build its container and input, claim the task and launch the executor (on the
@@ -21,7 +22,7 @@ import {join, resolve} from 'node:path';
 import {kbMounts, kbOverview} from '../knowledge/kb.ts';
 import {scopedWorkspace, sessionKeyOf, workspaceOf} from '../container/files.ts';
 import {preloadAttachments} from '../conversation/attachments.ts';
-import {ownerWriteProxy} from '../container/egress.ts';
+import {taskProxy} from '../container/egress.ts';
 import {OWN_TOOLS_MOUNT, ownToolsDir} from '../broker/owntools.ts';
 import {randomBytes} from 'node:crypto';
 import {prepareSkills, releaseSkills} from '../knowledge/skills.ts';
@@ -38,9 +39,18 @@ import {INPUT_FILE, TASK_LABEL, driverExited, watchContainer, writeTaskInput} fr
 import {freshenColdSession, prepareSessionHome} from './session-home.ts';
 import {depCacheArgs} from './dep-cache.ts';
 const START_COOLDOWN_MS=30000;
-export async function startTask(space:string,t:any){
+export function deploymentPrompt(task:import('../extension-types.ts').PromptTask,scoped:boolean,guest:boolean) {
+ if (scoped) return {extensionTurn:'',persona:'',extensionSystem:'',extensionPrivacy:'',guestBase:''};
+ return {
+  extensionTurn:promptText('turn',task),persona:persona(),
+  extensionSystem:promptText(guest?'guest':'system',task),
+  extensionPrivacy:guest?'':promptText('privacy',task),guestBase:guest?guestBase(task):'',
+ };
+}
+
+export async function startTask(space:string,t:any,leaseValid?:()=>boolean){
  running.set(t.id,{starting:true,taskId:t.id,sessionKey:sessionKeyOf(t),space,background:t.mode==='distill'});
- const started=await startTaskInner(space,t).finally(()=>{if(running.get(t.id)?.starting)running.delete(t.id);});
+ const started=await startTaskInner(space,t,leaseValid).finally(()=>{if(running.get(t.id)?.starting)running.delete(t.id);});
  // Not started: a slot is free again; if the task is still queued (e.g. the worker image is not ready) it rests 30 s.
  if(!started){
   const status=(db.prepare('SELECT status FROM tasks WHERE id=?').get(t.id) as any)?.status;
@@ -50,19 +60,20 @@ export async function startTask(space:string,t:any){
  return started;
 }
 
-export async function startTaskInner(space:string,t:any){
+export async function startTaskInner(space:string,t:any,leaseValid?:()=>boolean){
  const task=effectiveTask(t);
  const {locale,replyLocale}=taskLanguages(task);
- return withLocale(locale,()=>startLocalized(space,task,locale,replyLocale));
+ return withLocale(locale,()=>startLocalized(space,task,locale,replyLocale,leaseValid));
 }
 
-async function startLocalized(space:string,t:any,locale:import('../i18n/shared.ts').Locale,replyLocale?:import('../i18n/shared.ts').Locale){
+async function startLocalized(space:string,t:any,locale:import('../i18n/shared.ts').Locale,replyLocale?:import('../i18n/shared.ts').Locale,leaseValid?:()=>boolean){
 
  const origin=JSON.parse(t.origin);
- const memberRequest=origin.platform==='web'||origin.teamAdmission||origin.teamUserId||origin.globalGroup;
+ const memberRequest=origin.connectionGrantId!==undefined||origin.platform==='web'||origin.teamAdmission||origin.teamUserId||origin.globalGroup;
  function admitted(){
   if(!memberRequest)return true;
   try{
+   requireConnection(t,origin);
    requireCurrentMembership(t,origin);
    if(origin.platform==='web')requireWebTaskAccess(t,origin);
    return true;
@@ -97,7 +108,7 @@ async function startLocalized(space:string,t:any,locale:import('../i18n/shared.t
  const attempt=t.attempts+1,token=randomBytes(32).toString('base64url');
  const name=origin.cli?`${instance.prefix}-${t.id}-${attempt}`:`${instance.prefix}-${t.id}`;
  let cliTimer:NodeJS.Timeout|undefined;
- freshenColdSession(t);
+ if(!origin.connectionGrantId)freshenColdSession(t);
  const sessionKey=sessionKeyOf(t);
  const sessionScope=pick.binding?'profile-'+pick.binding:undefined;
  const ownerSession=space==='private'&&origin.platform!=='web'&&(origin.isPrivate||isDashboardOwner(origin));
@@ -131,17 +142,17 @@ async function startLocalized(space:string,t:any,locale:import('../i18n/shared.t
    '--oom-score-adj','500','--tmpfs','/tmp:rw,nosuid,size=512m',
    // All web access goes through the read-only egress proxy (allow-listed sites; intranet hosts via the intranet proxy); the broker stays direct.
    // The owner's own authorised work may get the owner-write proxy instead (profile.network.ownerWrite, egress.ts).
-   ...egressArgs(guest,await ownerWriteProxy(t,name)),
+   ...egressArgs(guest,await taskProxy(t,name)),
    // The deployment profile (owner, time zone, …) for the rules and tools inside the container.
-   '-e',`HERALD_PROFILE=${profileEnv(locale,replyLocale).HERALD_PROFILE}`,'-e',`TZ=${TZ}`,...scratch,
+   '-e',`HERALD_PROFILE=${profileEnv(locale,replyLocale,!!origin.connectionGrantId).HERALD_PROFILE}`,'-e',`TZ=${TZ}`,...scratch,
    // Package caches shared within the space's pool (dep-cache.ts), after the work scratch's cache variables.
-   ...depCacheArgs(space),
+   ...(origin.connectionGrantId?[]:depCacheArgs(space)),
    // Repos cloned by the git helper (uid 10003) live in the session; trust them for the agent's own git commands.
    // GIT_CONFIG_PARAMETERS, not GIT_CONFIG_COUNT/KEY_0/VALUE_0: some executors' shells drop env names matching /KEY|TOKEN|…/, which
    // can leave COUNT=1 without KEY_0, and git then fails with "missing config key GIT_CONFIG_KEY_0".
    '-e',`GIT_CONFIG_PARAMETERS='safe.directory'='*'`,
    // Shared command-line tools installed on the host (extensions' CLIs), read-only.
-   ...(existsSync(join(root,'tools'))
+   ...(!origin.connectionGrantId&&existsSync(join(root,'tools'))
     ?['-v',`${join(root,'tools')}:/opt/tools:ro`]
     :[]),
    '-v',`${workspace}:/workspace:${t.mode==='work'?'rw':'ro'}`,
@@ -149,7 +160,7 @@ async function startLocalized(space:string,t:any,locale:import('../i18n/shared.t
    // Tools Herald wrote for itself in this space (broker/owntools.ts), read-only.
    ...(ownToolsDir(t)?['-v',`${ownToolsDir(t)}:${OWN_TOOLS_MOUNT}:ro`]:[]),
   ];
-  const skills=prepareSkills(t,attempt);
+  const skills=origin.connectionGrantId?{catalog:[],args:[]}:prepareSkills(t,attempt);
   args.push(...skills.args);
   const extra=containerExtras(t,executor);
   for(const [host,target,mode] of extra.mounts)args.push('-v',`${host}:${target}:${mode}`);
@@ -190,6 +201,7 @@ async function startLocalized(space:string,t:any,locale:import('../i18n/shared.t
   db.prepare('INSERT INTO worker_tokens VALUES(?,?,?,?)').run(hash(token),t.id,space,Date.now()+WORKER_TOKEN_TTL_MS);
   if(h.launch.where==='host'){
    args.push('-d','--entrypoint','sleep',WORKER_IMAGE,'infinity');
+   if(leaseValid && !leaseValid())throw Error('Launch lease expired');
    await exec('docker',args);
   }
   else {
@@ -208,7 +220,7 @@ async function startLocalized(space:string,t:any,locale:import('../i18n/shared.t
    origin.executorAuto?t.execution_tried??null:null,attempt,deadline,now(),now(),now(),t.id,t.attempts);
   if(!claimed.changes){await discard();return false;}
   if(deadline!==null)cliTimer=armCliLimit(t.id,space,attempt,deadline);
-  if(!t.attempts&&t.mode!=='distill')noticeSiblings(t,origin);
+  if(!origin.connectionGrantId&&!t.attempts&&t.mode!=='distill')noticeSiblings(t,origin);
   const images=await preloadAttachments(t,origin,home).catch(error=>{
    if(origin.webImages?.length)throw new Error(tr('Could not load uploaded images. Upload them again.','无法加载本轮上传的图片，请重新上传'),{cause:error});
    return [] as string[];
@@ -228,7 +240,8 @@ async function startLocalized(space:string,t:any,locale:import('../i18n/shared.t
   // Once per conversation (its first turn): resumed turns already have it, and it is up to 25k characters.
   const kept=!h.nativeMemory&&fresh?memoryIndex(memoryDir):'';
   const keptNote=kept?tr('Long-term memory (MEMORY.md, read only)\n{kept}','【你的长期记忆（MEMORY.md，只读）】\n{kept}',{kept}):'';
-  const note=[turnNote({...promptTask,extensionTurn:promptText('turn',promptTask)}),memoryNote(t,fresh),keptNote].filter(Boolean).join('\n\n');
+  const {extensionTurn,...deployment}=deploymentPrompt(promptTask,!!origin.connectionGrantId,guest);
+  const note=[turnNote({...promptTask,extensionTurn}),origin.connectionGrantId?'':memoryNote(t,fresh),keptNote].filter(Boolean).join('\n\n');
   const choice=modelChoice(executor,t,origin,sessionKey,forkFrom,role,pick.profile);
   const runnerOptions=h.input?.(t,space,pick.protocol)||{};
   input={
@@ -243,11 +256,11 @@ async function startLocalized(space:string,t:any,locale:import('../i18n/shared.t
    forkFrom,
    container:name,
    skills:skills.catalog,
-   guides:guideIndex(t),
+   guides:origin.connectionGrantId?[]:guideIndex(t),
    continuity:continuity(t,sessionKey),
    audience:ownerSpoke(t)?'owner':'others',
    chat,
-   rules:ownerRules(origin.configSpace&&space==='private'?origin.configSpace:space,origin.chatId).map((r:any)=>r.text),
+   rules:origin.connectionGrantId?[]:ownerRules(origin.configSpace&&space==='private'?origin.configSpace:space,origin.chatId).map((r:any)=>r.text),
    ownerControl:ownerSpoke(t),
    images,
    prompt:(h.handoff!==false&&!h.hasSession(home,sessionKey,sessionScope)?handoff(t,executor):'')
@@ -261,11 +274,8 @@ async function startLocalized(space:string,t:any,locale:import('../i18n/shared.t
    knowledge,
    idleMinutes:getSetting('preferences').idleCompactMinutes,
    // Deployment and extension text for the rules (policy.mjs runs in the container too, so it gets text, not files).
-   persona:persona(),
-   extensionSystem:promptText(guest?'guest':'system',promptTask),
-   extensionPrivacy:guest?'':promptText('privacy',promptTask),
-   guestBase:guest?guestBase(promptTask):'',
-   webSearch:!!searchProvider(),
+   ...deployment,
+   webSearch:!origin.connectionGrantId&&!!searchProvider(),
   };
   noteSessionRun(sessionKey,{model:input.model,effort:input.effort,role:input.role,harness:executor,profileId:pick.profile?.id??null,providerId:pick.profile?.provider??null});
   // A host harness uses the container only as its shell: prepare /session in it before the driver starts.
@@ -286,6 +296,7 @@ async function startLocalized(space:string,t:any,locale:import('../i18n/shared.t
  if(h.launch.where!=='host'){
   try{
    writeTaskInput(home,input);
+   if(leaseValid && !leaseValid())throw Error('Launch lease expired');
    await exec('docker',args);
   }catch(e:any){
    console.error('[startTask]',t.id,String(e?.message||e).slice(0,300));
@@ -302,7 +313,7 @@ async function startLocalized(space:string,t:any,locale:import('../i18n/shared.t
  }
  const driverArgs = [h.launch.driver];
  if (h.dir !== resolve('harnesses',h.id)) driverArgs.unshift('--import',new URL('../sdk/register.ts',import.meta.url).href);
- const p:any=spawn('/usr/local/bin/node',driverArgs,{detached:true,env:{...process.env,...profileEnv(locale,replyLocale)},stdio:['pipe','pipe','pipe']});
+ const p:any=spawn('/usr/local/bin/node',driverArgs,{detached:true,env:{...process.env,...profileEnv(locale,replyLocale,!!origin.connectionGrantId)},stdio:['pipe','pipe','pipe']});
  p.executor=executor;
  p.taskId=t.id;
  p.attempt=attempt;

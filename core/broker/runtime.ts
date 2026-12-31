@@ -96,7 +96,7 @@ export async function startRuntime(save:any){useSaveDoc(save);if(!getSetting('ep
    return {...payload,...localizeError(payload.error,reply.statusCode)};
   if(!['/shell','/send','/inbox','/schedule','/guide','/knowledge/read','/usage','/tool','/recall','/company-context','/task-history','/web-search','/skills'].includes(String(req.url).split('?')[0])||!payload||typeof payload!=='object'||Array.isArray(payload)||reply.statusCode>=300)return payload;try{const w=worker(req,true);const n=[receiptReminder(w.task),takeNotices(w.task_id)].filter(Boolean).join('\n\n');if(n)return {...payload,notice:n};}catch{}return payload;});
  // Include route and task ID in internal error events for traceability.
- broker.setErrorHandler((e:any,req:any,reply)=>{reply.code(e.statusCode||500).send(e.statusCode?localizeError(e.message,e.statusCode):{error:t('Operation failed.','内部操作失败'),code:'INTERNAL_ERROR'});if(!e.statusCode)event('error',`${String(req.url).split('?')[0]}：${String(e.message).slice(0,300)}`,null,req.livenessTask||null);});
+ broker.setErrorHandler((e:any,req:any,reply)=>{reply.code(e.statusCode||500).send(e.statusCode?{...localizeError(e.message,e.statusCode),...(e.code==='GLOBAL_ACCESS_CHANGED' && {code:e.code})}:{error:t('Operation failed.','内部操作失败'),code:'INTERNAL_ERROR'});if(!e.statusCode)event('error',`${String(req.url).split('?')[0]}：${String(e.message).slice(0,300)}`,null,req.livenessTask||null);});
  // Routes by domain (core/broker/routes/).
  lifecycleRoutes(broker);
  knowledgeRoutes(broker);
@@ -107,7 +107,7 @@ export async function startRuntime(save:any){useSaveDoc(save);if(!getSetting('ep
  mountHarnessBrokerRoutes(broker,{worker});
  await broker.listen({host:BROKER_HOST,port:instance.brokerPort});
  onEnqueue(()=>void deliverOutbox().catch(()=>{}));onApproved(kick);
- onApprovalRequest((text,ref,taskId)=>{enqueue(ownerInboxFor(taskId?db.prepare('SELECT origin FROM tasks WHERE id=?').get(taskId):null),text,{kind:'opapproval',ref,taskId});});
+ onApprovalRequest((text,ref,taskId,rich)=>{enqueue(ownerInboxFor(taskId?db.prepare('SELECT origin FROM tasks WHERE id=?').get(taskId):null),text,{kind:'opapproval',ref,taskId,rich});});
  onApprovedAfterEnd((row,task)=>withLocale(localeForTask(task),()=>void taskCreate(task.space_id,
   t('Approved operation: ','已批准的操作：')+task.title.slice(0,50),approvedOpPrompt(row,task),'work',JSON.parse(task.origin),true,task.session_key,row)
   .catch(e=>event('error',t('Could not start approved operation {id}: {error}','批准后的执行没能开始（{id}）：{error}',{id:row.id,error:String(e.message).slice(0,200)}),task.space_id,task.id))));

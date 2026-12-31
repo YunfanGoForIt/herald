@@ -14,6 +14,7 @@ export const HERALD_VERSION: string = (() => {
 
 // Interface availability is independent of deployment settings and user permissions.
 export const SDK_FEATURES = Object.freeze([
+ 'modules.selection', 'http.client-v1', 'tasks.events', 'connections.scoped',
  'i18n', 'team.context', 'team.tasks', 'team.channel-membership', 'chat.shared',
  'identity.claim', 'identity.invite', 'execution.profiles', 'execution.cache-ttl',
  'harness.replace', 'harness.external', 'harness.driver', 'execution.select-profile', 'execution.usage', 'execution.gemini', 'auth.task-resume',
@@ -92,20 +93,21 @@ export function requireCompatible(manifest: any): string {
 }
 
 /** What a manifest's `herald` field says about this kernel: ok, missing (warn), incompatible or unreadable (refuse). */
-export function heraldRange(manifest: any, version = HERALD_VERSION): {ok: boolean, warn?: string, error?: string, missingSdk?: boolean} {
+export function heraldRange(manifest: any, version = HERALD_VERSION, locale:'en'|'zh-CN'= /* default-locale */ 'en'): {ok: boolean, warn?: string, error?: string, missingSdk?: boolean} {
+ const en = locale==='en';
  const required: unknown = manifest?.requiresSdk;
  if (required !== undefined) {
   if (!Array.isArray(required) || required.some(item => typeof item !== 'string')) {
-   return {ok:false, missingSdk:true, error:'requiresSdk 必须是功能名称数组'};
+   return {ok:false, missingSdk:true, error:en?'requiresSdk must be a list of feature names':'requiresSdk 必须是功能名称数组'};
   }
   const missing = required.filter(id => !supportsSdk(id));
-  if (missing.length) return {ok:false,missingSdk:true,error:'当前宿主缺少 SDK 接口：' + missing.join(', ')};
+  if (missing.length) return {ok:false,missingSdk:true,error:(en?'Missing SDK features: ':'当前宿主缺少 SDK 接口：') + missing.join(', ')};
  }
  const range = manifest?.herald;
- if (range === undefined || range === null || range === '') return {ok: true, warn: `没有写 herald（适配的内核版本范围），按兼容处理；当前内核 ${version}`};
- if (typeof range !== 'string') return {ok: false, error: 'herald 要是版本范围字符串，如 ">=0.6 <1"'};
+ if (range === undefined || range === null || range === '') return {ok: true, warn: en ? `Missing herald version range. Assuming compatibility with ${version}.` : `没有写 herald（适配的内核版本范围），按兼容处理；当前内核 ${version}`};
+ if (typeof range !== 'string') return {ok: false, error: en ? 'Expected a herald version range string' : 'herald 要是版本范围字符串，如 ">=0.6 <1"'};
  const r = satisfies(version, range);
- if (r === null) return {ok: false, error: `herald 版本范围无法解析：${range}`};
- if (!r) return {ok: false, error: `需要内核 ${range}，当前内核是 ${version}`};
+ if (r === null) return {ok: false, error: en ? `Invalid herald range: ${range}` : `herald 版本范围无法解析：${range}`};
+ if (!r) return {ok: false, error: en ? `Required Herald ${range}, found ${version}` : `需要内核 ${range}，当前内核是 ${version}`};
  return {ok: true};
 }

@@ -33,6 +33,7 @@ export function episodeScope(t: any) {
 /** Scopes a task may recall from (search and read). */
 export function recallScopes(t: any): string[] {
  const o = origin(t);
+ if (o.connectionGrantId) return [];
  if (fromHook(o)) return ['shared'];
  if (o.platform === 'web') return [t.space_id];
  if (t.space_id === 'guest') return ['guest'];
@@ -127,7 +128,7 @@ export function recordEpisode(taskId: string) {
  const o = origin(t), result = spokenResult(t);
  const drop = () => dropEpisode(t.id);
  const kept = () => leftTraces(t);
- if (t.mode === 'distill' || o.test || o.sharedThread || o.ownerAnswerId || (t.executor === 'direct' && !kept())) return drop();
+ if (o.connectionGrantId || t.mode === 'distill' || o.test || o.sharedThread || o.ownerAnswerId || (t.executor === 'direct' && !kept())) return drop();
  if (!['complete', 'scheduled', 'blocked', 'cancelled'].includes(t.status)) return;
  if (t.status !== 'blocked' && (!result || SILENT.test(result)) && !kept()) return drop();
  const scope = episodeScope(t);

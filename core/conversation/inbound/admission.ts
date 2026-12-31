@@ -1,3 +1,4 @@
+import {groupQuietUntil} from '../quiet-hours.ts';
 // Inbound message admission helpers: trivial-ack checks, nudge resolution, approval decisions, burst & ambient batching.
 import {t as tr, getLocale, localeForOrigin, withLocale} from '../../i18n/server.ts';
 import {appendFileSync, mkdirSync} from 'node:fs';
@@ -117,7 +118,7 @@ export function budgetDrop(channel: Channel, c: any, m: Inbound, row: any, confi
  const told = db.prepare("SELECT 1 FROM events WHERE kind='collab' AND message IN (?,?) AND created>? LIMIT 1").get(zh,en,since);
  event('collab',tr(en,zh),configSpace);
  markHandled(row.id, 'budget');
- void channel.react?.(c, m.messageId);
+ if (!groupQuietUntil(m)) void channel.react?.(c, m.messageId);
  if (told) return;
  const where = chatContext(c.appId, m.chatId, now()).chatName || m.chatId;
  const ownerLocale=localeForOrigin({ownerDM:true,isPrivate:true},configSpace);

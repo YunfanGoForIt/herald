@@ -105,7 +105,7 @@ export type ChatCommand = {
  ownerOnly?: boolean;
  run: (arg: string, ctx: {space: string; origin: Record<string, any>; sessionBase: string; command: string; isOwner: boolean; m?: Inbound}) => Promise<string | null | void> | string | null | void;
 };
-export type ExtensionManifest = {name: string, version: string, description: string, herald?: string, requiresSdk?: readonly import('./version.ts').SdkFeature[], license?: string, cliTier?: 'friend' | 'owner'};
+export type ExtensionManifest = {name: string, version: string, description: string, herald?: string, assets?: readonly string[], requiresSdk?: readonly import('./version.ts').SdkFeature[], license?: string, cliTier?: 'friend' | 'owner'};
 /** One activation of an extension. The signal aborts before stop, including on a hot swap. */
 export type ExtensionContext = Readonly<{name: string; dir: string; manifest: Readonly<ExtensionManifest>; signal: AbortSignal}>;
 /** A recurring timer managed by the kernel lifecycle (started in startExtensions, cleared in stopExtensions). */

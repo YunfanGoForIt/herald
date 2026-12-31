@@ -4,14 +4,14 @@ import {t as msg, getLocale} from '../../core/i18n/server.ts';
 import {randomBytes} from 'node:crypto';
 import {mkdirSync, writeFileSync, statSync, rmSync} from 'node:fs';
 import {join} from 'node:path';
-import {committedBytes, withQuotaLock} from './quota.ts';
+import {committedBytes, requireSpace, withQuotaLock} from './quota.ts';
 import {db, now, event, publishTaskState, sessionContainsTest} from '../../core/store.ts';
 import {taskCreate, stopTask} from '../../core/tasks/scheduler.ts';
 import {harnessOf, mainHarness} from '../../core/harness.ts';
 import {AGENT, OWNER, localTime} from '../../core/profile.mjs';
 import {cliBusyText, cliPrompt, cliRedact, cliUserInfo} from '../../core/extensions.ts';
 import {tierOf} from '../../core/access/index.ts';
-import {GB, GUEST_FILE_CAP, MB, VISITOR_FILE_CAP, attachmentWorkspace, capOf, checkFileSize, checkRequestLimits, chownToWorker, cliUser, duBytes, ensureWorkspace, fail, inWorkspace, invalidateDuCache, maxActiveOf, requestsActive, requestsToday} from './accounts.ts';
+import {GB, GUEST_FILE_CAP, MB, VISITOR_FILE_CAP, capOf, checkFileSize, checkRequestLimits, chownToWorker, cliUser, duBytes, ensureWorkspace, fail, inWorkspace, invalidateDuCache, maxActiveOf, requestsActive, requestsToday} from './accounts.ts';
 /** Who is asking and what they may expect, by tier. */
 function requestHead(u: any, visitor: boolean) {
  if (u.role === 'owner') return msg(
@@ -48,30 +48,39 @@ const MAX_INLINE_FILES = 20;
 const MAX_UPLOADED_FILES = 50;
 
 /** Files sent inline with the request (base64) land in the requester's workspace under inbox/<tag>/; returns their /workspace paths. */
-function saveInlineFiles(u: any, space: string, tag: string, list: any[]) {
- if (list.length > MAX_INLINE_FILES) throw fail(msg('At most 20 files per request',"每条请求最多附加 20 个文件"), 400);
- const base = attachmentWorkspace(u, u.role === 'owner' ? space : undefined);
- const inbox = join(base, 'inbox');
- const dir = join(inbox, tag);
- mkdirSync(inbox, {recursive: true, mode: 0o770});
- mkdirSync(dir, {mode: 0o770});
- const files: string[] = [];
+function prepareInlineFiles(u:any, list:any[]) {
+ if (list.length>MAX_INLINE_FILES) throw fail(msg('At most 20 files per request','每条请求最多附加 20 个文件'),400);
+ const entries=new Map<string,Buffer>();
+ let bytes=0;
+ for (const f of list) {
+  const name=String(f?.name||'').split(/[\\/]/).pop()!.replace(/[^\w.\-一-龥]/g,'_').slice(0,120);
+  if (!name || name==='.' || name==='..' || typeof f.data!=='string') throw fail(msg('Invalid file','文件无效'),400);
+  if (entries.has(name)) throw fail(msg('Duplicate attachment name: ','附件名称重复：')+name,400);
+  const data=Buffer.from(f.data,'base64');
+  checkFileSize(u,data.length);
+  entries.set(name,data);
+  bytes+=data.length;
+ }
+ return {entries,bytes};
+}
+
+function saveInlineFiles(u:any, space:string, tag:string, entries:Map<string,Buffer>) {
+ const {base,abs:dir}=inWorkspace(u,'inbox/'+tag,false,u.role==='owner'?space:undefined);
+ const inbox=join(base,'inbox');
+ mkdirSync(inbox,{recursive:true,mode:0o770});
+ mkdirSync(dir,{mode:0o770});
  try {
-  for (const f of list) {
-   const name = String(f?.name || '').split(/[\\/]/).pop()!.replace(/[^\w.\-一-龥]/g, '_').slice(0, 120);
-   if (!name || name === '.' || name === '..' || typeof f.data !== 'string') throw fail(msg('Invalid file',"文件无效"), 400);
-   if (files.includes(`/workspace/inbox/${tag}/${name}`)) throw fail(msg('Duplicate attachment name: ',"附件名称重复：") + name, 400);
-   const data = Buffer.from(f.data, 'base64');
-   checkFileSize(u, data.length);
-   writeFileSync(join(dir, name), data, {mode: 0o660});
-   files.push(`/workspace/inbox/${tag}/${name}`);
+  for (const [name,data] of entries) {
+   const path=join(dir,name);
+   writeFileSync(path,data,{mode:0o660,flag:'wx'});
+   chownToWorker(path);
   }
-  const written = files.map(x => join(base, x.slice('/workspace/'.length)));
-  for (const p of [inbox, dir, ...written]) chownToWorker(p);
+  chownToWorker(inbox);
+  chownToWorker(dir);
   invalidateDuCache(base);
-  return {dir, files};
- } catch (err) {
-  rmSync(dir, {recursive: true, force: true});
+  return [...entries.keys()].map(name=>`/workspace/inbox/${tag}/${name}`);
+ } catch(err) {
+  rmSync(dir,{recursive:true,force:true});
   throw err;
  }
 }
@@ -157,37 +166,37 @@ export function requestRoutes(app: any) {
 
   // Uploaded files land in the requester's workspace under inbox/<tag>/.
   const tag = localTime().replace(/[-: ]/g, '').slice(2) + '-' + randomBytes(8).toString('hex');
-  const inline = Array.isArray(b.files) && b.files.length ? saveInlineFiles(u, space, tag, b.files) : null;
-  const files = inline?.files || [];
-  // Files sent beforehand with the resumable upload (herald ask -f uses it for anything large).
-  let workspaceWarn = '';
-  try {
+  const inline=prepareInlineFiles(u,Array.isArray(b.files)?b.files:[]);
+  const files:string[]=[];
+  let workspaceWarn='';
+  const acceptFiles=()=>{
    for (const x of uploaded) {
-    const {abs, rel} = inWorkspace(u, String(x), true, u.role === 'owner' ? space : undefined);
-    const st = statSync(abs);
-    if (!st.isFile()) throw fail(msg('Expected an uploaded file: ',"找不到已上传的文件：") + rel, 400);
-    if (files.includes('/workspace/' + rel)) throw fail(msg('Duplicate attachment: ',"重复的附件：") + rel, 400);
-    checkFileSize(u, st.size);
-    files.push('/workspace/' + rel);
+    const {abs,rel}=inWorkspace(u,String(x),true,u.role==='owner'?space:undefined);
+    const st=statSync(abs);
+    if (!st.isFile()) throw fail(msg('Expected an uploaded file: ','找不到已上传的文件：')+rel,400);
+    if (files.includes('/workspace/'+rel)) throw fail(msg('Duplicate attachment: ','重复的附件：')+rel,400);
+    checkFileSize(u,st.size);
+    files.push('/workspace/'+rel);
    }
-   if (u.role !== 'owner') {
-    const base = ensureWorkspace(u);
-    const used = await withQuotaLock(base, () => committedBytes(base));
-    // Other asks or an account change may have won while du ran. taskCreate inserts
-    // synchronously before its first await, so keep the rest of admission synchronous.
-    u = cliUser(req);
+   if (inline.entries.size) files.unshift(...saveInlineFiles(u,space,tag,inline.entries));
+  };
+  if (u.role==='owner') acceptFiles();
+  else {
+   const base=ensureWorkspace(u);
+   await withQuotaLock(base,async()=>{
+    const used=await committedBytes(base);
+    // A concurrent request or account change may have won while du ran.
+    u=cliUser(req);
     checkRequestLimits(u);
-    const cap = capOf(u);
-    if (used > cap) {
-     throw fail(msg('Your workspace uses {used} GB, over the {cap} GB limit. New requests are paused until the owner cleans it up.','你的工作区已使用 {used} GB，超过 {cap} GB 上限。请联系所有者清理后再提交请求。',{used:(used/GB).toFixed(1),cap:cap/GB}), 507);
+    const cap=capOf(u);
+    requireSpace(used,inline.bytes,cap);
+    acceptFiles();
+    if (used+inline.bytes>cap*0.8) {
+     workspaceWarn=msg('Workspace usage: {used} GiB of {cap} GiB. Use herald files and herald rm to clear old files before reaching the limit.',
+      '工作区已使用 {used} GiB（上限 {cap} GiB），请用 herald files 和 herald rm 清理旧文件，达到上限后会暂停新请求。',
+      {used:((used+inline.bytes)/GB).toFixed(1),cap:cap/GB});
     }
-    if (used > cap * 0.8) {
-     workspaceWarn = msg('Workspace usage: {used} GB of {cap} GB. Use herald files and herald rm to clear old files before reaching the limit.', '工作区已使用 {used} GB（上限 {cap} GB），请用 herald files 和 herald rm 清理旧文件，超限后会暂停新请求。',{used:(used/GB).toFixed(1),cap:cap/GB});
-    }
-   }
-  } catch (err) {
-   if (inline) rmSync(inline.dir, {recursive: true, force: true});
-   throw err;
+   });
   }
 
   const note = String(b.note || '').trim().slice(0, 300);

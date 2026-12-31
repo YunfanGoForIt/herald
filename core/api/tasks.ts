@@ -9,7 +9,7 @@ import {requireRole, requireSpaceAccess, requireTaskAccess} from '../auth/guard.
 import {approveRequest} from '../conversation/owner-commands.ts';
 import {systemMessage} from '../i18n/errors.ts';
 
-import type {FastifyInstance} from 'fastify';
+import type {FastifyInstance, FastifyReply, FastifyRequest} from 'fastify';
 
 export function tasksRoutes(app: FastifyInstance) {
 // ---------------------------------------------------------------------------------------------
@@ -53,36 +53,8 @@ app.get('/api/tasks/:id/timeline', async (req: any, reply) => {
  };
 });
 
-const ACTIONS: Record<string, {from: string[], label: string}> = {
- pause: {from: ['queued', 'scheduled', 'running', 'blocked'], label: '已暂停'},
- cancel: {from: ['queued', 'scheduled', 'running', 'blocked', 'awaiting_approval', 'paused'], label: '已取消'},
- approve: {from: ['awaiting_approval', 'blocked', 'paused'], label: '已批准'},
- resume: {from: ['blocked', 'paused'], label: '继续执行'},
-};
-
-app.post('/api/tasks/:id/:action', async (req: any, reply) => {
- const {id, action} = req.params;
- const rule = ACTIONS[action];
- if (!Object.hasOwn(ACTIONS, action)) return reply.code(400).send({error: '未知操作'});
- const t: any = db.prepare('SELECT * FROM tasks WHERE id=?').get(id);
- if (!t) return reply.code(404).send({error: '任务不存在'});
- requireTaskAccess(req, t, 'write');
- if (action === 'approve') requireRole(req, ['owner']);
- if (action === 'resume' && (!t.approved || t.status === 'awaiting_approval')) {
-  return reply.code(403).send({error: '任务需要本人先批准'});
- }
- if (!rule.from.includes(t.status)) return reply.code(409).send({error: '当前状态不能执行此操作'});
- if (action === 'pause' || action === 'cancel') {
-  db.prepare('UPDATE tasks SET status=?,updated=? WHERE id=?').run(action === 'pause' ? 'paused' : 'cancelled', now(), id);
-  await stopTask(id);
- } else {
-  if (action === 'approve') approveRequest(id, req.actor.userId);
-  else db.prepare("UPDATE tasks SET status='queued',error='',updated=? WHERE id=?").run(now(), id);
-  await spaceInit(t.space_id);
- }
- event('task', `任务${rule.label}`, t.space_id, id);
- return {ok: true};
-});
+app.post<{Params:{id:string,action:string}}>('/api/tasks/:id/:action', async (req,reply)=>
+ taskAction(req,reply,req.params.id,req.params.action));
 
 app.post('/api/questions/:id/answer', async (req: any, reply) => {
  requireRole(req, ['owner']);
@@ -96,4 +68,34 @@ app.post('/api/questions/:id/answer', async (req: any, reply) => {
  return {ok: true};
 });
 
+}
+
+const ACTIONS: Record<string, {from: string[], label: string}> = {
+ pause: {from: ['queued', 'scheduled', 'running', 'blocked'], label: '已暂停'},
+ cancel: {from: ['queued', 'scheduled', 'running', 'blocked', 'awaiting_approval', 'paused'], label: '已取消'},
+ approve: {from: ['awaiting_approval', 'blocked', 'paused'], label: '已批准'},
+ resume: {from: ['blocked', 'paused'], label: '继续执行'},
+};
+
+export async function taskAction(req:FastifyRequest,reply:FastifyReply,id:string,action:string) {
+ const rule = ACTIONS[action];
+ if (!Object.hasOwn(ACTIONS, action)) return reply.code(400).send({error: '未知操作'});
+ const t: any = db.prepare('SELECT * FROM tasks WHERE id=?').get(id);
+ if (!t) return reply.code(404).send({error: '任务不存在'});
+ requireTaskAccess(req, t, 'write');
+ const owner = action === 'approve' ? requireRole(req, ['owner']) : null;
+ if (action === 'resume' && (!t.approved || t.status === 'awaiting_approval')) {
+  return reply.code(403).send({error: '任务需要本人先批准'});
+ }
+ if (!rule.from.includes(t.status)) return reply.code(409).send({error: '当前状态不能执行此操作'});
+ if (action === 'pause' || action === 'cancel') {
+  db.prepare('UPDATE tasks SET status=?,updated=? WHERE id=?').run(action === 'pause' ? 'paused' : 'cancelled', now(), id);
+  await stopTask(id);
+ } else {
+  if (owner) approveRequest(id, owner.userId);
+  else db.prepare("UPDATE tasks SET status='queued',error='',updated=? WHERE id=?").run(now(), id);
+  await spaceInit(t.space_id);
+ }
+ event('task', `任务${rule.label}`, t.space_id, id);
+ return {ok: true};
 }

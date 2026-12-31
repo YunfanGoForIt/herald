@@ -51,7 +51,7 @@ fi
 [ -n "$lint" ] && report "SDK lint" "$lint"
 
 shopt -s nullglob
-mjs_files=(scripts/sdk.mjs deploy/*.mjs core/*.mjs core/*/*.mjs channels/*/*.mjs mcp/*.mjs prompts/*.mjs image/*.mjs extensions/*/cli.mjs extensions/*/cli.owner.mjs harnesses/*/*.mjs)
+mjs_files=(scripts/*.mjs scripts/client/*.mjs deploy/*.mjs core/*.mjs core/*/*.mjs channels/*/*.mjs mcp/*.mjs prompts/*.mjs image/*.mjs extensions/*/cli.mjs extensions/*/cli.owner.mjs harnesses/*/*.mjs)
 shopt -u nullglob
 mjs_err=""
 for f in "${mjs_files[@]}"; do
@@ -75,7 +75,7 @@ shopt -s nullglob
 test_files=(tests/*.test.mjs channels/*/tests/*.test.mjs examples/*/tests/*.test.mjs extensions/*/tests/*.test.mjs harnesses/*/tests/*.test.mjs)
 shopt -u nullglob
 if [ ${#test_files[@]} -gt 0 ]; then
-  if ! t_out=$(node --test --test-reporter=spec "${test_files[@]}" 2>&1); then
+  if ! t_out=$(node --test --test-reporter=spec --test-timeout=90000 "${test_files[@]}" 2>&1); then
     summary=$(printf '%s\n' "$t_out" | grep -E '^not ok|✖|AssertionError|Error:|expected|actual' | head -n 35 || true)
     [ -n "$summary" ] || summary=$(printf '%s\n' "$t_out" | tail -n 35)
     report "node tests" "$summary"

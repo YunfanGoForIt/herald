@@ -60,8 +60,8 @@ export const sceneLabel = (id) => { const s = sceneOf(id); return s?.short || s?
 const pick = (o, keys) => Object.fromEntries(keys.filter(k => o?.[k] !== undefined).map(k => [k, o[k]]));
 export const childProfile = () => ({...pick(profile, ['agent', 'timezone', 'language', 'defaultLocale', 'replyLocale']), owner: pick(profile.owner, ['name', 'nickname', 'aliases']),
  github: pick(profile.github, ['account', 'orgs']), gitlab: pick(profile.gitlab, ['host', 'label', 'note'])});
-export const profileEnv = (locale = profile.defaultLocale, replyLocale = undefined) => ({
- HERALD_PROFILE: JSON.stringify({...childProfile(), defaultLocale:locale, replyLocale}),
+export const profileEnv = (locale = profile.defaultLocale, replyLocale = undefined, scoped = false) => ({
+ HERALD_PROFILE: JSON.stringify({...(scoped ? {agent:{name:AGENT},timezone:{id:TZ},language:locale==='en'?'English':'简体中文'} : childProfile()), defaultLocale:locale, replyLocale}),
 });
 
 /** Offset of the configured zone from UTC at a given moment, in minutes. */

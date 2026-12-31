@@ -39,7 +39,8 @@ const fields = {
  HERALD_EGRESS_IP: c.proxy, HERALD_EGRESS_RW_IP: c.proxyRW,
  HERALD_EGRESS_OWNER_IP: c.proxyOwner, HERALD_EGRESS_GUEST_IP: c.proxyGuest,
 };
-for (const key of ['HERALD_NET_EGRESS', 'HERALD_CA_VOL', 'HERALD_EGRESS_IMAGE', 'HERALD_EGRESS_AUTH_USER']) {
+if (env.HERALD_LOW_MEMORY && !['0','1'].includes(env.HERALD_LOW_MEMORY)) throw Error('HERALD_LOW_MEMORY must be 0 or 1');
+for (const key of ['HERALD_LOW_MEMORY','HERALD_NET_EGRESS', 'HERALD_CA_VOL', 'HERALD_EGRESS_IMAGE', 'HERALD_EGRESS_AUTH_USER']) {
  if (env[key]) fields[key] = env[key];
 }
 for (const [name, value] of Object.entries(fields)) {
@@ -51,7 +52,10 @@ for (const path of [c.app, c.etcDir, c.data, c.key, profile]) {
 if (process.argv[2] === 'unit') {
  const template = readFileSync(new URL('./herald.service', import.meta.url), 'utf8');
  const paths = {'/opt/herald/app': c.app, '/srv/herald': c.data, '/etc/herald/master.key': c.key, '/etc/herald': c.etcDir};
- process.stdout.write(template.replace(/\/opt\/herald\/app|\/srv\/herald|\/etc\/herald\/master\.key|\/etc\/herald/g, path => paths[path]));
+ const unit=env.HERALD_LOW_MEMORY==='1'
+  ? template.replace('ExecStart=/usr/local/bin/node ', 'ExecStart=/usr/local/bin/node --optimize-for-size --max-semi-space-size=2 ')
+  : template;
+ process.stdout.write(unit.replace(/\/opt\/herald\/app|\/srv\/herald|\/etc\/herald\/master\.key|\/etc\/herald/g, path => paths[path]));
 } else {
  for (const [name, value] of Object.entries(fields)) console.log(name + '=' + value);
 }

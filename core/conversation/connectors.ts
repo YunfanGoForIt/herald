@@ -1,3 +1,4 @@
+import {groupQuietUntil} from './quiet-hours.ts';
 import {localeForOrigin,localeForSpace,withLocale,t as tr,translate} from '../i18n/server.ts';
 import {randomUUID} from 'node:crypto';
 import {db, credential, getSetting, setSetting, event, now, collabSettings} from '../store.ts';
@@ -64,7 +65,7 @@ export async function restartConnectors(space: string, kind: string) {
 }
 /** One catch-up pass of every channel that polls. */
 export const pollNow=async()=>{for(const ch of allChannels())if(ch.poll){try{await ch.poll({receive:(space,c,m,x)=>receive(ch,space,c,m,x)});}catch(e:any){event('error',tr('Could not check {channel} group messages: ','{channel} 群消息巡检失败：',{channel:ch.label})+String(e?.message).slice(0,200));}}};
-export async function startConnectors(){const kinds=channelIds();for(const c of db.prepare(`SELECT space_id,kind FROM credentials WHERE kind IN (${kinds.map(()=>'?').join(',')||"''"})`).all(...kinds) as any[])await restartConnectors(c.space_id,c.kind);
+export async function startConnectors(){const kinds=channelIds();if(!kinds.length)return;for(const c of db.prepare(`SELECT space_id,kind FROM credentials WHERE kind IN (${kinds.map(()=>'?').join(',')||"''"})`).all(...kinds) as any[])await restartConnectors(c.space_id,c.kind);
  const tick=()=>{void pollNow().catch(e=>event('error',tr('Could not check group messages: ','群消息巡检失败：')+String(e?.message).slice(0,200))).finally(()=>{setTimeout(tick,collabSettings().pollSeconds*1000).unref();});};setTimeout(tick,15000).unref();}
 // A send with no definite answer (timeout, 5xx, rate limit) is retried after these delays, within RETRY_WINDOW_MS of
 // its first try, on channels where a repeat cannot post twice; a refusal fails at once; anything else stays 'unknown'.
@@ -88,13 +89,10 @@ export function undelivered(o:any,error:string,t:any,refused=false,retryable=fal
   isFailed?'消息发送失败：{error}':'消息投递未确认：{error}',{error:error.slice(0,200)}),t?.space_id||null,o.task_id);
  // Format the private notice for its own recipient, independently of the failed delivery.
  if(['result','message','question'].includes(o.kind)&&!origin.privateOnly&&!origin.ownerDM){
-  queuePrivateBrief(()=>tr('⚠️ {where}: {outcome}. {error}\nTask: {task}\nPreview: {preview}',
-   '⚠️ 一条发往{where}的回复没有{outcome}：{error}\n任务：{task}\n开头：{preview}',{
-    where:origin.isPrivate?tr('Direct message','私聊'):tr('Group reply','群里'),
-    outcome:refused?tr('the platform rejected the message','发出去（平台拒绝）')
-     :retryable?tr('delivery failed','发出去（发送失败）'):tr('delivery could not be confirmed','确认送达'),
-    error:error.slice(0,160), task:o.task_id?String(o.task_id).slice(0,8):tr('none','无'),
-    preview:String(o.body).replace(/\s+/g,' ').slice(0,120),
+  queuePrivateBrief(()=>tr('Delivery {outcome} · Task {task}',
+   '消息{outcome} · 任务 {task}',{
+    outcome:refused?tr('failed (platform rejected the message)','发送失败（平台拒绝）'):retryable?tr('failed','发送失败'):tr('unconfirmed','未确认送达'),
+    task:o.task_id?String(o.task_id).slice(0,8):tr('none','无'),
    }));
  }
 }
@@ -144,6 +142,17 @@ async function deliverOne(o:any,origin:any) {
  const ownerOnly=(t?.space_id==='private'&&origin.isPrivate)||origin.privateOnly;
  if(ownerOnly&&(!isSupervisor(origin.configSpace,origin.platform,c.appId)||!origin.isPrivate||origin.senderId!==c.ownerId||origin.chatId!==c.privateChatId)){blockOutbox(o.id,tr('The destination does not match the private conversation.','私人结果投递边界不匹配'));return;}
  if(origin.ownerDM&&origin.openId!==c.ownerId){blockOutbox(o.id,tr('The recipient does not match the owner.','本人私信对象不匹配'));return;}
+ const resume=groupQuietUntil(origin);
+ if (resume) {
+  // A stale overheard remark or transient progress message should never be replayed at dawn.
+  if (origin.ambient || origin.implicit || o.kind==='progress') {
+   db.prepare("UPDATE outbox SET status='silent',error=? WHERE id=? AND status='pending'")
+    .run(tr('Quiet hours','群聊免打扰'),o.id);
+  } else {
+   db.prepare("UPDATE outbox SET not_before=? WHERE id=? AND status='pending'").run(resume,o.id);
+  }
+  return;
+ }
  // A previous send in the same batch may have retired this preloaded row.
  if (!db.prepare("UPDATE outbox SET status='sending' WHERE id=? AND status='pending'").run(o.id).changes) return;
  let platformId: string | null;

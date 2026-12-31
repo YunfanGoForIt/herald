@@ -34,7 +34,8 @@ export function webHistoryFilter(task: any, column: 'id' | 'task_id') {
    params: [task.space_id, origin.userId],
   };
  }
- if (ownerPrivateSeat(task)) return {sql: '1', params: []};
+ if (ownerPrivateSeat(task)) return {sql: column === 'id' ? "json_extract(origin,'$.connectionGrantId') IS NULL"
+  : "task_id NOT IN (SELECT id FROM tasks WHERE json_extract(origin,'$.connectionGrantId') IS NOT NULL)", params: []};
  if (origin.teamAdmission && origin.isPrivate) {
   if (!origin.teamUserId) return {sql: '0', params: []};
   const own = `space_id=? AND json_extract(origin,'$.teamAdmission') IS NOT NULL AND json_extract(origin,'$.teamUserId')=? AND json_extract(origin,'$.isPrivate')=1
@@ -43,13 +44,14 @@ export function webHistoryFilter(task: any, column: 'id' | 'task_id') {
  }
  if (column === 'id') {
   return {sql: `NOT (json_extract(origin,'$.teamAdmission') IS NOT NULL AND coalesce(json_extract(origin,'$.isPrivate'),0)=1)
-   AND json_extract(origin,'$.webThread') IS NULL AND coalesce(json_extract(origin,'$.platform'),'')!='web'
+   AND json_extract(origin,'$.connectionGrantId') IS NULL AND json_extract(origin,'$.webThread') IS NULL AND coalesce(json_extract(origin,'$.platform'),'')!='web'
    AND json_extract(origin,'$.ownerAnswerId') IS NULL
    AND NOT (coalesce(json_extract(origin,'$.answeredByOwner'),0) AND prompt LIKE '本人回复了你此前提出的问题。%')`, params: []};
  }
  return {
   sql: `task_id NOT IN (
    SELECT id FROM tasks WHERE json_extract(origin,'$.webThread') IS NOT NULL
+   UNION ALL SELECT id FROM tasks WHERE json_extract(origin,'$.connectionGrantId') IS NOT NULL
    UNION ALL SELECT id FROM tasks WHERE json_extract(origin,'$.platform')='web'
    UNION ALL SELECT id FROM tasks WHERE json_extract(origin,'$.teamAdmission') IS NOT NULL AND json_extract(origin,'$.isPrivate')=1
    UNION ALL SELECT id FROM tasks WHERE json_extract(origin,'$.answeredByOwner')=1

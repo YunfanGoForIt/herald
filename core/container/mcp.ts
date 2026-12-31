@@ -542,6 +542,8 @@ export function mcpServersFor(task: any, transports?: readonly McpTransport[]): 
  try { origin = typeof task?.origin === 'string' ? JSON.parse(task.origin) : task?.origin; }
  catch { return []; }
  if (!origin || typeof origin !== 'object' || Array.isArray(origin)) return [];
+ // Managed connections expose broker-checked tools only. Never hand a worker a reusable credential.
+ if (origin.connectionGrantId) return [];
  const context = {...task, origin};
  const request = requestSource(context);
  if (request === 'overheard') return [];

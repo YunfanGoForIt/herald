@@ -3,7 +3,6 @@ import {setWho} from '../observe.ts';
 import {randomBytes, scrypt as scryptCb, timingSafeEqual} from 'node:crypto';
 import {promisify} from 'node:util';
 import * as OTPAuth from 'otpauth';
-import QRCode from 'qrcode';
 import {db, seal, unseal, hash, event, credential, saveCredential, now} from '../store.ts';
 import {defaultLocale, getLocale, t, withLocale} from '../i18n/context.ts';
 import {AGENT, OWNER, TZ, ORG, profile, ownerNameConfigured} from '../profile.mjs';
@@ -133,7 +132,7 @@ export async function authRoutes(app: any) {
   const id = randomBytes(24).toString('base64url');
   pending.set(id, {username, password: await digest(password), secret, setupHash: hash(given.trim()), expires: Date.now() + 10 * 60000});
   reply.setCookie('herald_setup', id, {path: '/api/auth', httpOnly: true, sameSite: 'strict', secure, maxAge: 600});
-  return {qr: await QRCode.toDataURL(otp(secret, username).toString()), secret};
+  return {qr: await (await import('qrcode')).default.toDataURL(otp(secret, username).toString()), secret};
  });
 
  // Step 2: confirm with a TOTP code; creates the admin and returns the recovery codes once.

@@ -10,6 +10,8 @@
 //   copied into a shared folder is useless from any other container;
 // - a grant lives while its task runs (pruned every 30 s); internal/private addresses and cloud metadata stay refused,
 //   every write is logged by the proxy.
+import {t as tr} from '../i18n/context.ts';
+import {idleProxies} from './egress-idle.ts';
 import {instance} from '../instance.ts';
 import {createHash,randomBytes} from 'node:crypto';
 import {chmodSync,existsSync,mkdirSync,readFileSync,renameSync,writeFileSync} from 'node:fs';
@@ -18,6 +20,13 @@ import {join} from 'node:path';
 import {db, event, root} from '../store.ts';
 import {profile} from '../profile.mjs';
 import {authorizedWork, grantCovers, grantWrite, requestSource, taskAuthority, taskOrigin} from '../access/index.ts';
+
+let proxies:ReturnType<typeof idleProxies>|undefined;
+export function manageIdleEgress(busy:()=>boolean) {
+ const timeout=profile.network?.egressIdleSeconds;
+ if (timeout!=null && timeout!==0) proxies=idleProxies(timeout,busy);
+ return ()=>proxies?.close();
+}
 
 export const OWNER_EGRESS=`${instance.proxyOwner}:8080`;
 const DIR=join(root,'egress-owner'),FILE=join(DIR,'grants.json');
@@ -47,7 +56,10 @@ function reachable():Promise<boolean>{
 /** The proxy URL (with this start's credential) for an eligible task, or '' for the normal read-only proxy. */
 export async function ownerWriteProxy(t:any,container=`${instance.prefix}-${t.id}`){
  if(!ownerWriteEligible(t))return '';
- if(!await reachable()){event('egress',`已开启 network.ownerWrite，但写入代理 ${instance.prefix}-egress-owner 未运行（deploy/egress/run.sh），本任务仍用只读代理`,t.space_id,t.id);return '';}
+ if(proxies) {
+  try { await proxies.ensure('owner'); }
+  catch { event('egress',tr('Owner proxy unavailable. Using read-only access.','写入代理暂时不可用，本轮只开放只读访问。'),t.space_id,t.id);return ''; }
+ } else if(!await reachable()){event('egress',`已开启 network.ownerWrite，但写入代理 ${instance.prefix}-egress-owner 未运行（deploy/egress/run.sh），本任务仍用只读代理`,t.space_id,t.id);return '';}
  // Through a grant alone: one use of it per start, within its daily limits and in the brief's list.
  if(!ownerWork(t)){
   try{grantWrite(t,'web','出站写代理（本轮）');}
@@ -66,3 +78,10 @@ function prune(g:Record<string,Grant>){
 setInterval(()=>{try{if(!existsSync(FILE))return;const g=load(),n=Object.keys(g).length,p=prune(g);if(Object.keys(p).length!==n)save(p);}catch{/* Next pass. */}},30e3).unref();
 /** Told to the task (buildPrompt) only when this start really got the owner-write proxy. */
 export const ownerWriteNote=(t:any)=>ownerWriteEligible(t)&&load()[t.id]?'【网络】当前任务的容器经出口代理可以对公网用任何 HTTP 方法（POST/PUT/PATCH/DELETE、websocket），例如测 API key、调 webhook、提交数据；内网和云元数据地址照旧不通，每个写请求都有记录。代理凭据只在本容器、本轮任务内有效，别写进文件或消息。':'';
+
+/** Wait for the chosen policy before creating a sandbox. Never fall back to direct access. */
+export async function taskProxy(t:any,container:string) {
+ const proxy=await ownerWriteProxy(t,container);
+ if (!proxy && proxies) await proxies.ensure('read');
+ return proxy;
+}

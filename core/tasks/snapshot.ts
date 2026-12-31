@@ -57,19 +57,20 @@ function archiveEntries(paths: string[]): string[] {
  return out;
 }
 
-// Database copies are kept for KEEP_DB_COPIES snapshots; file archives only for the latest KEEP_ARCHIVES (pruned before the new one is written).
-function pruneSnapshots(dir: string, name: string) {
- const files = readdirSync(dir).filter(f => f.endsWith('.sqlite')).sort().reverse();
- for (const f of files.slice(KEEP_DB_COPIES)) {
-  unlinkSync(join(dir, f));
-  const archive = join(dir, f.replace(/\.sqlite$/, '.tar.gz'));
-  if (existsSync(archive)) unlinkSync(archive);
+// File backups can be skipped for several nights under disk pressure. Keep
+// their matching database inside the retention budget until a new pair lands.
+export function pruneSnapshots(dir:string,name:string) {
+ const entries=readdirSync(dir);
+ const archives=entries.filter(f=>f.endsWith('.tar.gz') && f!==name+'.tar.gz').sort().reverse();
+ const keep=new Set(archives.slice(0,KEEP_ARCHIVES).map(f=>f.slice(0,-7)+'.sqlite'));
+ keep.add(name+'.sqlite');
+ for (const file of entries.filter(f=>f.endsWith('.sqlite')).sort().reverse()) {
+  if (keep.has(file)) continue;
+  if (keep.size<KEEP_DB_COPIES) keep.add(file);
+  else unlinkSync(join(dir,file));
  }
- for (const f of readdirSync(dir).filter(f => f.endsWith('.tar.gz.partial'))) unlinkSync(join(dir, f));
- // Today's own name never counts as a kept archive: a run cut short by a restart may have left it half-written
- // (pruning would then keep it and delete the good archives). Keep at least the latest good one during write/check.
- const archives = readdirSync(dir).filter(f => f.endsWith('.tar.gz') && f !== name + '.tar.gz').sort().reverse();
- for (const f of archives.slice(Math.max(1, KEEP_ARCHIVES - 1))) unlinkSync(join(dir, f));
+ for (const file of entries.filter(f=>f.endsWith('.tar.gz.partial'))) unlinkSync(join(dir,file));
+ for (const file of archives.slice(KEEP_ARCHIVES)) unlinkSync(join(dir,file));
  return archives;
 }
 

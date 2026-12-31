@@ -251,7 +251,7 @@ test('inline visitor files obey the decoded byte limit, and unknown continuation
  // Exercise the registered handler directly to avoid duplicating a 67 MiB base64 string in JSON.
  const tooLarge = {name:'large.bin',data:'A'.repeat(4 * bytes / 3)};
  await assert.rejects(ask({url,headers,body:{prompt:'test',files:[first,tooLarge]}}),{statusCode:413});
- assert.deepEqual(fs.readdirSync(join(base,'inbox')),[]);
+ assert.equal(fs.existsSync(join(base,'inbox')),false);
  assert.equal(db.prepare("SELECT COUNT(*) n FROM tasks WHERE json_extract(origin,'$.cliUser')='inline'").get().n,0);
 });
 
@@ -334,4 +334,34 @@ test('CLI rejects incomplete attachment sets before upload, stops for paused tas
  for (const mode of ['slow','retry']) assert.match(run(mode,['status','ab123456','-t','0.08'],124),/Timed out/);
  assert.deepEqual(JSON.parse(run('slow',['status','ab123456','--json','-t','0.08'],124)),
   {id:'ab123456', status:'unknown', timedOut:true});
+});
+
+test('a full guest can delete but cannot publish files, resume a partial, or attach data until usage falls',async()=>{
+ const {base,put,headers}=fixture('storage-full');
+ const limit=10*1024**3;
+ for(const role of ['guest','friend']) assert.equal(capOf({role}),limit);
+ assert.equal(capOf({role:'visitor'}),1024**3);
+ // Use a sparse file so the real usage probe sees an over-limit workspace on either platform.
+ fs.writeFileSync(join(base,'existing'),'');
+ fs.truncateSync(join(base,'existing'),limit+1);
+ fs.writeFileSync(join(base,'upload.part'),'abc');
+ const remove=path=>app.inject({method:'DELETE',url:'/api/cli/files?path='+path,headers});
+ assert.equal((await put('new',0,1,Buffer.from('x'))).statusCode,507);
+ assert.equal((await put('empty',0,0,Buffer.alloc(0))).statusCode,507);
+ assert.equal((await put('existing',0,1,Buffer.from('x'))).statusCode,507);
+ assert.equal((await put('upload',3,4,Buffer.from('d'))).statusCode,507);
+ const inline=await app.inject({method:'POST',url:'/api/cli/ask',headers,
+  payload:{prompt:'pending',files:[{name:'tiny',data:'YQ=='}]}});
+ assert.equal(inline.statusCode,507);
+ assert.deepEqual(fs.readdirSync(base).sort(),['existing','upload.part']);
+ assert.equal(fs.statSync(join(base,'existing')).size,limit+1);
+ assert.equal(fs.readFileSync(join(base,'upload.part'),'utf8'),'abc');
+ assert.equal((await app.inject({url:'/api/cli/files',headers})).statusCode,200);
+ assert.equal((await fixture('storage-other').put('new',0,1,Buffer.from('x'))).statusCode,200);
+ assert.equal((await remove('existing')).statusCode,200);
+ assert.equal((await put('upload',3,4,Buffer.from('d'))).statusCode,200);
+ assert.equal(fs.readFileSync(join(base,'upload'),'utf8'),'abcd');
+ const {requireSpace}=await import('../channels/cli/quota.ts');
+ assert.throws(()=>requireSpace(limit,0,limit),{statusCode:507});
+ assert.doesNotThrow(()=>requireSpace(limit-1,1,limit));
 });

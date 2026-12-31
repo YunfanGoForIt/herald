@@ -1,6 +1,6 @@
 {
   "compilerOptions": {
-    "paths": {"@herald/sdk": ["./core/sdk.ts"], "@herald/sdk/driver": ["./core/sdk-base.ts"]},
+    "paths": {"@herald/sdk": ["./core/sdk.ts"], "@herald/sdk/driver": ["./core/sdk-base.ts"], "@herald/sdk/tasks": ["./core/sdk/tasks.ts"], "@herald/sdk/messaging": ["./core/sdk/messaging.ts"]},
     "target": "ES2022",
     "lib": ["ES2023"],
     "module": "NodeNext",

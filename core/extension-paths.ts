@@ -1,5 +1,6 @@
 // Shared by Node and Vite. A deployment may point to a plugin checkout or to its
 // extensions/ directory. Stable ordering matters for hook precedence.
+import {selectedDirs} from './modules.ts';
 import {existsSync, readdirSync} from 'node:fs';
 import {basename, delimiter, join, resolve} from 'node:path';
 
@@ -38,7 +39,7 @@ function components(kind: 'channel'|'harness', internal: string[], extra?: strin
   overrides.delete(id);
  }
  if (overrides.size) throw new Error('Missing replacement '+kind+': '+[...overrides].join(', '));
- return [...local,...external];
+ return selectedDirs(kind === 'channel' ? 'channels' : 'harnesses',[...local,...external]);
 }
 
 export function channelDirs(internal: string[], extra = process.env.HERALD_CHANNELS, replace = process.env.HERALD_REPLACE_CHANNELS) {

@@ -60,7 +60,8 @@ test('a send with no answer is retried on idempotent channels, a refusal fails a
  assert.equal(row(b).status, 'unknown');
  assert.equal(row(b).attempts, 4);
  const notices = () => db.prepare("SELECT body FROM outbox WHERE json_extract(origin,'$.privateOnly')=1").all().map(r => r.body);
- assert.ok(notices().some(x => x.includes('没有确认送达') && x.includes('回复 B')));
+ assert.ok(notices().some(x => x.includes('未确认送达')));
+ assert.ok(notices().every(x => !x.includes('回复 B')));
 
  // Refused: failed at once, no retry.
  mode = 'refused';
@@ -68,7 +69,8 @@ test('a send with no answer is retried on idempotent channels, a refusal fails a
  await deliverOutbox();
  assert.equal(row(c).status, 'failed');
  assert.match(row(c).error, /bot not in chat/);
- assert.ok(notices().some(x => x.includes('平台拒绝') && x.includes('回复 C')));
+ assert.ok(notices().some(x => x.includes('平台拒绝')));
+ assert.ok(notices().every(x => !x.includes('回复 C') && !x.includes('bot not in chat')));
 
  // A channel that might post twice is never retried; neither is a message older than the retry window.
  mode = 'timeout';
@@ -92,7 +94,8 @@ test('a send with no answer is retried on idempotent channels, a refusal fails a
  await withLocale('en',deliverOutbox);
  assert.equal(locales.get(failed),'zh-CN');
  assert.match(row(failed).error,/平台拒绝/);
- assert.ok(notices().some(n=>n.includes('platform rejected') && n.includes('failed delivery')));
+ assert.ok(notices().some(n=>n.includes('platform rejected')));
+ assert.ok(notices().every(n=>!n.includes('failed delivery')));
  const blocked=enqueue(to('plain'),'Bearer '+'x'.repeat(32));
  assert.equal(row(blocked).status,'held');
  assert.match(row(blocked).error,/密钥或凭据/);

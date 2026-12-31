@@ -5,6 +5,7 @@ import {resolve, join} from 'node:path';
 import {extensions, extensionSkills, extensionSkillDirs, type SkillTask} from '../extensions.ts';
 import {AGENT, configDir} from '../profile.mjs';
 import {db, hash, root} from '../store.ts';
+import {noteSkillRead} from '../db/task-facts.ts';
 import {teamContext} from '../team/context.ts';
 import {checkSkillDir, copySkillAssets, parseSkill, readSkillFile, skillRoot, validSkillId} from './skill-files.ts';
 
@@ -130,6 +131,7 @@ export function readSkill(name: string, task?: any) {
  const found = packs.find(p => p.skill.id === name) || packs.find(p => p.skill.name === name);
  if (found) {
   const content = found.content ?? readFileSync(join(found.dir, 'SKILL.md'), 'utf8');
+  if (task?.id) noteSkillRead(task.id,found.skill.id,hash(content));
   return {...found.skill, content};
  }
  throw Object.assign(new Error('技能不存在'), {statusCode: 404});

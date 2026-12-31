@@ -1,3 +1,4 @@
+import {modules} from '../modules.ts';
 import {localeForOrigin, t as tr, translate} from '../i18n/server.ts';
 // Herald's extensions of itself (owner_config action=extension). Two kinds, by how much power the code gets:
 // - Own tools (op=tool_save, owntools.ts): scripts that run in the calling task's container. No approval.
@@ -219,7 +220,7 @@ export async function extensionAction(w: any, b: any) {
  const list = installedExtensions();
  if (op === 'list') return {
   installed: Object.fromEntries(Object.entries(list).map(([n, x]) => {
-   const live = extensions.find(e => e.name === n);
+   const live = modules.extensions ? undefined : extensions.find(e => e.name === n);
    return [n, {version: x.version, running: live ? live.manifest.version : null, ...(x.off ? {off: x.off} : live ? {} : {off: tr("Failed to load. See op=logs.", "没有加载成功，看 op=logs")}), hotReload: live ? needsRestart(live, true) || tr("Ready", "可以") : undefined,
     tools: Object.keys(live?.tools || {}), status: (() => { try { return live?.status?.(); } catch (e: any) { return [String(e?.message)]; } })(), olderVersions: (x.history || []).map(h => `${h.version}（${h.sha256.slice(0, 8)}）`)}];
   })),
@@ -232,6 +233,10 @@ export async function extensionAction(w: any, b: any) {
   return {name, lines: await extensionLogs(name)};
  }
  if (op === 'source') return sourceTo(t, list, b);
+ if (modules.extensions && ['install','enable','rollback','check','try'].includes(op)) {
+  throw fail(tr('This deployment selects extensions with HERALD_MODULES. Update the module file and restart.',
+   '本实例由 HERALD_MODULES 指定扩展。请修改模块清单并重启。'),409);
+ }
  if (op === 'check') return staged(t, b, async (_d, name, i) => ({ok: true, name, version: i.manifest.version, sha256: i.sha256.slice(0, 16), files: i.files, reach: i.reach, hosts: i.hosts, paths: i.paths, tools: i.tools, note: tr("Installation checks passed. Use op=try in the sandbox.", "通过安装检查。再用 op=try 在沙箱里跑一遍")}));
  if (op === 'try') return staged(t, b, async (dir, name) => {
   // Readable for the sandbox's user (the service's umask is 077).
@@ -256,7 +261,7 @@ export async function extensionAction(w: any, b: any) {
   else delete list[name];
   // Loaded first: a version that can't be loaded leaves the list as it was.
   const on = list[name] && !list[name].off ? versionDir(name, list[name]) : null;
-  const r = await apply(name, on);
+  const r = modules.extensions ? {hot:false,note:tr('Updated the installation record.','已更新安装记录。')} : await apply(name, on);
   saveInstalled(list);
   event('config', tr("Installed extension {name}: {second}", "自装扩展 {name}：{second}", {name, second: {disable: tr('disabled','停用'), enable: tr('enabled','启用'), rollback: tr('rolled back to {version}','退回 {version}',{version:list[name]?.version}), remove: tr('removed','卸载')}[op]}), t.space_id, t.id);
   return {ok: true, name, ...(list[name] ? {version: list[name].version} : {}), ...r};

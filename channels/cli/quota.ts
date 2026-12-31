@@ -47,16 +47,21 @@ export async function committedBytes(base: string, replacing?: string) {
  return bytes;
 }
 
+export function requireSpace(used:number, needed:number, cap:number) {
+ if (used>=cap || needed>cap-used) {
+  throw fail(msg('Workspace full or insufficient space. Used or reserved {used} GiB of {cap} GiB. Free space with herald rm before uploading.',
+   '工作区已满或剩余空间不足。已用或预留 {used} GiB，上限 {cap} GiB。请先用 herald rm 删除旧文件再上传。',
+   {used:(used/GB).toFixed(2),cap:cap/GB}),507);
+ }
+}
+
 export async function writeWithinQuota(base: string, rel: string, offset: number, total: number, cap: number, write: () => number) {
  return withQuotaLock(base, async () => {
   const prev = pending.get(base)?.get(rel);
   if (!prev || prev.offset !== offset || prev.total !== total || prev.cap !== cap) {
    // A previously accepted suffix is replaced, never counted twice.
    const used = await committedBytes(base, rel);
-   const needed = total - offset;
-   if (used + needed > cap) {
-    throw fail(msg('Not enough space. The workspace uses or reserves {used} GB of {cap} GB. This file needs {needed} GB. Remove old files with herald rm.', '空间不足。工作区已使用或预留 {used} GB（上限 {cap} GB），该文件需要 {needed} GB。请先用 herald rm 清理。',{used:(used/GB).toFixed(1),cap:cap/GB,needed:(needed/GB).toFixed(2)}), 507);
-   }
+   requireSpace(used,total-offset,cap);
   }
   releaseUpload(base, rel);
   const size = write();

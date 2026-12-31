@@ -1,0 +1,62 @@
+// Run in a disposable, network-isolated Linux checkout with production dependencies.
+// Each service gets an empty database and its own loopback ports. Report control PSS
+// separately from containers and their shims. No task or upstream account is needed.
+import {fork} from 'node:child_process';
+import {randomBytes} from 'node:crypto';
+import {once} from 'node:events';
+import {mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
+
+if(process.platform!=='linux')throw Error('Linux /proc is required');
+const count=Number(process.argv.find(arg=>arg.startsWith('--instances='))?.slice(12)??3);
+if (!Number.isSafeInteger(count)||count<1||count>300)throw Error('Expected --instances=1..300');
+const headless=process.argv.includes('--headless');
+const root=mkdtempSync(join(tmpdir(),'control-idle-'));
+const execArgv=process.argv.includes('--low-memory')?['--optimize-for-size','--max-semi-space-size=2']:[];
+if(process.argv.includes('--load-sdk'))execArgv.push('--import','@larksuiteoapi/node-sdk');
+const processes=[];
+try {
+ const plan=join(root,'modules.json');
+ if(headless)writeFileSync(plan,JSON.stringify({dashboard:false,cli:false,channels:[],extensions:[],harnesses:['codex']}));
+ for(let i=0;i<count;i++){
+  const data=join(root,String(i)),key=data+'.key';
+  writeFileSync(key,randomBytes(32),{mode:0o600});
+  const env={PATH:process.env.PATH,HOME:root,HERALD_INSTANCE:'idle-'+process.pid+'-'+i,
+   HERALD_DATA:data,HERALD_KEY:key,HERALD_PROFILE:JSON.stringify({extensions:[],network:{ownerWrite:true}}),
+   HERALD_PORT:'0',HERALD_BROKER_HOST:'127.0.0.1',HERALD_BROKER_PORT:String(27100+i),
+   HERALD_GW_INTERNAL:'127.0.1.'+(i+1),HERALD_GW_GUEST:'127.0.2.'+(i+1)};
+  if(headless)env.HERALD_MODULES=plan;
+  const child=fork('core/main.ts',[],{env,execArgv,stdio:['ignore','ignore','ignore','ipc']});
+  processes.push(child);
+  const signal=AbortSignal.timeout(20000);
+  const [{dashboardURL}]=await Promise.race([
+   once(child,'message',{signal}),once(child,'exit').then(()=>{throw Error('Control service exited during startup');}),
+  ]);
+  for(;;){
+   const health=await fetch(dashboardURL+'/health',{signal}).then(res=>res.json());
+   if(health.components?.failedPlugins)throw Error('Component startup failed');
+   if(health.ok)break;
+   await delay(100);
+  }
+ }
+ await delay(6000);
+ const samples=processes.map(child=>{
+  const fields=readFileSync('/proc/'+child.pid+'/smaps_rollup','utf8');
+  const mib=name=>Math.round(Number(fields.match(new RegExp('^'+name+':\\s+(\\d+)','m'))[1])/102.4)/10;
+  return {pssMiB:mib('Pss'),rssMiB:mib('Rss')};
+ });
+ const sorted=samples.map(row=>row.pssMiB).sort((a,b)=>a-b);
+ const median=(sorted[Math.floor((count-1)/2)]+sorted[Math.floor(count/2)])/2;
+ console.log(JSON.stringify({node:process.version,arch:process.arch,execArgv,headless,count,medianPssMiB:median,
+  totalPssMiB:Math.round(sorted.reduce((a,b)=>a+b,0)),samples}));
+} finally {
+ await Promise.all(processes.map(async child=>{
+  if(child.exitCode!==null||child.signalCode!==null)return;
+  const exited=once(child,'exit');
+  child.kill('SIGTERM');
+  await exited;
+ }));
+ rmSync(root,{recursive:true,force:true});
+}

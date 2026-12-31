@@ -4,6 +4,46 @@
 
 Running Herald day to day: upgrades and restarts, backups, health, logs and events, long-term wakes, and what to check when something goes wrong. Paths assume the defaults (`/opt/herald/app`, data in `/srv/herald`); see [configuration.md](configuration.md#environment-variables).
 
+## Hosting several instances on one machine
+
+All settings below are optional. Keep a distinct service, data directory, master key, Docker networks, ports and proxy containers for every instance.
+
+- To reduce the control process heap, run `HERALD_LOW_MEMORY=1 deploy/install.sh` with the same instance settings you used for installation. Restart the service to apply the generated unit. This enables `--optimize-for-size --max-semi-space-size=2` only on the control process. Check CPU and latency under load. To revert, reinstall with `HERALD_LOW_MEMORY=0` and restart.
+- Merge the following options into the instance profile. Provision the proxies again with `deploy/egress/run.sh` before enabling idle shutdown, then restart the service. Do this in a maintenance window with no active workers. Existing proxies without the new instance labels cannot be managed.
+
+```json
+{
+  "network": {"egressIdleSeconds": 180, "serverWriteProxy": false},
+  "scheduler": {"minFreeMiB": 2048, "maxStarting": 1}
+}
+```
+
+`egressIdleSeconds` enables periodic idle checks (30–86400 seconds, default 0). A check skips running or starting tasks and detached workers. When idle, the host stops the instance's read and owner proxies. On the next launch it starts the selected proxy and waits for readiness. Owner grants and guest isolation still apply. Allow for cold-start latency. Use this only when these proxies serve task containers exclusively. Disable `serverWriteProxy` only when no server-side integration uses the authenticated intranet write proxy. It is provisioned by default and is never managed by the idle timer. Keep `ownerWrite` unchanged.
+
+`minFreeMiB` pauses admission when available memory reported by Node falls below the threshold. Health reports `memory-pressure`; queued work is retried after roughly five seconds without claiming it. `maxStarting` limits concurrent launches in this process. Both default to 0 (off). `maxParallel` still controls running work. These checks do not reserve RAM across processes.
+
+For a repeatable baseline run `node tests/idle-memory.bench.mjs` on an isolated Linux host, then repeat with `--low-memory`. Add `--load-sdk` to preload the Feishu SDK without opening a connection. The benchmark starts three temporary services. It uses loopback ports 27100–27102 and measures only the control processes via `smaps_rollup`. Budget separately for proxies, shims, active channels, warm sessions, storage caches, the OS and simultaneous sandbox peaks.
+
+Run `node tests/dispatch.bench.mjs` to time 15 selections from 1,500 queued tasks with 24 KiB prompts. It reports the median selection time and peak process RSS, including database setup. No tasks are executed.
+
+### Sharing a start limit across instances
+
+Use `scheduler.startPool` to spread launch bursts across trusted control processes running as the same OS user on one machine. Merge this setting into each profile. Omitting it keeps the scheduler local, without a shared database or polling.
+
+```json
+{"scheduler":{"startPool":{"file":"/var/lib/herald-pool/starts.sqlite","slots":4}}}
+```
+
+Create the parent directory on a local filesystem, owned by the service user with mode `0700`. With the shipped systemd sandbox, add `ReadWritePaths=/var/lib/herald-pool` in a `[Service]` drop-in for each participating unit. Reload systemd and restart the services. Use the same absolute path and positive integer limit in every profile. Avoid network filesystems, per-unit temporary directories and paths exposed to workers. Drain launches and stop participants before changing the limit or moving the file.
+
+Each process may hold one FIFO waiting position. A task stays queued until a slot is granted. Release happens when startup succeeds or fails. Running workers continue to count against the instance's own parallel limit. A waiting ticket expires after five seconds without a retry. An active lease lasts 30 seconds and renews every 7.5 seconds. After an abrupt shutdown a peer reclaims expired tickets on its next attempt. The database contains only temporary scheduling identifiers, limits and deadlines. A conflicting live limit or inaccessible database pauses starts and retries automatically. The authenticated health report exposes `detail.startPool` (`disabled`, `ready`, `waiting` or `unavailable`). Only `unavailable` marks `start-pool` as degraded.
+
+This controls concurrent launches, not the total number of workers or their memory consumption. Keep memory headroom for long-running workers. To time a burst independently of Docker and external services, run `node tests/start-pool.bench.mjs 100 4`. It uses 100 independent connections across up to ten processes, four slots and 50 ms of simulated preparation per client. Compare peak occupancy, p95 wait and completion time against other slot counts.
+
+### Worker placement boundary
+
+Workers currently launch on the control host. Keep the broker, credentials, approval decisions, task queue and authoritative receipts there. Any future remote execution pool must authenticate both ends, bind a single-use lease to the instance, attempt, workspace and role, stage only authorized input files and return scoped artifacts. The worker must enforce equivalent network and resource restrictions. Cancellation, lost heartbeats, uncertain external writes and recovery need reconciliation before retry. Local bind mounts, host credentials and access to a remote Docker socket are outside this contract.
+
 ## Upgrades and safe restart
 
 ```sh

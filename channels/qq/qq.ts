@@ -6,7 +6,7 @@
 // qqTyping ("typing…" in private chats); qqToken for anything else that calls the QQ API.
 import {t as tr, localeForOrigin, translate} from '../../core/sdk.ts';
 import WebSocket from 'ws';
-import {randomInt} from 'node:crypto';
+import {randomInt,createHash} from 'node:crypto';
 import {db, credential, getSetting, setSetting, event, now, seal, record, registerChat, enqueue, ownerDestination, AGENT, OWNER, type Inbound} from '../../core/sdk.ts';
 // 2026-08-10: QQ unified the API domain to api.bot.qq.com; the old one stays as a fallback while it still answers.
 const APIS = ['https://api.bot.qq.com', 'https://api.sgroup.qq.com'], TOKEN_URL = 'https://bots.qq.com/app/getAppAccessToken';
@@ -17,7 +17,9 @@ const WINDOW = {group: 4.5 * 60e3, c2c: 55 * 60e3}, MAX_PASSIVE = {group: 5, c2c
 /** A cached access token is renewed this long before it expires. */
 const TOKEN_MARGIN_MS = 120000;
 const REPLIES_MAX = 5000;
-const tokens = new Map<string, {token: string, expires: number}>(), replies = new Map<string, number>(), markdownOk = new Map<string, boolean>();
+type BotToken = {secret: string, token: Promise<string>, expires: number};
+const tokens = new Map<string, BotToken>();
+const replies = new Map<string, number>(), markdownOk = new Map<string, boolean>();
 function bumpReply(id: string) {
  const n = (replies.get(id) || 0) + 1;
  replies.delete(id);
@@ -34,29 +36,45 @@ const msgSeq = () => randomInt(1, 65535);
 export type QQStatus = (message: string) => void;
 
 export async function qqToken(c: any) {
- const cached = tokens.get(c.appId);
- if (cached && cached.expires > Date.now() + TOKEN_MARGIN_MS) return cached.token;
- const r = await fetch(TOKEN_URL, {
-  method: 'POST',
-  headers: {'content-type': 'application/json'},
-  body: JSON.stringify({appId: String(c.appId), clientSecret: c.appSecret}),
-  redirect: 'error',
+ const id = String(c.appId);
+ const secret = createHash('sha256').update(String(c.appSecret)).digest('hex');
+ const cached = tokens.get(id);
+ if (cached?.secret===secret && cached.expires > Date.now()) return cached.token;
+ const started = Date.now();
+ // Gateway, typing and delivery can all need a fresh token at once. Keep
+ // in-flight refreshes separate across rotations, even for the same app ID.
+ const token = fetch(TOKEN_URL, {
+  method:'POST', headers:{'content-type':'application/json'},
+  body:JSON.stringify({appId:id,clientSecret:c.appSecret}),
+  redirect:'error',signal:AbortSignal.timeout(15000),
+ }).then(async r => {
+  const d: any = await r.json().catch(() => ({}));
+  if (!r.ok || typeof d.access_token!=='string' || !d.access_token) {
+   throw new Error(tr('Could not obtain QQ credentials: ','QQ 凭证换取失败：')+(d.code || r.status));
+  }
+  const ttl = Number(d.expires_in ?? 7200)*1000;
+  entry.expires = Number.isFinite(ttl) ? started+ttl-Math.min(TOKEN_MARGIN_MS,ttl/2) : 0;
+  return d.access_token as string;
  });
- const d: any = await r.json().catch(() => ({}));
- if (!r.ok || !d.access_token) throw new Error(tr('Could not obtain QQ credentials: ','QQ 凭证换取失败：')+(d.message || d.msg || r.status));
- tokens.set(c.appId, {token: d.access_token, expires: Date.now() + Number(d.expires_in || 7200) * 1000});
- return d.access_token as string;
+ const entry: BotToken = {secret, token, expires:Infinity};
+ tokens.set(id,entry);
+ try { return await token; }
+ catch (e) { if (tokens.get(id)===entry) tokens.delete(id); throw e; }
 }
 
 async function api(c: any, method: string, path: string, body?: any): Promise<any> {
+ const id = String(c.appId);
+ const tokenRequest = qqToken(c);
+ const entry = tokens.get(id);
+ const token = await tokenRequest;
  const canSwitch = () => apiBase < APIS.length - 1;
  let r: Response;
  try {
   r = await fetch(APIS[apiBase] + path, {
    method,
-   headers: {authorization: `QQBot ${await qqToken(c)}`, 'content-type': 'application/json'},
+   headers: {authorization: `QQBot ${token}`, 'content-type': 'application/json'},
    body: body ? JSON.stringify(body) : undefined,
-   redirect: 'error',
+   redirect: 'error', signal:AbortSignal.timeout(30000),
   });
  }
  // Switch domains only when this one can't be reached at all (never after a request may have gone out: no double sends).
@@ -69,9 +87,12 @@ async function api(c: any, method: string, path: string, body?: any): Promise<an
   throw e;
  }
  if (r.status === 404 && path === '/gateway' && canSwitch()) {
+  await r.body?.cancel();
   apiBase++;
   return api(c, method, path, body);
  }
+ // Evict only the credential used for this rejected request. A message is never replayed automatically.
+ if (r.status===401 && tokens.get(id)===entry) tokens.delete(id);
  const text = await r.text();
  let d: any = {};
  try { d = text ? JSON.parse(text) : {}; } catch { d = {raw: text.slice(0, 300)}; }
@@ -98,7 +119,9 @@ export function qqConnect(space: string, c: any, status: QQStatus, receive: (m: 
 
  // op 10: identify (or resume the previous session), then heartbeat; a missed ack drops the connection.
  const hello = async (m: any) => {
+  const active = socket;
   const token = await qqToken(c);
+  if (stopped || socket!==active || active.readyState!==WebSocket.OPEN) return;
   const login = sessionId
    ? {op: 6, d: {token: `QQBot ${token}`, session_id: sessionId, seq}}
    : {op: 2, d: {token: `QQBot ${token}`, intents: INTENTS, shard: [0, 1], properties: {$os: 'linux', $browser: 'herald', $device: 'herald'}}};
@@ -128,7 +151,7 @@ export function qqConnect(space: string, c: any, status: QQStatus, receive: (m: 
  };
  const onClose = (code: number) => {
   clearInterval(heartbeat);
-  if (TOKEN_CLOSE_CODES.includes(code)) tokens.delete(c.appId);
+  if (TOKEN_CLOSE_CODES.includes(code)) tokens.delete(String(c.appId));
   if (NEW_SESSION_CLOSE_CODES.includes(code)) { sessionId = null; seq = null; }
   if (!stopped) retry = setTimeout(connect, code === 4008 ? RATE_LIMITED_RECONNECT_MS : RECONNECT_MS);
  };
@@ -136,11 +159,15 @@ export function qqConnect(space: string, c: any, status: QQStatus, receive: (m: 
   if (stopped) return;
   try {
    const g: any = await api(c, 'GET', '/gateway');
-   socket = new WebSocket(g.url);
-   socket.on('message', onMessage);
+   if (stopped) return;
+   const active = socket = new WebSocket(g.url,{handshakeTimeout:15000});
+   socket.on('message', (raw:any) => {
+    if (!stopped && active===socket) void onMessage(raw).catch(() => active.terminate());
+   });
    socket.on('close', onClose);
    socket.on('error', () => { try { socket.terminate(); } catch {} });
   } catch (e: any) {
+   if (stopped) return;
    status(tr('Could not connect. Retrying automatically: ','连接失败，将自动重试：') + String(e?.message || e).slice(0, 160));
    if (!stopped) retry = setTimeout(connect, FAILED_CONNECT_RETRY_MS);
   }
@@ -280,6 +307,7 @@ function chunks(s: string, n: number) {
  while (rest.length > n) {
   let cut = rest.lastIndexOf('\n', n);
   if (cut < n * 0.5) cut = n;
+  if (/[\uD800-\uDBFF]/.test(rest[cut-1])) cut--;
   out.push(rest.slice(0, cut));
   rest = rest.slice(cut).trim();
  }
@@ -294,21 +322,28 @@ const fileType = (name: string) => {
  return 4;
 };
 /** A send error that means this bot may not send Markdown (fall back to plain text). */
-const markdownRefused = (e: any) => /markdown|304|11255|权限|permission/i.test(String(e.message) + e.code);
+const markdownRefused = (e: any) => Number.isInteger(e.code) && /markdown|11255|权限|permission/i.test(String(e.message) + e.code);
 
 // Sends text (+ files) under QQ's rules. Returns the ref_idx of the first message (used to recognise quote-replies).
-// When neither a passive reply nor an active message is possible, the content goes to the owner's Feishu instead.
+// Only the owner's own private reply may move to their supervisor chat.
 // Files arrive already read (deliverOutbox checks where they really are), so this never opens agent-provided paths.
-export async function deliver(c: any, origin: any, body: string, files: {name: string, data: Buffer}[]): Promise<string | null> {
+export async function deliver(c: any, origin: any, body: string, files: {name: string, data: Buffer}[], receipt?:string): Promise<string | null> {
  const scope = origin.isPrivate ? 'users' : 'groups', target = origin.isPrivate ? (origin.chatId || origin.openId) : origin.chatId;
  if (!target) throw new Error(tr('Choose a QQ conversation.','QQ 目标会话缺失'));
  const msgTime = Date.parse(origin.msgTime || '') || 0, window = origin.isPrivate ? WINDOW.c2c : WINDOW.group;
  const maxPassive = origin.isPrivate ? MAX_PASSIVE.c2c : MAX_PASSIVE.group;
- const passive = () => origin.messageId && Date.now() - msgTime < window && (replies.get(origin.messageId) || 0) < maxPassive;
+ const replyKey = JSON.stringify([c.appId,scope,target,origin.messageId]);
+ const passive = () => origin.messageId && Date.now() - msgTime < window && (replies.get(replyKey) || 0) < maxPassive;
+ // Each logical reply part keeps its msg_seq across repeated delivery attempts.
+ let partNumber=0;
  const send = async (payload: any) => {
   const usePassive = passive();
-  const r = await api(c, 'POST', `/v2/${scope}/${target}/messages`, {...payload, msg_seq: msgSeq(), ...(usePassive ? {msg_id: origin.messageId} : {})});
-  if (usePassive) bumpReply(origin.messageId);
+  const sequence = usePassive && receipt
+   ? createHash('sha256').update(JSON.stringify([receipt,partNumber])).digest().readUInt32BE(0) % 2147483647 + 1
+   : msgSeq();
+  const r = await api(c, 'POST', `/v2/${scope}/${target}/messages`, {...payload, msg_seq: sequence, ...(usePassive ? {msg_id: origin.messageId} : {})});
+  partNumber++;
+  if (usePassive) bumpReply(replyKey);
   return r;
  };
  let first: string | null = null;
@@ -347,13 +382,14 @@ export async function deliver(c: any, origin: any, body: string, files: {name: s
    sentTexts.push(part);
   }
  } catch (e: any) {
-  // Out of the reply window and out of active-message quota: hand the content to the owner on Feishu rather than lose it.
+  // Private messages to other people and group replies stay within their audience.
+  if (Number(e.code)!==22009 || !origin.isPrivate || !c.ownerId || target!==c.ownerId || origin.teamUserId) throw e;
   const s = getSetting('supervisor', null), sc = s && credential(s.spaceId, s.kind);
   if (sc) {
    const owner = ownerDestination(s.spaceId,s.kind,sc);
    const notice = localeForOrigin(owner)==='en'
-    ? `QQ ${origin.isPrivate?'direct':'group'} message delivery failed (${String(e.message).slice(0,120)}). Forwarded text:\n\n${body.slice(0,8000)}`
-    : `QQ ${origin.isPrivate ? '私聊' : '群'}消息未能送达（${String(e.message).slice(0, 120)}），内容转给你：\n\n${body.slice(0, 8000)}`;
+    ? `QQ direct message limit reached. Forwarded text:\n\n${body.slice(0,8000)}`
+    : `QQ 私聊发送已达上限，内容转给你：\n\n${body.slice(0, 8000)}`;
    enqueue(owner, notice, {kind: 'notice'});
    event('delivery', tr('QQ delivery limit reached. Forwarded the reply to the owner on Feishu.','QQ 回复超出平台发送限制，已转到本人飞书'), origin.configSpace);
    return 'forwarded';

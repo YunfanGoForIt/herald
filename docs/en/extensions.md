@@ -2,6 +2,8 @@
 
 # Extensions
 
+For incoming requests from verified devices and peers, see [Scoped external connections](connections.md).
+
 An extension is a folder of TypeScript that adds deployment-specific capabilities to Herald without touching the kernel: tools for the agent, MCP servers, HTTP routes (dashboard, CLI, broker, signed webhooks), dashboard cards, CLI commands, prompt text and guides, skills, settings, and background work. A deployment is the kernel files as published, plus its `extensions/`, plus its `config/`; the kernel can be upgraded underneath without touching the extensions.
 
 This page is both the developer guide and the exact specification. It is also served to the agent itself as its `extension-spec` guide, so it is written to stand on its own. When this page and the code disagree, the code wins: the interface is `HeraldExtension` in `core/extensions.ts`, the SDK is `core/sdk.ts`.
@@ -103,7 +105,7 @@ pnpm start
 
 Open `/#/team-portal` in a development instance after signing in. The template adds a page, a protected `GET /api/team-portal/summary` endpoint and a versioned summary service. It counts only the spaces visible to the signed-in user. Import `@herald/sdk` on the server and `@herald/sdk/web` in the dashboard. The host resolves the modules to its own registry, database and React instance. Existing `#herald/sdk`, `@herald/web-sdk` and in-tree relative imports still work.
 
-The check command validates the manifest, compatibility, syntax and types without starting the plugin. For editor support, run `pnpm install` in the generated project. For an existing project, run `node scripts/sdk.mjs pack ../team-portal/vendor`, then install with `pnpm add -D ./vendor/herald-sdk-0.2.2.tgz`. The archive contains declarations and package metadata. The running host supplies the implementation. Rebuild the package when upgrading the host. Keep SDK imports and React external in your bundler.
+The check command validates the manifest, compatibility, syntax and types without starting the plugin. For editor support, run `pnpm install` in the generated project. For an existing project, run `node scripts/sdk.mjs pack ../team-portal/vendor`, then install with `pnpm add -D ./vendor/herald-sdk-0.2.3.tgz`. The archive contains declarations and package metadata. The running host supplies the implementation. Rebuild the package when upgrading the host. Keep SDK imports and React external in your bundler.
 
 Use the same `HERALD_EXTENSIONS` when building and starting. It accepts a single plugin or a parent directory containing trusted plugins. The server loads `index.ts`, `index.mjs` or `index.js` in that order. The web entry may be `web/index.tsx`, `.jsx`, `.mjs` or `.js`. Rebuild after changing dashboard code. Only install trusted code, since extensions run in the control process.
 
@@ -281,6 +283,7 @@ export default defineExtension({
 
 - `selectHarness` receives only available harnesses allowed for the role, both at launch and on failover. Return `null` to keep the configured order.
 - `onEvent` receives notifications such as `task.queued`, `task.running`, `task.completed`, `task.scheduled` and `task.blocked`. Each includes `taskId`, `spaceId`, `ts` and a status summary. Delivery is in-process without replay after a restart. Extensions can publish custom events with `emitCoreEvent`.
+- Use `onTaskEvent` for host-only lifecycle callbacks. [Task events](task-events.md) provide an authorized feed with cursors, replay, recorded operations, skill reads and explicit feedback.
 - `authorize(actor, action, resource)` runs synchronously. Built-in checks always apply. A veto (`false`) or exception from any plugin denies the request. Return `null` to defer. Dashboard checks include `role.check`, `space.read` and `space.write`. Task checks use the capability name passed to `can` or `must`. Use `requireTaskAccess(req, task, 'read')` or `'write'` on your own task endpoints.
 - Only owners and admins with access to all spaces receive global `state()` data. Implement `stateForActor(actor)` to opt in other users, including admins whose scope is narrowed by a plugin. Filter your queries by `actor.spaces` and enforce task ownership where applicable. Without this method, restricted clients receive no entry for the extension in `state.extensions`.
 - The login page uses extensions enabled on the server. An extension with `authProviders` displays login components only while at least one provider returns true from `enabled()`. A UI-only login extension can set `loginUi: true` on the server.

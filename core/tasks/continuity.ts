@@ -53,6 +53,6 @@ export function continuity(t: any, sessionKey: string) {
    records: recent.records?.slice(-12).map((r: any) => ({id: r.id, kind: r.kind, preview: r.preview || r.text?.slice(0, 500)})),
   },
   rule: tr("Check existing files, completed operations and external operation references first. Do not repeat any operation with an unknown result. Native sessions stay separate across harnesses. Continue from this record.", "先检查已有产物、已完成工具操作和外部操作记录。不要重复提交结果不明的操作。不同执行器的原生会话不互相导入，以本记录接续。"),
-  ...continuityExtras(t),
+  ...(origin.connectionGrantId ? {} : continuityExtras(t)),
  };
 }
