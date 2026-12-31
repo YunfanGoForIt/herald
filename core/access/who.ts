@@ -48,8 +48,8 @@ export function validHookOrigin(o: any): boolean {
 
 /** The origin for such a task. extension: the extension's name; sender: the outside agent or person (id, display name);
  *  ref: the item that caused it. Supply a verified connection ID when an extension has multiple receivers. */
-export function hookOrigin(extension: string, sender: {id: string, name?: string}, ref: string, connection?: string) {
- return {platform: HOOK_PLATFORM, hook: extension, ...(connection !== undefined ? {hookConnection:connection} : {}),
+export function hookOrigin(extension: string, sender: {id: string, name?: string}, ref: string, connection?: string, options?: {deduplicate?:boolean}) {
+ return {platform: HOOK_PLATFORM, hook: extension, ...(options?.deduplicate && {deduplicateHook:true}), ...(connection !== undefined ? {hookConnection:connection} : {}),
   senderType: 'app', senderId: sender.id, senderName: sender.name || sender.id, messageId: ref};
 }
 

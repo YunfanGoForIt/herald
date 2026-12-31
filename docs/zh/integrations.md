@@ -428,3 +428,7 @@ curl -s -X POST 127.0.0.1:18761/tool -H "Authorization: Bearer $TOKEN" -H 'conte
 - 共享密钥：本人生成后经安全渠道发给你们。
 
 上线前对照 [extensions.md](extensions.md) 末尾的自查清单。
+
+## 重试入站请求
+
+声明 `hooks.deduplicate`，验证发送方与接收方后调用 `hookOrigin(extension, sender, deliveryId, connection, {deduplicate:true})`，将返回值交给 `taskCreate(space, title, prompt, 'qa', origin, true, sessionKey)`。任务记录保留期间，同一工作空间、扩展、连接、发送方和投递编号下的相同请求返回原任务编号。标题、正文或会话发生变化时返回 409。需要更长的去重期时，消费方应持久保存回执。任务编号确认接单，最终完成另行通知。

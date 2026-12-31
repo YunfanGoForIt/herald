@@ -9,7 +9,7 @@ import {sessionKeyFor, currentChatBranch} from '../conversation/collab.ts';
 import {EventEmitter} from 'node:events';
 import {recoveryAction} from './liveness.ts';
 import {chmodSync, chownSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync} from 'node:fs';
-import {db, now, root} from '../store.ts';
+import {db, hash, now, root} from '../store.ts';
 import {allHarnesses, harnessOf} from '../harness.ts';
 import {ensureChamber} from './longwake.ts';
 import {execFile} from 'node:child_process';
@@ -17,7 +17,7 @@ import {join, resolve} from 'node:path';
 import {sessionKeyOf} from '../container/files.ts';
 import {promisify} from 'node:util';
 import {randomUUID} from 'node:crypto';
-import {activeCliTier, ownerPrivateSeat} from '../access/who.ts';
+import {activeCliTier, ownerPrivateSeat, validHookOrigin} from '../access/who.ts';
 import {answeredOrigin, effectiveTask} from '../access/authority.ts';
 import {CLI_LIMIT_MS, armCliLimit} from './container-env.ts';
 import {kick} from './dispatch.ts';
@@ -57,6 +57,23 @@ async function publishTask(space:string,id:string,approved:boolean){
  return id;
 }
 export async function taskCreate(space:string,title:string,prompt:string,mode:string,origin:any,approved:boolean,sessionKey?:string|null,operation?:{id:string;task_id:string}){
+ if (origin?.deduplicateHook) {
+  if (!validHookOrigin(origin) || mode!=='qa' || operation || !approved) {
+   throw Object.assign(new Error(tr('Expected an authenticated read-only hook.','需要已验证的只读回调。')),
+    {statusCode:400,code:'INVALID_HOOK_REQUEST'});
+  }
+  const key=hash(JSON.stringify([space,origin.hook,origin.hookConnection??null,origin.senderId,origin.messageId]));
+  const digest=hash(JSON.stringify([title,prompt,sessionKey??null]));
+  // Persist the receipt on the task itself before any asynchronous publication.
+  const previous=db.prepare(`SELECT id,json_extract(origin,'$.hookRequestDigest') AS digest FROM tasks
+   WHERE json_extract(origin,'$.hookRequestKey') IS NOT NULL AND json_extract(origin,'$.hookRequestKey')=?`).get(key);
+  if (previous) {
+   if (previous.digest!==digest) throw Object.assign(new Error(tr('The delivery ID already has a different request.','该投递编号已经用于另一项请求。')),
+    {statusCode:409,code:'HOOK_REQUEST_CONFLICT'});
+   return String(previous.id);
+  }
+  origin={...origin,hookRequestKey:key,hookRequestDigest:digest};
+ }
  const id=insertTask(space,title,prompt,mode,origin,approved,sessionKey,operation);
  return publishTask(space,id,approved);
 }

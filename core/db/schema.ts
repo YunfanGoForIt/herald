@@ -187,6 +187,8 @@ CREATE INDEX IF NOT EXISTS active_chat_destinations ON chats(chat_id,space_id,ap
 CREATE INDEX IF NOT EXISTS chat_messages_chat ON chat_messages(app_id, chat_id, created);
 CREATE INDEX IF NOT EXISTS chat_messages_calls ON chat_messages(created DESC) WHERE addressed=1 OR for_owner=1 OR implicit=1;
 CREATE INDEX IF NOT EXISTS chat_messages_space_created ON chat_messages(space_id, created DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS tasks_hook_request ON tasks(json_extract(origin,'$.hookRequestKey'))
+ WHERE json_extract(origin,'$.hookRequestKey') IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS tasks_connection_request ON tasks(json_extract(origin,'$.connectionRequest'))
  WHERE json_extract(origin,'$.connectionGrantId') IS NOT NULL AND json_extract(origin,'$.connectionRequest') IS NOT NULL;
 CREATE INDEX IF NOT EXISTS tasks_binding ON tasks(json_extract(origin,'$.connectionGrantId'))

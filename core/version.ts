@@ -22,7 +22,7 @@ export const SDK_FEATURES = Object.freeze([
  'channel.rich', 'channel.supersede', 'channel.close', 'channel.form-options', 'channel.setup', 'channel.external',
  'channel.events', 'channel.forms', 'skills.scoped', 'container.append-path',
  'mcp.sources', 'team.decisions', 'web.conditional-slots', 'hooks.tools',
- 'hooks.limits', 'web.full-bleed', 'web.rail', 'web.avatar', 'web.chat-aside',
+ 'hooks.deduplicate', 'hooks.limits', 'web.full-bleed', 'web.rail', 'web.avatar', 'web.chat-aside',
 ] as const);
 export type SdkFeature = typeof SDK_FEATURES[number];
 export function supportsSdk(feature: string): feature is SdkFeature {

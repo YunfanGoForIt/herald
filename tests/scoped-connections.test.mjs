@@ -145,3 +145,19 @@ test('work policy binds tools and knowledge and loses access at expiry, on revoc
  assert.throws(()=>broker('/tools'),{statusCode:401});
  assert.equal(task(id).status,'cancelled');
 });
+
+test('opt-in hook intake deduplicates across retries, binds peer, connection and request content',async()=>{
+ const {taskCreate,hookOrigin}=await import('../core/sdk.ts');
+ const origin=(peer='peer',connection='alpha')=>hookOrigin('receiver',{id:peer},'delivery-one',connection,{deduplicate:true});
+ const submit=(o,prompt='request',mode='qa')=>taskCreate('private','intake',prompt,mode,o,true,'inbound');
+ const [id,retry]=await Promise.all([submit(origin()),submit(origin())]);
+ assert.equal(id,retry);
+ assert.equal(task(id).mode,'qa');
+ assert.equal(ownerSpoke(task(id)),false);
+ await assert.rejects(submit(origin(),'modified'),{code:'HOOK_REQUEST_CONFLICT'});
+ await assert.rejects(submit(origin(),'request','work'),{code:'INVALID_HOOK_REQUEST'});
+ assert.notEqual(await submit(origin('another')),id);
+ assert.notEqual(await submit(origin('peer','other')),id);
+ db.prepare("UPDATE tasks SET status='complete' WHERE id=?").run(id);
+ assert.equal(await submit(origin()),id);
+});
