@@ -2,9 +2,9 @@ import {localeForUser, translate} from '../i18n/server.ts';
 import {requireWebTaskAccess} from '../auth/web-task.ts';
 import {requireConnection} from '../access/connections.ts';
 import {requireCurrentMembership} from '../team/policy.ts';
-import {authorizedWork,effectiveTask,taskOrigin} from '../access/authority.ts';
+import {authorizedWork,effectiveTask,ownerReleased,taskOrigin} from '../access/authority.ts';
 // Git over SSH to the configured GitLab (profile.gitlab.host) and to GitHub, with explicit opt-in
-// streaming repo-scoped read-only HTTPS fallback for GitHub when SSH keys are absent.
+// streaming repo-scoped HTTPS fallback for GitHub when SSH keys are absent (writes separately opt-in).
 // Task containers have no route out, so forwarders on Herald's internal gateway mediate all git traffic.
 // Each call runs in a throwaway helper container (herald-git: git + ssh, same uid as the agent so files stay
 // its own) that mounts only this task's session and workspace; credentials enter that container alone,
@@ -13,8 +13,8 @@ import {authorizedWork,effectiveTask,taskOrigin} from '../access/authority.ts';
 import {instance} from '../instance.ts';
 import net from 'node:net';
 import {execFile} from 'node:child_process';
-import {readFileSync,existsSync} from 'node:fs';
-import {join} from 'node:path';
+import {readFileSync,existsSync,lstatSync,realpathSync} from 'node:fs';
+import {join,resolve} from 'node:path';
 import {randomBytes} from 'node:crypto';
 import {db,root,event,getSetting} from '../store.ts';
 import {sessionHome,workspaceOf} from '../container/files.ts';
@@ -24,8 +24,8 @@ import {enqueue} from '../conversation/collab.ts';
 import {ownerInbox} from '../broker/desk.ts';
 import {resolveGithubToken,canReadPrivateGithubRepo} from './github.ts';
 import {
- isGitHttpsEnabled,gitHttpsPort,startGitHttpsProxy,buildHttpsGitConfig,sanitizeHttpsGitOutput,
- type GitHttpsProxyHandle,
+ isGitHttpsEnabled,isGitHttpsPushEnabled,gitHttpsPort,startGitHttpsProxy,buildHttpsGitConfig,sanitizeHttpsGitOutput,
+ type GitHttpsProxyHandle,type HttpsWriteConstraint,
 } from './gitremote-https.ts';
 
 const GATEWAY=instance.gateway,PORT=2222,GITLAB=String(profile.gitlab.host||'').replace(/^https?:\/\//,'').replace(/[:/].*$/,''),TARGET=GITLAB+':22';
@@ -45,6 +45,110 @@ export function checkoutLockKey(task:any,dir:string) {
  return join(mount==='workspace'?workspaceOf(task):sessionHome(task),...parts);
 }
 const PROTECTED=/^(main|master|develop|release.*|prod.*|production|stable|hotfix.*)$/i;
+const WORKER_UID=10001;
+const SAFE_GIT_ARGS=[
+ '-c','safe.directory=*',
+ '-c','core.hooksPath=/dev/null',
+ '-c','core.fsmonitor=',
+ '-c','core.sshCommand=/bin/false',
+ '-c','core.askPass=/bin/false',
+ '-c','core.alternateRefsCommand=',
+ '-c','core.pager=cat',
+ '-c','protocol.allow=never',
+ '-c','credential.helper=',
+];
+const SAFE_GIT_ENV:NodeJS.ProcessEnv={
+ PATH:process.env.PATH||'/usr/local/bin:/usr/bin:/bin',
+ HOME:'/tmp',
+ GIT_CONFIG_GLOBAL:'/dev/null',
+ GIT_CONFIG_NOSYSTEM:'1',
+ GIT_NO_LAZY_FETCH:'1',
+ GIT_TERMINAL_PROMPT:'0',
+ GIT_ASKPASS:'/bin/false',
+ SSH_ASKPASS:'/bin/false',
+ GIT_CEILING_DIRECTORIES:'/',
+};
+
+function isPathWithin(path:string,rootDir:string):boolean{
+ return path===rootDir||path.startsWith(rootDir+'/');
+}
+
+/**
+ * Verifies that `dir` and its `.git` directory live strictly inside the task's own `/session` or `/workspace`
+ * mount (rejecting symlinks, `.git` gitfiles, and out-of-root `objects/info/alternates`) before host git runs.
+ */
+export function resolveConfinedGitDir(task:any,dir:string):string|null{
+ const mountRoot=dir.startsWith('/workspace/')?workspaceOf(task):sessionHome(task);
+ if(!existsSync(mountRoot))return null;
+ let realRoot:string;
+ try{realRoot=realpathSync(mountRoot);}catch{return null;}
+ const hostDir=checkoutLockKey(task,dir);
+ if(!existsSync(hostDir))return null;
+ let realHostDir:string;
+ try{
+  const hst=lstatSync(hostDir);
+  if(hst.isSymbolicLink()||!hst.isDirectory())return null;
+  realHostDir=realpathSync(hostDir);
+ }catch{return null;}
+ if(!isPathWithin(realHostDir,realRoot))return null;
+ const gitDir=join(realHostDir,'.git');
+ let realGitDir:string;
+ try{
+  const gst=lstatSync(gitDir);
+  if(gst.isSymbolicLink()||!gst.isDirectory())return null;
+  realGitDir=realpathSync(gitDir);
+ }catch{return null;}
+ if(!isPathWithin(realGitDir,realRoot))return null;
+ const altFile=join(realGitDir,'objects','info','alternates');
+ if(existsSync(altFile)){
+  try{
+   const ast=lstatSync(altFile);
+   if(ast.isSymbolicLink()||!ast.isFile())return null;
+   const lines=readFileSync(altFile,'utf8').split(/\r?\n/);
+   const objectsDir=join(realGitDir,'objects');
+   for(const rawLine of lines){
+    const line=rawLine.trim();
+    if(!line||line.startsWith('#'))continue;
+    const candidate=resolve(objectsDir,line);
+    const realAlt=realpathSync(candidate);
+    if(!isPathWithin(realAlt,realRoot))return null;
+   }
+  }catch{return null;}
+ }
+ return realGitDir;
+}
+
+function runConfinedGit(realGitDir:string,args:string[]):Promise<{code:number;stdout:string}>{
+ const dropPriv=process.getuid?.()===0?{uid:WORKER_UID,gid:WORKER_UID}:{};
+ return new Promise(res=>{
+  execFile('git',[...SAFE_GIT_ARGS,'--git-dir',realGitDir,...args],{
+   encoding:'utf8',
+   timeout:5000,
+   maxBuffer:64*1024,
+   env:SAFE_GIT_ENV,
+   ...dropPriv,
+  },(err:any,stdout)=>{
+   res({code:err?(typeof err.code==='number'?err.code:1):0,stdout:String(stdout||'')});
+  });
+ });
+}
+
+async function resolveHostCheckoutHead(task:any,dir:string):Promise<string|null>{
+ const realGitDir=resolveConfinedGitDir(task,dir);
+ if(!realGitDir)return null;
+ const res=await runConfinedGit(realGitDir,['rev-parse','--verify','--quiet','HEAD^{commit}']);
+ if(res.code!==0)return null;
+ const oid=res.stdout.trim().toLowerCase();
+ return /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(oid)?oid:null;
+}
+
+async function isFastForwardUpdate(task:any,dir:string,oldOid:string,newOid:string):Promise<boolean>{
+ if(/^0+$/.test(oldOid))return true;
+ const realGitDir=resolveConfinedGitDir(task,dir);
+ if(!realGitDir)return false;
+ const res=await runConfinedGit(realGitDir,['merge-base','--is-ancestor',oldOid,newOid]);
+ return res.code===0;
+}
 let httpsProxy:GitHttpsProxyHandle|null=null;
 let httpsStartupError:string|null=null;
 let httpsTicketTtlOverrideMs:number|null=null;
@@ -205,8 +309,8 @@ export async function gitRemoteTool(w:any,b:any){
  const action=String(b.action||''),repo=String(b.repo||'').replace(/^\/+|\.git$/g,'');
  if(!['clone','sync','fetch','push','ls-remote'].includes(action))throw Object.assign(new Error('action 只能是 clone、sync、fetch、push、ls-remote'),{statusCode:400});
  const hasSshKey=existsSync(join(KEYS,'id_ed25519'));
- // Read-only HTTPS fallback (clone/sync/fetch/ls-remote); push stays on the existing SSH path.
- const useHttps=!hasSshKey&&host==='github'&&action!=='push'&&isGitHttpsEnabled();
+ // Read-only HTTPS fallback (HERALD_GIT_HTTPS) and HTTPS push (HERALD_GIT_HTTPS_PUSH) are separately opt-in.
+ const useHttps=!hasSshKey&&host==='github'&&(action==='push'?isGitHttpsPushEnabled():isGitHttpsEnabled());
  if(!hasSshKey&&!useHttps)throw Object.assign(new Error(`${host==='github'?'GitHub':'GitLab'} SSH 密钥未配置`),{statusCode:409});
  const repoRe=host==='github'?/^[\w.-]+\/[\w.-]+$/:/^[\w.-]+(\/[\w.-]+)+$/;
  if(!repoRe.test(repo)||repo.split('/').some(segment=>segment==='.'||segment.includes('..')))throw Object.assign(new Error(host==='github'?'GitHub repo 形如 owner/repo':'repo 形如 group/project 或 group/sub/project'),{statusCode:400});
@@ -218,16 +322,19 @@ export async function gitRemoteTool(w:any,b:any){
  const filter=b.filter?String(b.filter):'';if(filter&&!/^(blob:none|blob:limit=\d+[kmg]?|tree:0)$/.test(filter))throw Object.assign(new Error('filter 只支持 blob:none、blob:limit=<大小>、tree:0'),{statusCode:400});
  const paths=Array.isArray(b.paths)?b.paths.map(String):[];if(paths.length>50||paths.some((x:string)=>!/^[\w.@+/-]{1,200}$/.test(x)||x.includes('..')||x.startsWith('/')))throw Object.assign(new Error('paths 为仓库内的相对目录列表'),{statusCode:400});
 
+ const ownerLocale=localeForUser('owner');
  let isProtected=false;
  if(action==='push'){
-  // Pushing uses the owner's identity: authorised work only, never forced. Protected branches require owner GitHub direct mode.
-  if(!authorizedWork(w.task))throw Object.assign(new Error(`push 只在${OWNER}授权的工作中执行`),{statusCode:403});
+  // Pushing uses the owner's identity: authorised work only, never forced. GitHub HTTPS push uses the owner's host
+  // token and therefore requires ownerReleased (matching core/tools/github.ts; never delegated).
+  if(!authorizedWork(w.task)||(useHttps&&!ownerReleased(w.task)))throw Object.assign(new Error(`push 只在${OWNER}授权的工作中执行`),{statusCode:403});
   if(!ref)throw Object.assign(new Error('push 需要指定目标分支（ref）'),{statusCode:400});
+  if(ref.startsWith('/')||ref.endsWith('/')||ref.includes('//')||ref.split('/').some(s=>s==='.'||s.endsWith('.lock')))throw Object.assign(new Error('ref 不合法'),{statusCode:400});
   isProtected=PROTECTED.test(ref);
   if(isProtected&&!canPushProtectedBranch(w.task,host))throw Object.assign(new Error('不能推送到 main/master/release/prod 等受保护分支；请推功能分支并走 MR/PR（本人 GitHub 任务在开启 ownerDirectGithub 时可直推）'),{statusCode:403});
+  if(useHttps&&!resolveGithubToken('/repos/'+repo))throw Object.assign(new Error(translate(ownerLocale,'GitHub token is not configured','GitHub 令牌未配置')),{statusCode:409});
  }
 
- const ownerLocale=localeForUser('owner');
  if(useHttps&&!httpsProxy){
   throw Object.assign(new Error(httpsStartupError||translate(ownerLocale,'GitHub HTTPS proxy is not running','GitHub HTTPS 代理未启动')),{statusCode:503});
  }
@@ -245,7 +352,7 @@ export async function gitRemoteTool(w:any,b:any){
   if (action!=='sync' && dir.startsWith('/workspace/') && liveTask.mode!=='work') {
    throw Object.assign(new Error(translate(ownerLocale,'The workspace is now read-only.','当前工作区已变为只读。')),{statusCode:403});
   }
-  if (action==='push' && (!authorizedWork(liveTask) || (isProtected && !canPushProtectedBranch(liveTask,host))))
+  if (action==='push' && (!authorizedWork(liveTask) || (useHttps && !ownerReleased(liveTask)) || (isProtected && !canPushProtectedBranch(liveTask,host))))
    throw Object.assign(new Error(translate(ownerLocale,'Push authorization changed.','推送授权已变化。')),{statusCode:403});
   let httpsLease:{jobToken:string,release:()=>void}|null=null;
   let githubToken:string|null=null;
@@ -257,17 +364,40 @@ export async function gitRemoteTool(w:any,b:any){
     throw Object.assign(new Error(httpsStartupError||translate(ownerLocale,'GitHub HTTPS proxy is not running','GitHub HTTPS 代理未启动')),{statusCode:503});
    }
    const repoOwner=repo.split('/')[0];
-   const canUseAuth=canReadPrivateGithubRepo(liveTask,repoOwner);
+   const allowWrite=action==='push';
+   const canUseAuth=allowWrite?ownerReleased(liveTask):canReadPrivateGithubRepo(liveTask,repoOwner);
    githubToken=canUseAuth?resolveGithubToken('/repos/'+repo):null;
+   if(allowWrite&&!githubToken){
+    throw Object.assign(new Error(translate(ownerLocale,'GitHub token is not configured','GitHub 令牌未配置')),{statusCode:409});
+   }
+   let writeConstraint:HttpsWriteConstraint|undefined;
+   if(allowWrite){
+    const expectedNewOid=await resolveHostCheckoutHead(liveTask,dir);
+    if(!expectedNewOid){
+     throw Object.assign(new Error(translate(ownerLocale,'Cannot resolve local HEAD commit for push.','无法解析本地仓库的 HEAD 提交，已中止推送。')),{statusCode:400});
+    }
+    writeConstraint={
+     ref:`refs/heads/${ref}`,
+     expectedNewOid,
+     verifyUpdate:({oldOid,newOid})=>isFastForwardUpdate(liveTask,dir,oldOid,newOid),
+    };
+   }
    proxyOrigin=`http://${httpsProxy.host}:${httpsProxy.port}`;
    url=`${proxyOrigin}/${repo}.git`;
    httpsLease=httpsProxy.registerJob({
     repo,
     canUseAuth,
     githubToken,
+    write:writeConstraint,
     authorized:()=>{
      const current=reloadActiveTask(w);
-     return current.mode===liveTask.mode && (!lockKey || checkoutLockKey(current,dir)===lockKey) && (!canUseAuth || canReadPrivateGithubRepo(current,repoOwner));
+     if(current.mode!==liveTask.mode || current.attempts!==liveTask.attempts || (lockKey && checkoutLockKey(current,dir)!==lockKey)) return false;
+     if(allowWrite){
+      return ownerReleased(current)
+       && (!isProtected || canPushProtectedBranch(current,host))
+       && resolveGithubToken('/repos/'+repo)===githubToken;
+     }
+     return !canUseAuth || canReadPrivateGithubRepo(current,repoOwner);
     },
     ttlMs:httpsTicketTtlOverrideMs??(timeoutMs+30_000),
    });

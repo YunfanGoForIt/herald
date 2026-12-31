@@ -1,16 +1,20 @@
-// Explicit opt-in, streaming, repo-scoped HTTP->HTTPS reverse proxy for read-only GitHub git_remote helper jobs.
+// Explicit opt-in, streaming, repo-scoped HTTP->HTTPS reverse proxy for GitHub git_remote helper jobs.
 // Security & resource boundaries:
-// - Disabled by default (SSH-only installations never open this listener).
+// - Disabled by default (SSH-only installations never open this listener); writes (git-receive-pack) are separately opt-in.
 // - Real GitHub tokens stay on the host and never enter helper containers (not in argv, env, stdin, tmpfs, metadata, or .git/config).
 // - Each helper job is issued a short-lived, single-repo ticket only after acquiring the repository lock, delivered via stdin into
-//   0600 tmpfs and read through git's credential.helper pipe. Releasing or expiring a ticket immediately aborts all in-flight upstream work.
+//   0600 tmpfs and read through git's credential.helper pipe. Write jobs bind the exact approved target ref and expected update
+//   (non-delete, single ref, expected commit/base OID, and host-side policy check) and enforce them at the proxy boundary before
+//   opening upstream. Releasing, revoking, or expiring a ticket immediately aborts all in-flight upstream work.
 // - Pack requests and responses stream end-to-end with backpressure (no whole-body buffering), bounded concurrency, client-disconnect
 //   cancellation, and explicit cleanup of discarded responses prior to redirects or authenticated retries.
 // - Public reads stay anonymous unless the upstream requires auth and the caller is permitted to read private repos.
-// - Redirects are handled manually and refused if they leave the authorized upstream origin or repository.
+// - Redirects are handled manually and refused if they leave the authorized upstream origin, repository, or service class.
 import http from 'node:http';
 import https from 'node:https';
+import {Readable, Transform} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
+import zlib from 'node:zlib';
 import {randomBytes, timingSafeEqual} from 'node:crypto';
 import type {AddressInfo} from 'node:net';
 import {profile} from '../profile.mjs';
@@ -18,8 +22,12 @@ import {profile} from '../profile.mjs';
 export const DEFAULT_GITHUB_HTTPS_PORT = 2224;
 export const DEFAULT_MAX_CONCURRENT_REQUESTS = 8;
 const MAX_REDIRECTS = 2;
+const MAX_RECEIVE_PACK_HEADER_BYTES = 64 * 1024;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const ENCODED_TRAVERSAL = /%(?:2e|2f|5c)/i;
+const OID_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const ZERO_OID_RE = /^0+$/;
+const HEAD_REF_RE = /^refs\/heads\/[\w.-]+(?:\/[\w.-]+)*$/;
 
 /** HTTPS git fallback is strictly opt-in so SSH-only deployments never open an extra listener. */
 export function isGitHttpsEnabled(
@@ -30,6 +38,18 @@ export function isGitHttpsEnabled(
  if (raw === '1' || raw === 'true') return true;
  if (raw === '0' || raw === 'false') return false;
  return prof?.github?.https === true;
+}
+
+/** HTTPS git pushes are separately opt-in so enabling read-only fallback never silently opens writes. */
+export function isGitHttpsPushEnabled(
+ env: NodeJS.ProcessEnv = process.env,
+ prof: any = profile,
+): boolean {
+ if (!isGitHttpsEnabled(env, prof)) return false;
+ const raw = String(env.HERALD_GIT_HTTPS_PUSH || '').trim().toLowerCase();
+ if (raw === '1' || raw === 'true') return true;
+ if (raw === '0' || raw === 'false') return false;
+ return prof?.github?.httpsPush === true;
 }
 
 export function gitHttpsPort(env: NodeJS.ProcessEnv = process.env): number {
@@ -44,11 +64,12 @@ export function gitHttpsPort(env: NodeJS.ProcessEnv = process.env): number {
 
 export type ParsedGitSmartRoute = {
  repo: string; // normalized lowercase "owner/repo"
- kind: 'info-refs' | 'upload-pack';
+ kind: 'info-refs' | 'upload-pack' | 'receive-pack';
+ write: boolean;
  upstreamPath: string; // canonical "/<owner>/<repo>.git/..."
 };
 
-/** Validates and parses a read-only Git Smart HTTP request path + query. Rejects writes and malformed paths. */
+/** Validates and parses a Git Smart HTTP request path + query, tagging write services explicitly. */
 export function parseGitSmartPath(method: string, rawUrl: string): ParsedGitSmartRoute | null {
  const m = String(method || '').toUpperCase();
  if (m !== 'GET' && m !== 'POST') return null;
@@ -60,39 +81,60 @@ export function parseGitSmartPath(method: string, rawUrl: string): ParsedGitSmar
  try { pathname = decodeURIComponent(parsed.pathname); } catch { return null; }
  if (pathname.includes('\0') || pathname.includes('\\') || pathname.includes('..') || pathname.includes('//')) return null;
 
- // GET /<owner>/<repo>(.git)?/info/refs?service=git-upload-pack
+ // GET /<owner>/<repo>(.git)?/info/refs?service=(git-upload-pack|git-receive-pack)
  const info = pathname.match(/^\/([\w.-]+)\/([\w.-]+?)(?:\.git)?\/info\/refs$/);
  if (info) {
   if (m !== 'GET') return null;
   const keys = [...parsed.searchParams.keys()];
   if (keys.length !== 1 || keys[0] !== 'service') return null;
   const service = parsed.searchParams.get('service');
-  if (service !== 'git-upload-pack') return null;
+  if (service !== 'git-upload-pack' && service !== 'git-receive-pack') return null;
   return {
    repo: `${info[1]}/${info[2]}`.toLowerCase(),
    kind: 'info-refs',
-   upstreamPath: `/${info[1]}/${info[2]}.git/info/refs?service=git-upload-pack`,
+   write: service === 'git-receive-pack',
+   upstreamPath: `/${info[1]}/${info[2]}.git/info/refs?service=${service}`,
   };
  }
 
- // POST /<owner>/<repo>(.git)?/git-upload-pack
- const rpc = pathname.match(/^\/([\w.-]+)\/([\w.-]+?)(?:\.git)?\/git-upload-pack$/);
+ // POST /<owner>/<repo>(.git)?/(git-upload-pack|git-receive-pack)
+ const rpc = pathname.match(/^\/([\w.-]+)\/([\w.-]+?)(?:\.git)?\/(git-upload-pack|git-receive-pack)$/);
  if (rpc) {
   if (m !== 'POST' || parsed.search) return null;
+  const isWrite = rpc[3] === 'git-receive-pack';
   return {
    repo: `${rpc[1]}/${rpc[2]}`.toLowerCase(),
-   kind: 'upload-pack',
-   upstreamPath: `/${rpc[1]}/${rpc[2]}.git/git-upload-pack`,
+   kind: isWrite ? 'receive-pack' : 'upload-pack',
+   write: isWrite,
+   upstreamPath: `/${rpc[1]}/${rpc[2]}.git/${rpc[3]}`,
   };
  }
  return null;
 }
+
+export type HttpsWriteUpdate = {
+ oldOid: string;
+ newOid: string;
+ ref: string;
+};
+
+export type HttpsWriteConstraint = {
+ /** Exact canonical branch ref authorized for this write job (e.g. "refs/heads/feat/x"). */
+ ref: string;
+ /** Exact commit OID expected for the update (40 or 64 lowercase hex, non-zero). */
+ expectedNewOid?: string;
+ /** Optional exact remote OID expected before the update (40 or 64 lowercase hex, all zeros for branch creation). */
+ expectedOldOid?: string;
+ /** Optional host-side verification hook invoked after parsing the single receive-pack command, before opening upstream. */
+ verifyUpdate?: (update: HttpsWriteUpdate) => boolean | Promise<boolean>;
+};
 
 export type HttpsJobSpec = {
  repo: string; // "owner/repo"
  canUseAuth: boolean;
  githubToken: string | null;
  ttlMs: number;
+ write?: HttpsWriteConstraint;
  authorized?: () => boolean;
 };
 
@@ -101,6 +143,9 @@ type ActiveJob = {
  repo: string;
  canUseAuth: boolean;
  githubToken: string | null;
+ write?: HttpsWriteConstraint;
+ advertisedOldOid?: string;
+ writeConsumed?: boolean;
  authenticated: boolean;
  expiresAt: number;
  expiryTimer: NodeJS.Timeout;
@@ -146,13 +191,18 @@ function buildGithubAuthHeader(token: string): string {
 
 function sanitizeUpstreamHeaders(
  req: http.IncomingMessage,
+ method: string,
+ expectedWrite: boolean,
  authHeader: string | null,
 ): Record<string, string> {
  const out: Record<string, string> = {
   'user-agent': String(req.headers['user-agent'] || 'git/herald'),
   'accept-encoding': 'identity',
  };
- for (const name of ['content-type', 'accept', 'git-protocol', 'content-encoding', 'content-length'] as const) {
+ const allowed: ('accept' | 'git-protocol' | 'content-type' | 'content-encoding' | 'content-length')[] = ['accept'];
+ if (!expectedWrite) allowed.push('git-protocol');
+ if (method === 'POST') allowed.push('content-type', 'content-encoding', 'content-length');
+ for (const name of allowed) {
   const v = req.headers[name];
   if (typeof v === 'string' && v) out[name] = v;
  }
@@ -176,6 +226,7 @@ function resolveAuthorizedRedirect(
  upstreamOrigin: string,
  authorizedRepo: string,
  method: string,
+ expectedWrite: boolean,
 ): URL | null {
  let next: URL;
  try { next = new URL(location, currentUrl); } catch { return null; }
@@ -183,8 +234,304 @@ function resolveAuthorizedRedirect(
  if (next.username || next.password) return null;
  const parsed = parseGitSmartPath(method, next.pathname + next.search);
  if (!parsed) return null;
- if (parsed.repo !== authorizedRepo) return null;
+ if (parsed.repo !== authorizedRepo || parsed.write !== expectedWrite) return null;
  return next;
+}
+
+type ParsedReceivePackHeader =
+ | {status: 'need-more'}
+ | {status: 'invalid'; reason: string}
+ | {status: 'done'; command: HttpsWriteUpdate};
+
+/**
+ * Parses the Git Smart HTTP receive-pack pkt-line command section up to the `0000` flush packet.
+ * Enforces strictly one ref update command so packfile bytes following `0000` never need buffering.
+ */
+export function parseReceivePackHeader(buf: Buffer): ParsedReceivePackHeader {
+ let offset = 0;
+ let command: HttpsWriteUpdate | null = null;
+ while (offset < buf.length) {
+  if (buf.length - offset < 4) return {status: 'need-more'};
+  const lenHex = buf.subarray(offset, offset + 4).toString('ascii');
+  if (!/^[0-9a-f]{4}$/.test(lenHex)) {
+   return {status: 'invalid', reason: 'malformed git receive-pack pkt-line length'};
+  }
+  const len = parseInt(lenHex, 16);
+  if (len === 0) {
+   if (offset + 4 > MAX_RECEIVE_PACK_HEADER_BYTES) {
+    return {status: 'invalid', reason: 'receive-pack header exceeds limit'};
+   }
+   if (!command) return {status: 'invalid', reason: 'empty git receive-pack command list'};
+   return {status: 'done', command};
+  }
+  if (len < 4) {
+   return {status: 'invalid', reason: 'unexpected control pkt-line in receive-pack header'};
+  }
+  if (offset + len > MAX_RECEIVE_PACK_HEADER_BYTES) {
+   return {status: 'invalid', reason: 'receive-pack header exceeds limit'};
+  }
+  if (buf.length - offset < len) {
+   return {status: 'need-more'};
+  }
+  if (command) {
+   return {status: 'invalid', reason: 'multiple ref updates are not permitted'};
+  }
+  const payload = buf.subarray(offset + 4, offset + len);
+  offset += len;
+  const nul = payload.indexOf(0);
+  const headPart = (nul >= 0 ? payload.subarray(0, nul) : payload).toString('utf8').replace(/\n$/, '');
+  const parts = headPart.split(' ');
+  if (parts.length !== 3) {
+   return {status: 'invalid', reason: 'invalid receive-pack command line'};
+  }
+  const [oldOid, newOid, ref] = parts;
+  if (!OID_RE.test(oldOid) || !OID_RE.test(newOid) || oldOid.length !== newOid.length) {
+   return {status: 'invalid', reason: 'invalid object id in receive-pack command'};
+  }
+  if (!ref || /[\x00-\x1f\x7f ]/.test(ref)) {
+   return {status: 'invalid', reason: 'invalid ref name in receive-pack command'};
+  }
+  command = {oldOid, newOid, ref};
+ }
+ return {status: 'need-more'};
+}
+
+async function* replayPrefixAndRest(
+ prefixChunks: Buffer[],
+ req: http.IncomingMessage,
+ reqEnded: boolean,
+): AsyncGenerator<Buffer> {
+ for (const chunk of prefixChunks) yield chunk;
+ if (!reqEnded && !req.readableEnded) {
+  for await (const chunk of req) {
+   yield Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+  }
+ }
+}
+
+/**
+ * Reads only the bounded pkt-line header from a POST /git-receive-pack request (raw or gzipped),
+ * validates that it contains exactly one ref-update command, and returns a streaming Readable
+ * that replays the raw prefix chunks followed by the live request body with full backpressure.
+ */
+function inspectReceivePackRequest(
+ req: http.IncomingMessage,
+ isGzip: boolean,
+ signal: AbortSignal,
+): Promise<{ok: true; command: HttpsWriteUpdate; bodyStream: Readable} | {ok: false; reason: string}> {
+ return new Promise((resolve, reject) => {
+  if (signal.aborted) {
+   reject(Object.assign(new Error('Receive-pack inspection aborted'), {code: 'ABORT_ERR'}));
+   return;
+  }
+  const rawChunks: Buffer[] = [];
+  let rawBytes = 0;
+  let plainBuf: Buffer = Buffer.alloc(0);
+  let reqEnded = false;
+  let settled = false;
+  const gunzip = isGzip ? zlib.createGunzip({chunkSize: 4096}) : null;
+  const maxPlainCapture = MAX_RECEIVE_PACK_HEADER_BYTES + 1;
+
+  const cleanup = () => {
+   req.removeListener('data', onData);
+   req.removeListener('end', onEnd);
+   req.removeListener('error', onErr);
+   req.removeListener('aborted', onAbort);
+   signal.removeEventListener('abort', onAbort);
+   if (gunzip) {
+    gunzip.removeAllListeners();
+    gunzip.destroy();
+   }
+  };
+
+  const finishDeny = (reason: string) => {
+   if (settled) return;
+   settled = true;
+   req.pause();
+   cleanup();
+   resolve({ok: false, reason});
+  };
+
+  const finishAbort = (err?: any) => {
+   if (settled) return;
+   settled = true;
+   req.pause();
+   cleanup();
+   reject(err || Object.assign(new Error('Receive-pack inspection aborted'), {code: 'ABORT_ERR'}));
+  };
+
+  const appendPlain = (chunk: Buffer) => {
+   if (plainBuf.length >= maxPlainCapture) return;
+   const room = maxPlainCapture - plainBuf.length;
+   const slice = chunk.length > room ? chunk.subarray(0, room) : chunk;
+   plainBuf = plainBuf.length ? Buffer.concat([plainBuf, slice]) : slice;
+  };
+
+  const checkPlain = (eof: boolean) => {
+   if (settled) return;
+   // Always parse before applying the size limit so a legitimate first chunk >64 KiB containing
+   // a small pkt-line header immediately followed by packfile bytes succeeds without false 403s.
+   const parsed = parseReceivePackHeader(plainBuf);
+   if (parsed.status === 'invalid') {
+    finishDeny(parsed.reason);
+    return;
+   }
+   if (parsed.status === 'done') {
+    settled = true;
+    req.pause();
+    cleanup();
+    const bodyStream = Readable.from(replayPrefixAndRest(rawChunks, req, reqEnded));
+    resolve({ok: true, command: parsed.command, bodyStream});
+    return;
+   }
+   if (plainBuf.length > MAX_RECEIVE_PACK_HEADER_BYTES) {
+    finishDeny('receive-pack header exceeds limit');
+    return;
+   }
+   if (eof) {
+    finishDeny('incomplete git receive-pack header');
+   }
+  };
+
+  if (gunzip) {
+   gunzip.on('data', (chunk: Buffer) => {
+    if (settled) return;
+    appendPlain(chunk);
+    checkPlain(false);
+   });
+   gunzip.on('error', () => finishDeny('invalid gzipped receive-pack stream'));
+   gunzip.on('end', () => checkPlain(true));
+  }
+
+  const onData = (chunk: Buffer | string) => {
+   if (settled) return;
+   const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+   rawChunks.push(buf);
+   rawBytes += buf.length;
+   if (gunzip) {
+    req.pause();
+    gunzip.write(buf);
+    gunzip.flush(zlib.constants.Z_SYNC_FLUSH, () => {
+     if (settled) return;
+     if (rawBytes > MAX_RECEIVE_PACK_HEADER_BYTES) {
+      finishDeny('receive-pack header exceeds limit');
+      return;
+     }
+     if (!reqEnded) req.resume();
+    });
+   } else {
+    appendPlain(buf);
+    checkPlain(false);
+    if (!settled && rawBytes > MAX_RECEIVE_PACK_HEADER_BYTES) {
+     finishDeny('receive-pack header exceeds limit');
+    }
+   }
+  };
+
+  const onEnd = () => {
+   reqEnded = true;
+   if (settled) return;
+   if (gunzip) gunzip.end();
+   else checkPlain(true);
+  };
+
+  const onErr = (err: any) => finishAbort(err);
+  const onAbort = () => finishAbort();
+
+  req.on('data', onData);
+  req.on('end', onEnd);
+  req.on('error', onErr);
+  req.once('aborted', onAbort);
+  signal.addEventListener('abort', onAbort, {once: true});
+ });
+}
+
+/**
+ * Streaming Transform observer for GET /info/refs?service=git-receive-pack responses.
+ * Passes all bytes through unmodified while capturing the upstream-advertised OID for `targetRef`
+ * (or zero-OID when the ref does not exist yet on remote).
+ */
+function createRefAdvertisementObserver(
+ targetRef: string,
+ onComplete: (advertisedOid: string | null) => void,
+): Transform {
+ let pending: Buffer = Buffer.alloc(0);
+ let malformed = false;
+ let sawService = false;
+ let flushCount = 0;
+ let oidLen = 40;
+ let matchedOid: string | null = null;
+ let completed = false;
+
+ const consumePending = () => {
+  let offset = 0;
+  while (!malformed && pending.length - offset >= 4) {
+   const lenHex = pending.subarray(offset, offset + 4).toString('ascii');
+   if (!/^[0-9a-f]{4}$/.test(lenHex)) {
+    malformed = true;
+    break;
+   }
+   const len = parseInt(lenHex, 16);
+   if (len === 0) {
+    flushCount++;
+    offset += 4;
+    continue;
+   }
+   if (len < 4) {
+    malformed = true;
+    break;
+   }
+   if (pending.length - offset < len) break;
+   const payload = pending.subarray(offset + 4, offset + len);
+   offset += len;
+   const nul = payload.indexOf(0);
+   const line = (nul >= 0 ? payload.subarray(0, nul) : payload).toString('utf8').replace(/\n$/, '');
+   if (line === '# service=git-receive-pack') {
+    sawService = true;
+    continue;
+   }
+   const sp = line.indexOf(' ');
+   if (sp > 0) {
+    const oid = line.slice(0, sp);
+    const ref = line.slice(sp + 1);
+    if (OID_RE.test(oid)) {
+     oidLen = oid.length;
+     if (ref === targetRef) matchedOid = oid;
+    }
+   }
+  }
+  pending = offset > 0 ? pending.subarray(offset) : pending;
+  if (pending.length > MAX_RECEIVE_PACK_HEADER_BYTES) {
+   malformed = true;
+   pending = Buffer.alloc(0);
+  }
+ };
+
+ return new Transform({
+  transform(chunk, _encoding, cb) {
+   const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+   if (completed && buf.length > 0) {
+    malformed = true;
+    onComplete(null);
+   } else if (!malformed) {
+    pending = pending.length ? Buffer.concat([pending, buf]) : buf;
+    consumePending();
+    // Record advertised OID BEFORE forwarding the final flush-pkt chunk so a fast client
+    // starting POST /git-receive-pack immediately after seeing 0000 never races _flush().
+    if (!malformed && sawService && flushCount >= 2 && pending.length === 0) {
+     completed = true;
+     onComplete(matchedOid ?? '0'.repeat(oidLen));
+    }
+   }
+   cb(null, chunk);
+  },
+  flush(cb) {
+   if (!completed || malformed || pending.length !== 0) {
+    onComplete(null);
+   }
+   cb();
+  },
+ });
 }
 
 /**
@@ -196,11 +543,12 @@ function openUpstreamStream(
  target: URL,
  method: string,
  headers: Record<string, string>,
- clientReq: http.IncomingMessage | null,
+ bodyStream: Readable | null,
  signal: AbortSignal,
 ): Promise<{upReq: http.ClientRequest; upRes: http.IncomingMessage}> {
  return new Promise((resolve, reject) => {
   if (signal.aborted) {
+   bodyStream?.destroy();
    reject(Object.assign(new Error('Upstream request aborted'), {code: 'ABORT_ERR'}));
    return;
   }
@@ -226,6 +574,7 @@ function openUpstreamStream(
    const onAbortAfterResp = () => {
     upRes.destroy();
     upReq.destroy();
+    bodyStream?.destroy();
    };
    signal.addEventListener('abort', onAbortAfterResp, {once: true});
    upRes.once('close', () => {
@@ -236,18 +585,20 @@ function openUpstreamStream(
   });
 
   const onAbort = () => {
+   bodyStream?.destroy();
    upReq.destroy(Object.assign(new Error('Upstream request aborted'), {code: 'ABORT_ERR'}));
    finishErr(Object.assign(new Error('Upstream request aborted'), {code: 'ABORT_ERR'}));
   };
   signal.addEventListener('abort', onAbort, {once: true});
 
   upReq.on('timeout', () => {
+   bodyStream?.destroy();
    upReq.destroy(new Error('Upstream request timed out'));
   });
   upReq.on('error', finishErr);
 
-  if (clientReq && method === 'POST') {
-   void pipeline(clientReq, upReq).catch(err => {
+  if (bodyStream && method === 'POST') {
+   void pipeline(bodyStream, upReq).catch(err => {
     // Request stream abort/close cancels the upstream request without unhandled rejection.
     upReq.destroy();
     finishErr(err);
@@ -263,7 +614,9 @@ async function openUpstreamBound(
  upstreamOrigin: string,
  authorizedRepo: string,
  method: string,
+ expectedWrite: boolean,
  req: http.IncomingMessage,
+ bodyStream: Readable | null,
  authHeader: string | null,
  signal: AbortSignal,
  current: () => boolean,
@@ -274,8 +627,8 @@ async function openUpstreamBound(
   const {upReq, upRes} = await openUpstreamStream(
    target,
    method,
-   sanitizeUpstreamHeaders(req, authHeader),
-   method === 'POST' ? req : null,
+   sanitizeUpstreamHeaders(req, method, expectedWrite, authHeader),
+   method === 'POST' ? bodyStream : null,
    signal,
   );
   const status = upRes.statusCode || 502;
@@ -288,7 +641,7 @@ async function openUpstreamBound(
   if (method !== 'GET' || !loc || hop === MAX_REDIRECTS) {
    return {denied: 'Upstream redirect outside authorized repository scope'};
   }
-  const next = resolveAuthorizedRedirect(target, loc, upstreamOrigin, authorizedRepo, method);
+  const next = resolveAuthorizedRedirect(target, loc, upstreamOrigin, authorizedRepo, method, expectedWrite);
   if (!next) {
    return {denied: 'Upstream redirect outside authorized repository scope'};
   }
@@ -359,6 +712,16 @@ export async function startGitHttpsProxy(opts: GitHttpsProxyOptions): Promise<Gi
    res.end('repository outside authorized job scope\n');
    return;
   }
+  if (parsed.write && !job.write) {
+   res.writeHead(403, {'content-type': 'text/plain'});
+   res.end('write operation not permitted for this job\n');
+   return;
+  }
+  if (!parsed.write && job.write) {
+   res.writeHead(403, {'content-type': 'text/plain'});
+   res.end('read operation not permitted for write-scoped job\n');
+   return;
+  }
 
   if (inFlight >= maxConcurrent) {
    res.writeHead(503, {'content-type': 'text/plain', 'retry-after': '1'});
@@ -381,14 +744,89 @@ export async function startGitHttpsProxy(opts: GitHttpsProxyOptions): Promise<Gi
 
   let activeUpReq: http.ClientRequest | null = null;
   let activeUpRes: http.IncomingMessage | null = null;
+  let postBodyStream: Readable | null = method === 'POST' ? req : null;
 
   try {
    const target = new URL(parsed.upstreamPath, upstreamOrigin);
-   const shouldAuthFirst = job.authenticated;
+   const shouldAuthFirst = parsed.write || job.authenticated;
    if (shouldAuthFirst && (!job.canUseAuth || !job.githubToken)) {
     res.writeHead(403, {'content-type': 'text/plain'});
     res.end('authenticated operation requires authorized GitHub credentials\n');
     return;
+   }
+
+   // Trusted-boundary enforcement for git-receive-pack writes: inspect only the bounded pkt-line command
+   // header before opening upstream so unauthorized refs, extra refs, deletes, or mismatched updates are
+   // refused while the packfile itself still streams end-to-end with backpressure.
+   if (parsed.kind === 'receive-pack') {
+    if (job.writeConsumed) {
+     res.writeHead(403, {'content-type': 'text/plain'});
+     res.end('write ticket already consumed\n');
+     return;
+    }
+    const enc = String(req.headers['content-encoding'] || '').trim().toLowerCase();
+    if (enc && enc !== 'identity' && enc !== 'gzip' && enc !== 'x-gzip') {
+     res.writeHead(403, {'content-type': 'text/plain'});
+     res.end('unsupported content-encoding for receive-pack\n');
+     return;
+    }
+    const inspected = await inspectReceivePackRequest(req, enc === 'gzip' || enc === 'x-gzip', ac.signal);
+    if (!inspected.ok) {
+     if (!res.headersSent && !ac.signal.aborted) {
+      res.writeHead(403, {'content-type': 'text/plain'});
+      res.end(inspected.reason + '\n');
+     }
+     return;
+    }
+    postBodyStream = inspected.bodyStream;
+    const {command} = inspected;
+    const constraint = job.write!;
+    const denyWrite = (reason: string) => {
+     postBodyStream?.destroy();
+     postBodyStream = null;
+     if (!res.headersSent && !ac.signal.aborted) {
+      res.writeHead(403, {'content-type': 'text/plain'});
+      res.end(reason + '\n');
+     }
+    };
+    if (ZERO_OID_RE.test(command.newOid)) {
+     denyWrite('ref deletion is not permitted');
+     return;
+    }
+    if (command.ref !== constraint.ref) {
+     denyWrite('target ref outside authorized write scope');
+     return;
+    }
+    if (constraint.expectedNewOid && command.newOid !== constraint.expectedNewOid) {
+     denyWrite('target commit does not match authorized update');
+     return;
+    }
+    const expectedOldOid = constraint.expectedOldOid ?? job.advertisedOldOid;
+    if (!expectedOldOid || command.oldOid !== expectedOldOid) {
+     denyWrite('base commit does not match expected remote ref');
+     return;
+    }
+    if (!job.current()) {
+     denyWrite('Git authorization expired');
+     return;
+    }
+    if (constraint.verifyUpdate) {
+     let allowed = false;
+     try { allowed = !!(await constraint.verifyUpdate(command)); } catch { allowed = false; }
+     if (!allowed) {
+      denyWrite('write update rejected by policy');
+      return;
+     }
+    }
+    if (ac.signal.aborted || !job.current()) {
+     denyWrite('Git authorization expired');
+     return;
+    }
+    if (job.writeConsumed) {
+     denyWrite('write ticket already consumed');
+     return;
+    }
+    job.writeConsumed = true;
    }
 
    let opened = await openUpstreamBound(
@@ -396,12 +834,15 @@ export async function startGitHttpsProxy(opts: GitHttpsProxyOptions): Promise<Gi
     upstreamOrigin,
     job.repo,
     method,
+    parsed.write,
     req,
+    postBodyStream,
     shouldAuthFirst ? buildGithubAuthHeader(job.githubToken!) : null,
     ac.signal, job.current,
    );
 
    if ('denied' in opened) {
+    postBodyStream?.destroy();
     if (!res.headersSent && !ac.signal.aborted) {
      res.writeHead(403, {'content-type': 'text/plain'});
      res.end(opened.denied + '\n');
@@ -426,7 +867,9 @@ export async function startGitHttpsProxy(opts: GitHttpsProxyOptions): Promise<Gi
      upstreamOrigin,
      job.repo,
      method,
+     parsed.write,
      req,
+     null,
      buildGithubAuthHeader(job.githubToken),
      ac.signal, job.current,
     );
@@ -453,8 +896,16 @@ export async function startGitHttpsProxy(opts: GitHttpsProxyOptions): Promise<Gi
     if (typeof v === 'string' && v) respHeaders[name] = v;
    }
    res.writeHead(activeUpRes.statusCode || 502, respHeaders);
-   await pipeline(activeUpRes, res);
+   if (parsed.kind === 'info-refs' && parsed.write && job.write && activeUpRes.statusCode === 200) {
+    const observer = createRefAdvertisementObserver(job.write.ref, oid => {
+     job.advertisedOldOid = oid ?? undefined;
+    });
+    await pipeline(activeUpRes, observer, res);
+   } else {
+    await pipeline(activeUpRes, res);
+   }
   } catch (err: any) {
+   if (postBodyStream && postBodyStream !== req) postBodyStream.destroy();
    if (activeUpRes) discardResponse(activeUpRes);
    if (activeUpReq) activeUpReq.destroy();
    if (!ac.signal.aborted && !res.destroyed) {
@@ -500,6 +951,27 @@ export async function startGitHttpsProxy(opts: GitHttpsProxyOptions): Promise<Gi
   host: opts.host,
   port: addr.port,
   registerJob(spec: HttpsJobSpec) {
+   let write: HttpsWriteConstraint | undefined;
+   if (spec.write) {
+    const ref = String(spec.write.ref || '');
+    if (!HEAD_REF_RE.test(ref) || ref.includes('..')) {
+     throw new Error('Invalid authorized write ref');
+    }
+    const expectedNewOid = spec.write.expectedNewOid?.toLowerCase();
+    if (expectedNewOid !== undefined && (!OID_RE.test(expectedNewOid) || ZERO_OID_RE.test(expectedNewOid))) {
+     throw new Error('Invalid expectedNewOid for write job');
+    }
+    const expectedOldOid = spec.write.expectedOldOid?.toLowerCase();
+    if (expectedOldOid !== undefined && !OID_RE.test(expectedOldOid)) {
+     throw new Error('Invalid expectedOldOid for write job');
+    }
+    write = {
+     ref,
+     expectedNewOid,
+     expectedOldOid,
+     verifyUpdate: spec.write.verifyUpdate,
+    };
+   }
    const jobToken = randomBytes(32).toString('hex');
    const ttl = Math.max(50, spec.ttlMs);
    const expiryTimer = setTimeout(() => revokeJob(jobToken), ttl);
@@ -523,6 +995,7 @@ export async function startGitHttpsProxy(opts: GitHttpsProxyOptions): Promise<Gi
     repo: spec.repo.toLowerCase(),
     canUseAuth: spec.canUseAuth,
     githubToken: spec.githubToken,
+    write,
     authenticated: false,
     expiresAt: Date.now() + ttl,
     expiryTimer,
