@@ -54,8 +54,10 @@ function command(bin,...args) {
 
 function syntax() {
  const errors=[];
+ let count=0;
  const {parseSync}=createRequire(resolve('package.json'))('vite');
  for (const f of paths(['{core,channels,harnesses,mcp,prompts,deploy,image,extensions,examples,tests,scripts,site}/**/*.mjs','deploy/**/*.sh'])) {
+  count++;
   try {
    if (f.endsWith('.sh')) command('bash','-n',f);
    else {
@@ -65,6 +67,7 @@ function syntax() {
   } catch (error) { errors.push(f+'\n'+error.message); }
  }
  if (errors.length) throw Error(errors.join('\n'));
+ return count+' JavaScript and shell files';
 }
 
 function tests(files) {
@@ -79,7 +82,7 @@ function tests(files) {
    .map(line=>({line,ms:Number(line.match(/\(([\d.]+)ms\)$/)[1])})).sort((a,b)=>b.ms-a.ms).slice(0,3);
   for (const {line} of slowest) console.log(line.slice(0,180));
  }
- return files.length+' files · '+summary.filter(l=>/^ℹ (pass|skipped|todo) /.test(l)).map(l=>l.slice(2)).join(' · ');
+ return files.length+(files.length===1?' file':' files')+' · '+summary.filter(l=>/^ℹ (pass|skipped|todo) /.test(l)).map(l=>l.slice(2)).join(' · ');
 }
 
 function build() {
@@ -88,6 +91,12 @@ function build() {
  if (!files.length || !existsSync('dist/index.html')) throw Error('Missing production dashboard assets');
  const bytes=files.reduce((sum,path)=>sum+gzipSync(readFileSync(path)).length,0);
  return files.length+' JS bundles · '+(bytes/1024).toFixed(1)+' KiB gzip total';
+}
+
+// Only include the known aggregate in summaries, keeping command details in the log.
+function summarize(output,pattern) {
+ console.log(output);
+ return output.match(pattern)?.[0].trim() ?? 'Passed';
 }
 
 function main(args) {
@@ -101,17 +110,18 @@ function main(args) {
     catch (error) { failures.push(file+'\n'+error.message); }
    }
    if (failures.length) throw Error(failures.join('\n'));
+   return 'Backend and dashboard';
   },
-  boundaries:()=>console.log(command(node,join(here,'check-boundaries.mjs'))),
+  boundaries:()=>summarize(command(node,join(here,'check-boundaries.mjs')),/\d+ files, \d+ violations/),
   syntax,
-  egress:()=>console.log(command('python3','-B','-m','unittest','deploy/egress/test_policy.py')),
+  egress:()=>summarize(command('python3','-B','-m','unittest','deploy/egress/test_policy.py'),/\d+ tests/),
   permissions:()=>tests(sets.permissions),
   runtime:()=>tests(sets.runtime),
   sdk:()=>tests(sets.sdk),
-  packages:()=>console.log(command(node,join(here,'verify-packages.mjs'),'sdk-packages')),
+  packages:()=>summarize(command(node,join(here,'verify-packages.mjs'),'sdk-packages'),/Verified \d+ archives for [0-9.]+/),
   build,
   browser:()=>tests(['tests/web-shell.browser.mjs']),
-  docs:()=>console.log(command('npm','--prefix',join(here,'../site'),'run','build')),
+  docs:()=>summarize(command('npm','--prefix',join(here,'../site'),'run','build'),/\d+ HTML files, \d+ internal links and assets checked/),
   bench:()=>{
    const queue=JSON.parse(command(node,'tests/dispatch.bench.mjs'));
    const pool=JSON.parse(command(node,'tests/start-pool.bench.mjs','11','4','38'));

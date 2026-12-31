@@ -89,11 +89,12 @@ jobs:
       - name: Run ${{ matrix.suite }} tests
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: scripts/check "${{ matrix.suite }}"
-      - name: Host and worker dependency advisories
+      - name: Host dependency advisories
         if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.suite == 'permissions' }}
-        run: |
-          pnpm audit --audit-level=high
-          npm --prefix image audit --audit-level=high
+        run: pnpm audit --audit-level=high
+      - name: Worker dependency advisories
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.suite == 'permissions' }}
+        run: npm --prefix image audit --audit-level=high
       - name: Production dashboard and desktop/mobile browser flows
         if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.suite == 'runtime' }}
         run: scripts/check build browser
