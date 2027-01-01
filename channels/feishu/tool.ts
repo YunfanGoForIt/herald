@@ -172,7 +172,7 @@ const MAX_ARGS = 80, MAX_ARG_CHARS = 200000;
 
 const RESOURCE_DOWNLOAD_FLAGS = new Set(['--message-id', '--file-key', '--type', '--output']);
 const FEISHU_MESSAGE_ID_RE = /^om_[A-Za-z0-9_-]{1,128}$/;
-const FEISHU_FILE_KEY_RE = /^[^\s\x00-\x1f\x7f]{1,256}$/;
+const FEISHU_FILE_KEY_RE = /^[A-Za-z0-9_-]{1,256}$/;
 const FEISHU_RESOURCE_TYPE_RE = /^[A-Za-z0-9_-]{1,32}$/;
 
 /**
@@ -263,6 +263,12 @@ function parseOrigin(raw: any): any | null {
  }
 }
 
+function isActiveFeishuSupervisor(space: string, appId: string): boolean {
+ if (!space || !appId) return false;
+ const sup = getSetting('supervisor');
+ return Boolean(sup && sup.spaceId === space && sup.kind === 'feishu' && sup.appId === appId);
+}
+
 /**
  * Only `im +messages-resources-download` may fall back from `--as user` to `--as bot` when the
  * owner's user OAuth token lacks `im:message.group_msg:get_as_user`:
@@ -271,8 +277,9 @@ function parseOrigin(raw: any): any | null {
  * - Owner private seat (1:1 DM, dashboard, owner CLI) is allowed, except if the message is recorded
  *   locally as `handled='denied'`, `[已撤回]`, or another person's `p2p` DM.
  * - Group chat tasks are strictly bound to Feishu, the same app, the same space (or a non-team
- *   `globalGroup` whose `configSpace === lspace`), the same active group (`c.kind='group'`, `c.member=1`),
- *   and a non-denied, non-retracted message with a single validated `--message-id` and `--file-key`.
+ *   `globalGroup` whose `configSpace === lspace` with an active matching supervisor setting),
+ *   the same active group (`c.kind='group'`, `c.member=1`), and a non-denied, non-retracted message
+ *   with a single validated `--message-id` and `--file-key`.
  */
 export function canFallbackResourceDownloadToBot(
  args: string[],
@@ -315,7 +322,7 @@ export function canFallbackResourceDownloadToBot(
  if (origin.isPrivate || !origin.chatId) return false;
 
  const sameSpace = lspace === w.space_id;
- const validGlobalGroup = !IS_TEAM && w.space_id === 'private' && Boolean(origin.globalGroup) && origin.configSpace === lspace;
+ const validGlobalGroup = !IS_TEAM && w.space_id === 'private' && Boolean(origin.globalGroup) && origin.configSpace === lspace && isActiveFeishuSupervisor(lspace, credAppId);
  if (!sameSpace && !validGlobalGroup) return false;
 
  const msgSpace = lspace;
@@ -328,8 +335,8 @@ export function canFallbackResourceDownloadToBot(
 }
 
 /**
- * Re-verifies task liveness, Feishu credential stability, live team membership, and fallback eligibility
- * after awaiting `--as user` and before issuing `--as bot` (mitigates TOCTOU races).
+ * Re-verifies task liveness, Feishu credential stability, live supervisor/owner-DM binding, live team
+ * membership, and fallback eligibility after awaiting `--as user` and before issuing `--as bot` (fail-closed).
  */
 export function canFallbackResourceDownloadToBotLive(
  args: string[],
@@ -337,44 +344,57 @@ export function canFallbackResourceDownloadToBotLive(
  w: {task_id?: string; space_id: string; task: any},
  lspace: string,
 ): boolean {
- if (!expectedAppId || !w?.task || !lspace) return false;
- const liveCred = credential(lspace, 'feishu');
- const liveAppId = String(liveCred?.appId || '').trim();
- if (!liveCred?.enabled || !liveAppId || liveAppId !== expectedAppId) return false;
+ try {
+  if (!expectedAppId || !w?.task || !lspace) return false;
+  const liveCred = credential(lspace, 'feishu');
+  const liveAppId = String(liveCred?.appId || '').trim();
+  if (!liveCred?.enabled || !liveAppId || liveAppId !== expectedAppId) return false;
 
- const taskId = String(w.task_id || w.task?.id || '').trim();
- if (!taskId) return false;
- const liveTask: any = db.prepare('SELECT * FROM tasks WHERE id=?').get(taskId);
- if (!liveTask || liveTask.status !== 'running' || liveTask.space_id !== w.space_id) return false;
+  const taskId = String(w.task_id || w.task?.id || '').trim();
+  if (!taskId) return false;
+  const liveTask: any = db.prepare('SELECT * FROM tasks WHERE id=?').get(taskId);
+  if (!liveTask || liveTask.status !== 'running' || liveTask.space_id !== w.space_id) return false;
 
- const liveOrigin = parseOrigin(liveTask.origin);
- if (!liveOrigin) return false;
+  const liveOrigin = parseOrigin(liveTask.origin);
+  if (!liveOrigin) return false;
 
- if (!IS_TEAM) {
-  if (liveOrigin.teamUserId || liveOrigin.teamAdmission || liveOrigin.memberWorkspace || liveOrigin.sharedThread) return false;
-  if (liveTask.space_id === 'private' && liveOrigin.globalGroup) {
-   const sup = getSetting('supervisor');
-   if (sup && (sup.spaceId !== lspace || sup.kind !== 'feishu' || sup.appId !== liveAppId)) return false;
+  if (liveTask.space_id === 'private' && liveOrigin.platform === 'feishu' && !liveOrigin.globalGroup) {
+   const originSpace = String(liveOrigin.configSpace || '').trim();
+   const originCred = originSpace ? credential(originSpace, 'feishu') : null;
+   const originAppId = String(originCred?.appId || '').trim();
+   if (!originCred?.enabled || !originAppId || !isActiveFeishuSupervisor(originSpace, originAppId)) return false;
+   if (!originCred.ownerId || !originCred.privateChatId) return false;
+   if (!liveOrigin.isPrivate || String(liveOrigin.senderId || '') !== String(originCred.ownerId) || String(liveOrigin.chatId || '') !== String(originCred.privateChatId)) return false;
+   if (liveOrigin.appId && String(liveOrigin.appId) !== originAppId) return false;
   }
- } else {
-  if (liveOrigin.globalGroup) return false;
-  if (liveOrigin.teamUserId || liveOrigin.teamAdmission) {
-   if (liveOrigin.configSpace && liveOrigin.configSpace !== liveTask.space_id) return false;
-   if (!liveOrigin.appId || String(liveOrigin.appId) !== liveAppId || liveCred.ownerId === liveOrigin.senderId) return false;
-   if (!currentChannelRecipient(liveOrigin)) return false;
-   if (liveOrigin.delegated && !liveOrigin.approvedBy && teamPolicy(liveTask.space_id).chat === 'review') return false;
-  }
-  if (liveOrigin.platform === 'web') {
-   if (liveOrigin.delegated && !liveOrigin.ownerSubmitted && !liveOrigin.approvedBy && teamPolicy(liveTask.space_id).web !== 'delegated') return false;
-   if (liveOrigin.userId) {
-    const actor = actorForUserId(String(liveOrigin.userId));
-    if (!actor) return false;
-    try { requireSpaceAccess({actor}, liveTask.space_id, 'read'); } catch { return false; }
+
+  if (!IS_TEAM) {
+   if (liveOrigin.teamUserId || liveOrigin.teamAdmission || liveOrigin.memberWorkspace || liveOrigin.sharedThread) return false;
+   if (liveTask.space_id === 'private' && liveOrigin.globalGroup) {
+    if (!isActiveFeishuSupervisor(lspace, liveAppId)) return false;
+   }
+  } else {
+   if (liveOrigin.globalGroup) return false;
+   if (liveOrigin.teamUserId || liveOrigin.teamAdmission) {
+    if (liveOrigin.configSpace && liveOrigin.configSpace !== liveTask.space_id) return false;
+    if (!liveOrigin.appId || String(liveOrigin.appId) !== liveAppId || liveCred.ownerId === liveOrigin.senderId) return false;
+    if (!currentChannelRecipient(liveOrigin)) return false;
+    if (liveOrigin.delegated && !liveOrigin.approvedBy && teamPolicy(liveTask.space_id).chat === 'review') return false;
+   }
+   if (liveOrigin.platform === 'web') {
+    if (liveOrigin.delegated && !liveOrigin.ownerSubmitted && !liveOrigin.approvedBy && teamPolicy(liveTask.space_id).web !== 'delegated') return false;
+    if (liveOrigin.userId) {
+     const actor = actorForUserId(String(liveOrigin.userId));
+     if (!actor) return false;
+     requireSpaceAccess({actor}, liveTask.space_id, 'read');
+    }
    }
   }
- }
 
- return canFallbackResourceDownloadToBot(args, liveAppId, {...w, task: liveTask}, lspace);
+  return canFallbackResourceDownloadToBot(args, liveAppId, {...w, task: liveTask}, lspace);
+ } catch {
+  return false;
+ }
 }
 
 /** Runs a Feishu CLI download as user, falling back to bot only after strict scope + live TOCTOU checks. */
@@ -385,25 +405,20 @@ export async function runDownloadWithFallback(
  downloadFn: typeof larkDownload = larkDownload,
 ) {
  const initialAppId = String(credential(lspace, 'feishu')?.appId || '').trim();
- const initialSupervisor = JSON.stringify(getSetting('supervisor') ?? null);
  let {r, files} = await downloadFn(lspace, [...final, '--as', 'user'], sessionHome(w.task));
  let downloadHint: string | undefined;
  if (isUserScopeDownloadError(r) && canFallbackResourceDownloadToBotLive(final, initialAppId, w, lspace)) {
-  const liveOrigin = parseOrigin(w.task?.origin);
-  const supervisorUnchanged = !liveOrigin?.globalGroup || JSON.stringify(getSetting('supervisor') ?? null) === initialSupervisor;
-  if (supervisorUnchanged) {
-   const botRes = await downloadFn(lspace, [...final, '--as', 'bot'], sessionHome(w.task)).catch(() => null);
-   if (botRes?.r?.ok) {
-    r = botRes.r;
-    files = botRes.files;
-    if (botRes.files.length) {
-     event('collab', tr('Downloaded Feishu group attachment via bot identity after user OAuth scope error.', '飞书用户授权缺少群附件读取权限，已安全回退为机器人身份下载附件'), lspace, w.task_id || w.task?.id);
-    } else {
-     downloadHint = tr(
-      'Bot fallback download succeeded, but no file was handed over (the attachment may exceed the 50 MB download limit or produce no output file).',
-      '已回退为机器人身份完成下载，但未交付文件（附件可能超过 50 MB 下载上限或未生成输出文件）',
-     );
-    }
+  const botRes = await downloadFn(lspace, [...final, '--as', 'bot'], sessionHome(w.task)).catch(() => null);
+  if (botRes?.r?.ok) {
+   r = botRes.r;
+   files = botRes.files;
+   if (botRes.files.length) {
+    event('collab', tr('Downloaded Feishu group attachment via bot identity after user OAuth scope error.', '飞书用户授权缺少群附件读取权限，已安全回退为机器人身份下载附件'), lspace, w.task_id || w.task?.id);
+   } else {
+    downloadHint = tr(
+     'Bot fallback download succeeded, but no file was handed over (the attachment may exceed the 50 MB download limit or produce no output file).',
+     '已回退为机器人身份完成下载，但未交付文件（附件可能超过 50 MB 下载上限或未生成输出文件）',
+    );
    }
   }
  }

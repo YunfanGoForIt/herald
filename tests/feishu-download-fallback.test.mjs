@@ -82,6 +82,13 @@ test('parseResourceDownloadMessageId rejects duplicate flags, missing/malformed 
   parseResourceDownloadMessageId(['im', '+messages-resources-download', '--message-id', 'om_123', '--file-key', 'file\n1']),
   null,
  );
+ // Path / URL metacharacters in --file-key MUST be rejected
+ for (const badKey of ['../secret', 'a/b', 'a\\b', 'file_1?x=1', 'file_1#frag', 'file%2f1', 'file&a=1']) {
+  assert.equal(
+   parseResourceDownloadMessageId(['im', '+messages-resources-download', '--message-id', 'om_123', '--file-key', badKey]),
+   null,
+  );
+ }
  // Terminator, unknown flag, or wrong command MUST be rejected
  assert.equal(
   parseResourceDownloadMessageId(['im', '+messages-resources-download', '--message-id', 'om_grp', '--file-key', 'file_1', '--', '--message-id', 'om_dm']),
@@ -206,10 +213,24 @@ test('canFallbackResourceDownloadToBot enforces overheard, denied/retracted, pla
  assert.equal(canFallbackResourceDownloadToBot(dl('om_retracted_msg'), 'cli_app1', ownerDashboard, 's1'), false);
  assert.equal(canFallbackResourceDownloadToBot(dl('om_beta_msg'), 'cli_beta', ownerDashboard, 'beta'), false);
 
- // 7. Global group task (w.space_id = 'private', globalGroup: true, configSpace: 'alpha'): allowed for same group in alpha, blocked for other space
+ // 7. Global group task (w.space_id = 'private', globalGroup: true, configSpace: 'alpha'):
+ // MUST fail-closed when supervisor is null/mismatched, and allow only when supervisor matches alpha/feishu/cli_alpha
  const globalGrpTask = {space_id: 'private', task: {space_id: 'private', mode: 'work', origin: JSON.stringify({platform: 'feishu', configSpace: 'alpha', appId: 'cli_alpha', chatId: 'oc_global1', isPrivate: false, globalGroup: true, isOwner: false, senderId: 'u1', senderType: 'user'})}};
+ setSetting('supervisor', null);
+ assert.equal(canFallbackResourceDownloadToBot(dl('om_global_msg'), 'cli_alpha', globalGrpTask, 'alpha'), false);
+ const tGlobalNullSup = insertTask({
+  id: 't_global_null_sup',
+  space_id: 'private',
+  status: 'running',
+  origin: {platform: 'feishu', configSpace: 'alpha', appId: 'cli_alpha', chatId: 'oc_global1', isPrivate: false, globalGroup: true, isOwner: false, senderId: 'u1', senderType: 'user'},
+ });
+ assert.equal(canFallbackResourceDownloadToBotLive(dl('om_global_msg'), 'cli_alpha', {task_id: tGlobalNullSup.id, space_id: 'private', task: tGlobalNullSup}, 'alpha'), false);
+
+ setSetting('supervisor', {spaceId: 'alpha', kind: 'feishu', appId: 'cli_alpha'});
  assert.equal(canFallbackResourceDownloadToBot(dl('om_global_msg'), 'cli_alpha', globalGrpTask, 'alpha'), true);
+ assert.equal(canFallbackResourceDownloadToBotLive(dl('om_global_msg'), 'cli_alpha', {task_id: tGlobalNullSup.id, space_id: 'private', task: tGlobalNullSup}, 'alpha'), true);
  assert.equal(canFallbackResourceDownloadToBot(dl('om_grp1_msg'), 'cli_app1', globalGrpTask, 's1'), false);
+ setSetting('supervisor', null);
 });
 
 test('runDownloadWithFallback enforces TOCTOU live checks (cancelled task, changed cred, retracted msg) and handles oversized bot success', async () => {
@@ -285,7 +306,41 @@ test('runDownloadWithFallback enforces TOCTOU live checks (cancelled task, chang
  });
  assert.deepEqual(callsGlobal, ['user']);
 
- // F. Bot fallback succeeds (ok: true) but hands over 0 files (e.g. >50MB limit): returns bot result + explicit hint, not user scope error
+ // F. TOCTOU: private-space Feishu owner DM checks live ownerId / privateChatId / supervisor
+ const dmDl = ['im', '+messages-resources-download', '--message-id', 'om_p2p_msg', '--file-key', 'file_v3_4', '--type', 'file'];
+ const dmOrigin = {platform: 'feishu', configSpace: 's1', appId: 'cli_app1', chatId: 'oc_p2p1', isPrivate: true, isOwner: true, senderId: 'u_owner', senderType: 'user'};
+ setSetting('supervisor', {spaceId: 's1', kind: 'feishu', appId: 'cli_app1'});
+ const tOwnerDm = insertTask({id: 't_fallback_owner_dm', space_id: 'private', status: 'running', origin: dmOrigin});
+ assert.equal(canFallbackResourceDownloadToBotLive(dmDl, 'cli_app1', {task_id: tOwnerDm.id, space_id: 'private', task: tOwnerDm}, 's1'), true);
+ // Owner DM loses supervisor during --as user await -> MUST NOT invoke --as bot
+ const callsDmSup = [];
+ try {
+  await runDownloadWithFallback('s1', dmDl, {task_id: tOwnerDm.id, space_id: 'private', task: tOwnerDm}, async (_space, args) => {
+   callsDmSup.push(args.at(-1));
+   setSetting('supervisor', null);
+   return {r: {ok: false, error: {code: 99991672, message: 'missing_scope'}}, files: []};
+  });
+  assert.deepEqual(callsDmSup, ['user']);
+ } finally {
+  setSetting('supervisor', {spaceId: 's1', kind: 'feishu', appId: 'cli_app1'});
+ }
+ // Owner DM ownerId or privateChatId changes during --as user await -> MUST NOT invoke --as bot
+ const callsDmOwner = [];
+ try {
+  await runDownloadWithFallback('s1', dmDl, {task_id: tOwnerDm.id, space_id: 'private', task: tOwnerDm}, async (_space, args) => {
+   callsDmOwner.push(args.at(-1));
+   saveCredential('s1', 'feishu', {appId: 'cli_app1', appSecret: 'sec', enabled: true, ownerId: 'u_new_owner', privateChatId: 'oc_p2p1'});
+   return {r: {ok: false, error: {code: 99991672, message: 'missing_scope'}}, files: []};
+  });
+  assert.deepEqual(callsDmOwner, ['user']);
+  saveCredential('s1', 'feishu', {appId: 'cli_app1', appSecret: 'sec', enabled: true, ownerId: 'u_owner', privateChatId: 'oc_p2p_other_new'});
+  assert.equal(canFallbackResourceDownloadToBotLive(dmDl, 'cli_app1', {task_id: tOwnerDm.id, space_id: 'private', task: tOwnerDm}, 's1'), false);
+ } finally {
+  saveCredential('s1', 'feishu', {appId: 'cli_app1', appSecret: 'sec', enabled: true, ownerId: 'u_owner', privateChatId: 'oc_p2p1'});
+  setSetting('supervisor', null);
+ }
+
+ // G. Bot fallback succeeds (ok: true) but hands over 0 files (e.g. >50MB limit): returns bot result + explicit hint, not user scope error
  const tBig = insertTask({id: 't_fallback_oversized', space_id: 's1', status: 'running', origin: baseOrigin});
  const callsBig = [];
  const resBig = await runDownloadWithFallback('s1', dl, {task_id: tBig.id, space_id: 's1', task: tBig}, async (_space, args) => {
@@ -332,6 +387,19 @@ test('team mode TOCTOU re-verifies live channel membership before bot fallback',
    });
    assert.deepEqual(calls, ['user']);
    assert.equal(res.ok, false);
+
+   // Corrupted teamPolicy setting must fail-closed (never throw out of live check)
+   db.prepare("UPDATE users SET status='active' WHERE id='u_m1'").run();
+   const originDelegated = {...origin, delegated: true};
+   db.prepare("UPDATE tasks SET origin=? WHERE id='tt1'").run(JSON.stringify(originDelegated));
+   db.prepare("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)").run('teamPolicy:team1', JSON.stringify({chat: 'invalid_mode'}));
+   const callsCorrupt = [];
+   const resCorrupt = await runDownloadWithFallback('team1', dl, {task_id: task.id, space_id: 'team1', task: {...task, origin: JSON.stringify(originDelegated)}}, async (_space, args) => {
+    callsCorrupt.push(args.at(-1));
+    return {r: {ok: false, error: {code: 99991672, message: 'missing_scope'}}, files: []};
+   });
+   assert.deepEqual(callsCorrupt, ['user']);
+   assert.equal(resCorrupt.ok, false);
   `;
   execFileSync(process.execPath, ['--input-type=module', '-e', script], {
    cwd: process.cwd(),
