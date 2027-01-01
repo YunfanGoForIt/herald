@@ -132,7 +132,7 @@ function main(args) {
   linux:()=>{
    if (process.platform!=='linux' || !existsSync('/proc/self/fd')) throw Error('Linux with /proc is required');
    return tests(['fences','backup','backup-consistency','instances','modules','upgrade-and-permissions',
-    'start-pool','idle-scheduling','gitremote-https','scoped-connections','task-events','http-client',
+    'start-pool','idle-scheduling','gitremote-https','gitremote-https-push','scoped-connections','task-events','http-client',
     'team-rbac-chat','approval-lifecycle','dashboard-visibility','idle-work','task-event-streams','ci'].map(name=>'tests/'+name+'.test.mjs'));
   },
   permissions:()=>tests(sets.permissions),
