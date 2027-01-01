@@ -132,7 +132,7 @@ function Console({ auth, onLogout }: { auth: AuthState; onLogout: () => void }) 
     if (route.page !== 'tasks' || !route.id) openedFromList.current = false;
   }, [route.page, route.id]);
 
-  useEffect(() => setMenuOpen(false), [route.page, route.id]);
+  useEffect(() => setMenuOpen(false), [route.page, route.id, route.query]);
 
   useEffect(() => {
     if (!state) return;
@@ -202,6 +202,9 @@ function Console({ auth, onLogout }: { auth: AuthState; onLogout: () => void }) 
   const extPage = restricted ? undefined : extPages.find(p => p.id === requested)
     ?? (!known ? extPages.find(p => p.id === navOverrides.defaultPage) : undefined);
   const activePage = extPage?.id ?? (known && !restricted ? requested : 'overview');
+  const isFallbackRoute = restricted || activePage !== requested;
+  const activeRouteId = isFallbackRoute ? undefined : route.id;
+  const activeQuery = isFallbackRoute || !route.page ? undefined : route.query;
   const topbarRight = renderSlots(context.state, 'topbarRight', {});
   const isBleed = extPage?.fullBleed ?? (activePage === 'chat' || activePage === 'settings');
   const pageTitle = activePage === 'scene'
@@ -225,7 +228,8 @@ function Console({ auth, onLogout }: { auth: AuthState; onLogout: () => void }) 
       <div className="layout">
         <Sidebar
           current={activePage}
-          sceneId={route.id}
+          sceneId={activeRouteId}
+          currentQuery={activeQuery}
           open={menuOpen}
           online={online}
           canManageUsers={canManageUsers}

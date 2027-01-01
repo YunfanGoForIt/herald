@@ -4,7 +4,7 @@ import type { AppState } from '../types';
 export interface ExtensionSidebarItem {
   id: string;
   label: string;
-  /** Hash route path relative to `#/` (for example `miniapps/reading-list`). */
+  /** Hash route path relative to `#/` (for example `views/reading-list`). */
   path: string;
   /** Icon component (function, forwardRef, or memo) or short glyph/emoji string. */
   icon?: ComponentType<{ size?: number }> | string;
@@ -94,7 +94,7 @@ export function normalizeSidebarPath(raw: unknown): string | null {
     if (i === 0 && (seg.includes(':') || dec.includes(':'))) return null;
   }
 
-  return queryPart !== undefined ? `${routePart}?${queryPart}` : routePart;
+  return queryPart ? `${routePart}?${queryPart}` : routePart;
 }
 
 function normalizedQueryEntries(query: string): Array<[string, string]> {
@@ -111,6 +111,32 @@ function queriesMatch(itemQuery: string, currentQuery: string): boolean {
   return a.every(([k, v], i) => b[i][0] === k && b[i][1] === v);
 }
 
+function matchSidebarItem(
+  itemPath: string,
+  current: string,
+  routeId?: string,
+  currentQuery = '',
+): { matched: true; hasQuery: boolean } | null {
+  const clean = normalizeSidebarPath(itemPath);
+  if (!clean) return null;
+  const qIndex = clean.indexOf('?');
+  const routeOnly = qIndex >= 0 ? clean.slice(0, qIndex) : clean;
+  const itemQuery = qIndex >= 0 ? clean.slice(qIndex + 1) : '';
+  const [page, ...rest] = routeOnly.split('/');
+  if (page !== current) return null;
+  if (rest.length === 0) {
+    if (routeId) return null;
+  } else {
+    const targetId = decodeSafe(rest.join('/'));
+    if (routeId === undefined || routeId !== targetId) return null;
+  }
+  const hasQuery = itemQuery.length > 0 && normalizedQueryEntries(itemQuery).length > 0;
+  if (hasQuery) {
+    return queriesMatch(itemQuery, currentQuery) ? { matched: true, hasQuery: true } : null;
+  }
+  return { matched: true, hasQuery: false };
+}
+
 /** Matches an item's normalized path against the active router `current` page, optional `routeId`, and hash query. */
 export function isSidebarItemActive(
   itemPath: string,
@@ -118,36 +144,27 @@ export function isSidebarItemActive(
   routeId?: string,
   currentQuery = '',
 ): boolean {
-  const clean = normalizeSidebarPath(itemPath);
-  if (!clean) return false;
-  const [routeOnly, itemQuery] = clean.split('?');
-  const [page, ...rest] = routeOnly.split('/');
-  if (page !== current) return false;
-  if (rest.length === 0) {
-    if (routeId) return false;
-  } else {
-    const targetId = decodeSafe(rest.join('/'));
-    if (routeId === undefined || routeId !== targetId) return false;
-  }
-  if (itemQuery !== undefined) return queriesMatch(itemQuery, currentQuery);
-  return true;
+  return matchSidebarItem(itemPath, current, routeId, currentQuery) !== null;
 }
 
-/** Returns the unique key (`sectionId\0itemId`) of the first active section item, or null if none matches. */
+/** Returns the unique key (`sectionId\0itemId`) of the best active section item, preferring query-specific matches over bare route matches. */
 export function findActiveSidebarItemKey(
   sections: readonly ExtensionSidebarSection[],
   current: string,
   routeId?: string,
   currentQuery = '',
 ): string | null {
+  let fallbackKey: string | null = null;
   for (const section of sections) {
     for (const item of section.items) {
-      if (isSidebarItemActive(item.path, current, routeId, currentQuery)) {
-        return `${section.id}\0${item.id}`;
-      }
+      const match = matchSidebarItem(item.path, current, routeId, currentQuery);
+      if (!match) continue;
+      const key = `${section.id}\0${item.id}`;
+      if (match.hasQuery) return key;
+      if (fallbackKey === null) fallbackKey = key;
     }
   }
-  return null;
+  return fallbackKey;
 }
 
 /** Collects, validates, deduplicates and orders extension sidebar sections with per-provider fault isolation. */

@@ -39,6 +39,7 @@ export function sceneIcon(space: Space): LucideIcon {
 export function Sidebar({
   current,
   sceneId,
+  currentQuery = '',
   open,
   canManageUsers,
   onNavigate,
@@ -48,6 +49,7 @@ export function Sidebar({
 }: {
   current: string;
   sceneId?: string;
+  currentQuery?: string;
   open: boolean;
   canManageUsers?: boolean;
   onNavigate: (path: string) => void;
@@ -63,7 +65,6 @@ export function Sidebar({
   const toggleLabel = rail ? tr('expand') : tr('collapse');
   const sidebarWidgets = extensionSidebarWidgets(state);
   const sidebarSections = useMemo(() => extensionSidebarSections(state), [state, locale]);
-  const currentQuery = typeof window !== 'undefined' ? (window.location.hash.split('?')[1] || '') : '';
   const activeSectionItemKey = findActiveSidebarItemKey(sidebarSections, current, sceneId, currentQuery);
   const hasActiveSectionItem = activeSectionItemKey !== null;
   const footerSlots = renderSlots(state, 'sidebarFooter', {});

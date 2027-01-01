@@ -10,12 +10,21 @@ import type { AppState } from './types';
 export interface Route {
   page: string;
   id?: string;
+  query?: string;
 }
 
 function parseHash(): Route {
   // A '?key=value' tail (e.g. #/tasks?space=guest) is for the page to read; it is not part of the page name or id.
-  const [page, ...rest] = window.location.hash.replace(/^#\/?/, '').split('?')[0].split('/');
-  return { page: page || '', id: rest.length ? decodeURIComponent(rest.join('/')) : undefined };
+  const raw = window.location.hash.replace(/^#\/?/, '');
+  const qIndex = raw.indexOf('?');
+  const pathPart = qIndex >= 0 ? raw.slice(0, qIndex) : raw;
+  const query = qIndex >= 0 && qIndex + 1 < raw.length ? raw.slice(qIndex + 1) : undefined;
+  const [page, ...rest] = pathPart.split('/');
+  return {
+    page: page || '',
+    id: rest.length ? decodeURIComponent(rest.join('/')) : undefined,
+    query,
+  };
 }
 
 export function useRoute(): [Route, (path: string) => void] {

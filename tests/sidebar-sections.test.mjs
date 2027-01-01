@@ -36,10 +36,12 @@ test('normalizeSidebarGlyph preserves compound ZWJ/flag emojis as a single graph
   assert.equal(normalizeSidebarGlyph('a\nb'), undefined);
 });
 
-test('normalizeSidebarPath cleans hash/leading slashes and rejects traversal, fragments, and unsafe schemes', () => {
-  assert.equal(normalizeSidebarPath('miniapps/todo'), 'miniapps/todo');
-  assert.equal(normalizeSidebarPath('#/miniapps/todo'), 'miniapps/todo');
+test('normalizeSidebarPath cleans hash/leading slashes, strips trailing empty query, and rejects traversal, fragments, and unsafe schemes', () => {
+  assert.equal(normalizeSidebarPath('views/todo'), 'views/todo');
+  assert.equal(normalizeSidebarPath('#/views/todo'), 'views/todo');
   assert.equal(normalizeSidebarPath('/feed?tab=1'), 'feed?tab=1');
+  assert.equal(normalizeSidebarPath('tasks?'), 'tasks');
+  assert.equal(normalizeSidebarPath('#/tools/board?'), 'tools/board');
   for (const bad of [
     '',
     '   ',
@@ -51,36 +53,62 @@ test('normalizeSidebarPath cleans hash/leading slashes and rejects traversal, fr
     'https://evil.example/x',
     '//evil.example/x',
     '\\evil.example',
-    'miniapps/../settings',
-    'miniapps/%2e%2e/settings',
-    'miniapps/todo#frag',
-    'miniapps/',
-    'miniapps//a',
-    'miniapps/bad\npath',
+    'views/../settings',
+    'views/%2e%2e/settings',
+    'views/todo#frag',
+    'views/',
+    'views//a',
+    'views/bad\npath',
     'feed?a=1?b=2',
   ]) {
     assert.equal(normalizeSidebarPath(bad), null, `expected null for ${JSON.stringify(bad)}`);
   }
 });
 
-test('isSidebarItemActive and findActiveSidebarItemKey handle sub-ids, query matching, and unique active selection', () => {
+test('isSidebarItemActive and findActiveSidebarItemKey handle sub-ids, query matching, specificity priority, and unique active selection', () => {
   assert.equal(isSidebarItemActive('feed', 'feed', undefined), true);
   assert.equal(isSidebarItemActive('feed', 'feed', 'sub'), false);
-  assert.equal(isSidebarItemActive('miniapps/todo', 'miniapps', 'todo'), true);
-  assert.equal(isSidebarItemActive('miniapps/reading%20list', 'miniapps', 'reading list'), true);
+  assert.equal(isSidebarItemActive('views/todo', 'views', 'todo'), true);
+  assert.equal(isSidebarItemActive('views/reading%20list', 'views', 'reading list'), true);
   assert.equal(isSidebarItemActive('tasks?filter=active', 'tasks', undefined, ''), false);
   assert.equal(isSidebarItemActive('tasks?filter=active', 'tasks', undefined, 'filter=complete'), false);
   assert.equal(isSidebarItemActive('tasks?filter=active&space=p', 'tasks', undefined, 'space=p&filter=active'), true);
-  assert.equal(isSidebarItemActive('miniapps/other', 'miniapps', 'todo'), false);
+  assert.equal(isSidebarItemActive('tasks?redirect=https%3A%2F%2Fa.test%3Fb%3D1', 'tasks', undefined, 'redirect=https://a.test?b=1'), true);
+  assert.equal(isSidebarItemActive('views/other', 'views', 'todo'), false);
 
   const sections = resolveExtensionSidebarSections([
     () => [
-      { id: 's1', label: 'One', items: [{ id: 'i1', label: 'First', path: 'miniapps/todo' }] },
-      { id: 's2', label: 'Two', items: [{ id: 'i2', label: 'Duplicate Path', path: 'miniapps/todo' }] },
+      { id: 's1', label: 'One', items: [{ id: 'i1', label: 'First', path: 'views/todo' }] },
+      { id: 's2', label: 'Two', items: [{ id: 'i2', label: 'Duplicate Path', path: 'views/todo' }] },
     ],
   ], {});
-  assert.equal(findActiveSidebarItemKey(sections, 'miniapps', 'todo', ''), 's1\0i1');
+  assert.equal(findActiveSidebarItemKey(sections, 'views', 'todo', ''), 's1\0i1');
   assert.equal(findActiveSidebarItemKey(sections, 'chat', undefined, ''), null);
+
+  const querySections = resolveExtensionSidebarSections([
+    () => [
+      {
+        id: 'ext:tasks',
+        label: 'Tasks',
+        items: [
+          { id: 'all', label: 'All Tasks', path: 'tasks' },
+          { id: 'trailing', label: 'Trailing Query', path: 'tasks?' },
+          { id: 'active', label: 'Active Tasks', path: 'tasks?filter=active' },
+        ],
+      },
+      {
+        id: 'ext:more',
+        label: 'More',
+        items: [
+          { id: 'done', label: 'Done Tasks', path: 'tasks?filter=done' },
+        ],
+      },
+    ],
+  ], {});
+  assert.equal(findActiveSidebarItemKey(querySections, 'tasks', undefined, 'filter=active'), 'ext:tasks\0active');
+  assert.equal(findActiveSidebarItemKey(querySections, 'tasks', undefined, 'filter=done'), 'ext:more\0done');
+  assert.equal(findActiveSidebarItemKey(querySections, 'tasks', undefined, ''), 'ext:tasks\0all');
+  assert.equal(findActiveSidebarItemKey(querySections, 'tasks', undefined, 'filter=other'), 'ext:tasks\0all');
 });
 
 test('resolveExtensionSidebarSections preserves Lucide/memo icons, ZWJ glyphs, error isolation, dedupe and order', () => {
@@ -93,9 +121,9 @@ test('resolveExtensionSidebarSections preserves Lucide/memo icons, ZWJ glyphs, e
         label: 'Late',
         order: 50,
         items: [
-          { id: 'a', label: 'Lucide Item', path: '#/miniapps/a', icon: MessageSquare, badge: 3.8 },
-          { id: 'b', label: 'Memo Item', path: 'miniapps/b', icon: MemoIcon, badge: 0.4 },
-          { id: 'a', label: 'Duplicate A', path: 'miniapps/dup' },
+          { id: 'a', label: 'Lucide Item', path: '#/tools/a', icon: MessageSquare, badge: 3.8 },
+          { id: 'b', label: 'Memo Item', path: 'tools/b', icon: MemoIcon, badge: 0.4 },
+          { id: 'a', label: 'Duplicate A', path: 'tools/dup' },
           { id: 'bad', label: 'Bad URL', path: 'https://example.com' },
         ],
       },
@@ -108,17 +136,17 @@ test('resolveExtensionSidebarSections preserves Lucide/memo icons, ZWJ glyphs, e
     () => [
       {
         id: 'early',
-        label: 'Pinned Apps',
+        label: 'Pinned Views',
         order: 10,
         items: [
-          { id: 'family', label: 'Family Board', path: 'miniapps/family', icon: '👨‍👩‍👧‍👦', badge: 0 },
+          { id: 'family', label: 'Family Board', path: 'views/family', icon: '👨‍👩‍👧‍👦', badge: 0 },
         ],
       },
       {
         id: 'late',
         label: 'Duplicate Section',
         order: 1,
-        items: [{ id: 'z', label: 'Ignored', path: 'miniapps/z' }],
+        items: [{ id: 'z', label: 'Ignored', path: 'tools/z' }],
       },
       {
         id: 'default-order',

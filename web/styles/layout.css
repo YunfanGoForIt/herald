@@ -133,9 +133,10 @@
   align-items: center;
   justify-content: center;
   font-style: normal;
-  font-size: 15px;
+  font-size: 14px;
   line-height: 1;
-  overflow: hidden;
+  opacity: 0.85;
+  overflow: visible;
   flex: none;
 }
 .nav-item:hover { background: var(--surface-2); color: var(--text); }

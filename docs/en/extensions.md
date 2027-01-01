@@ -549,18 +549,18 @@ export default { connectors: { acme: AcmeCard } } satisfies ExtensionWeb;
 | `usage: ComponentType` | At the end of the Usage page. |
 | `system: ComponentType` | On the System page, next to the service facts. |
 | `task: ComponentType<{taskId: string}>` | In a task's detail, after its timeline (for example files the extension keeps for that task). |
-| `sidebarSections: (state: AppState) => ExtensionSidebarSection[]` | In the sidebar scroll area, using native navigation markup that stays visible in both expanded and rail modes. |
+| `sidebarSections: (state: AppState) => readonly ExtensionSidebarSection[]` | In the sidebar scroll area, using native navigation markup that stays visible in both expanded and rail modes. |
 
 - `pnpm build` bundles local extensions and external web parts named by `HERALD_EXTENSIONS` or `HERALD_PLUGIN_DIRS` in the build environment. Rebuild after adding a web part.
 - Shown only for extensions the server reports as loaded (present in `state.extensions`).
 - Server data: `useApp().state.extensions?.<name>` (`state()` or `stateForActor(actor)`). Your own routes: `request(path, method?, body?)`, where `path` is relative to `/api`.
-- Import only from `web/sdk.ts`: `api`, `request`, `useApp`, `useAsync`, `Button`, `useBusy`, `Field`, `Checkbox`, `SecretField`, `secretSaved`, `Badge`, `Card`, `Empty`, `Loading`, `ErrorNote`, `Note`, `Stat`, `Dialog`, `Tabs`, `Facts`, `Section`, `ConnectorCard`, `lines`, `RevokeButton`, `brand`, `formatTime`, the type `ExtensionWeb` and the dashboard's data types. `scripts/check` rejects imports of other `web/` modules and of server code from web parts, and server code importing `web/`.
+- Import only from `web/sdk.ts`: `api`, `request`, `useApp`, `useAsync`, `Button`, `useBusy`, `Field`, `Checkbox`, `SecretField`, `secretSaved`, `Badge`, `Card`, `Empty`, `Loading`, `ErrorNote`, `Note`, `Stat`, `Dialog`, `Tabs`, `Facts`, `Section`, `ConnectorCard`, `lines`, `RevokeButton`, `brand`, `formatTime`, the types `ExtensionWeb`, `ExtensionSidebarSection`, `ExtensionSidebarItem`, `ExtensionSidebarSectionProvider`, and the dashboard's data types. `scripts/check` rejects imports of other `web/` modules and of server code from web parts, and server code importing `web/`.
 
 ### Sidebar sections
 
 Declare `web.sidebar-sections` in `extension.json` under `requiresSdk` to contribute dynamic navigation groups via `sidebarSections(state)`. Unlike `sidebarWidgets`, sections render with native sidebar navigation markup so their icons stay visible and centered in compact rail mode (`navOverrides.rail: true`).
 
-Each section provides an `id`, `label`, optional numeric `order`, and `items` with `id`, `label`, hash `path` (relative to `#/`), optional icon component or short glyph string, optional `title`, and optional positive `badge`. Keep the function pure and read data from `state.extensions.<name>` (filtered per actor in `stateForActor`). Invalid paths or throwing providers are ignored without breaking the sidebar.
+Each section provides an `id`, `label`, optional numeric `order`, and `items` with `id`, `label`, hash `path` (relative to `#/`), optional icon component or short glyph string, optional `title`, and optional positive `badge`. Prefix `section.id` with your extension name (for example `<ext>:pinned`) so sections from different extensions do not collide when deduplicated. Keep the function pure and read data from `state.extensions.<name>` (filtered per actor in `stateForActor`). Invalid paths or throwing providers are ignored without breaking the sidebar.
 
 ### Chat panel
 

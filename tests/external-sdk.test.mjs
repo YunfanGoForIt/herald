@@ -48,7 +48,7 @@ test('external checkout → typecheck → same SDK registry → restricted route
   import {enqueue,closeCards,supportsCard} from '@herald/sdk/messaging';
   import {decisions,type DecisionInput} from '@herald/sdk/tasks';
   import {hookOrigin,type Actor,type ExtensionMcpServer,type ExtensionTool,type SdkFeature} from '@herald/sdk';
-  export const required: SdkFeature[] = ['web.chat-aside','web.settings-tabs','channel.supersede','channel.close','hooks.tools','team.decisions','mcp.sources','web.conditional-slots'];
+  export const required: SdkFeature[] = ['web.chat-aside','web.settings-tabs','web.sidebar-sections','channel.supersede','channel.close','hooks.tools','team.decisions','mcp.sources','web.conditional-slots'];
   export const hook = hookOrigin('desk',{id:'sender'},'event','west');
   export const server:ExtensionMcpServer = {name:'docs',command:'node',audience:['member'],sources:['hook:desk:west']};
   export const tool:ExtensionTool = {hookOnly:true,description:'Acknowledge',inputSchema:{type:'object'},run:async w=>w.task_id};
@@ -64,7 +64,15 @@ test('external checkout → typecheck → same SDK registry → restricted route
  writeFileSync(driver, `
   import type {} from '../card-test';
   import {instanceShmDir} from '@herald/sdk/driver';
-  import {defineWebExtension, t, type ExtensionSettingsTab, type SettingsNavGroupId} from '@herald/sdk/web';
+  import {
+   defineWebExtension,
+   t,
+   type ExtensionSettingsTab,
+   type ExtensionSidebarItem,
+   type ExtensionSidebarSection,
+   type ExtensionSidebarSectionProvider,
+   type SettingsNavGroupId,
+  } from '@herald/sdk/web';
   export const temp=()=>instanceShmDir();
   const settingsGroup: SettingsNavGroupId = 'system';
   const SettingsTabIcon = ({size = 15}: {size?: number}) => <span data-size={size} />;
@@ -78,8 +86,27 @@ test('external checkout → typecheck → same SDK registry → restricted route
    visible: state => Boolean(state.actor?.adminView),
    component: () => <div>{t('Settings','设置')}</div>,
   };
+  export const sidebarItem: ExtensionSidebarItem = {
+   id: 'portal-home',
+   label: 'Portal',
+   path: 'views/portal',
+   icon: SettingsTabIcon,
+   title: 'Team Portal',
+   badge: 2,
+  };
+  export const sidebarSections: ExtensionSidebarSectionProvider = state => {
+   if (!state.actor) return [];
+   const section: ExtensionSidebarSection = {
+    id: 'team-portal:pinned',
+    label: t('Pinned', '置顶'),
+    order: 10,
+    items: [sidebarItem, {id: 'portal-glyph', label: 'Tools', path: 'tools/quick', icon: '⚡'}],
+   };
+   return [section];
+  };
   export const conditional = defineWebExtension({
    settingsTabs: [settingsTab],
+   sidebarSections,
    slots:{chatAside:{visible:(state,ctx)=>!ctx.shared && !!state.actor,badge:state=>state.questions?.length||0,
     component:({threadId,onClose})=><button onClick={onClose}>{threadId}</button>}}
   });
@@ -142,6 +169,7 @@ test('SDK check rejects incompatible versions and invalid precompiled entrypoint
  const info=JSON.parse(sdk('features'));
  assert.ok(info.features.includes('chat.shared'));
  assert.ok(info.features.includes('web.settings-tabs'));
+ assert.ok(info.features.includes('web.sidebar-sections'));
  assert.equal(info.formats.componentManifest,'0.0.1');
  assert.deepEqual(JSON.parse(sdk('doctor')).formats,info.formats);
  writeFileSync(file,JSON.stringify({...manifest,schemaVersion:'9.0.0'}));

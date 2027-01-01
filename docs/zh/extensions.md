@@ -549,18 +549,18 @@ export default { connectors: { acme: AcmeCard } } satisfies ExtensionWeb;
 | `usage: ComponentType` | 「用量」页末尾。 |
 | `system: ComponentType` | 「系统」页，服务信息旁边。 |
 | `task: ComponentType<{taskId: string}>` | 任务详情里、时间线之后（例如扩展为这个任务保存的文件）。 |
-| `sidebarSections: (state: AppState) => ExtensionSidebarSection[]` | 侧栏滚动区内，使用原生导航结构，在展开态与收起图标栏（rail）下均可见。 |
+| `sidebarSections: (state: AppState) => readonly ExtensionSidebarSection[]` | 侧栏滚动区内，使用原生导航结构，在展开态与收起图标栏（rail）下均可见。 |
 
 - `pnpm build` 收集内核内的扩展，以及构建环境的 `HERALD_EXTENSIONS` 和 `HERALD_PLUGIN_DIRS` 指定的外部扩展。新增看板部件后需要重新构建。
 - 只显示服务端报告已加载的扩展（`state.extensions` 里有它）。
 - 服务端数据：`useApp().state.extensions?.<name>`（`state()` 或 `stateForActor(actor)`）。调用自己的路由：`request(path, method?, body?)`，`path` 相对 `/api`。
-- 只从 `web/sdk.ts` 引用：`api`、`request`、`useApp`、`useAsync`、`Button`、`useBusy`、`Field`、`Checkbox`、`SecretField`、`secretSaved`、`Badge`、`Card`、`Empty`、`Loading`、`ErrorNote`、`Note`、`Stat`、`Dialog`、`Tabs`、`Facts`、`Section`、`ConnectorCard`、`lines`、`RevokeButton`、`brand`、`formatTime`、类型 `ExtensionWeb` 和看板数据的类型。`scripts/check` 拒绝看板部件引用 `web/` 的其他模块或服务端代码，也拒绝服务端代码引用 `web/`。
+- 只从 `web/sdk.ts` 引用：`api`、`request`、`useApp`、`useAsync`、`Button`、`useBusy`、`Field`、`Checkbox`、`SecretField`、`secretSaved`、`Badge`、`Card`、`Empty`、`Loading`、`ErrorNote`、`Note`、`Stat`、`Dialog`、`Tabs`、`Facts`、`Section`、`ConnectorCard`、`lines`、`RevokeButton`、`brand`、`formatTime`、类型 `ExtensionWeb`、`ExtensionSidebarSection`、`ExtensionSidebarItem`、`ExtensionSidebarSectionProvider` 和看板数据的类型。`scripts/check` 拒绝看板部件引用 `web/` 的其他模块或服务端代码，也拒绝服务端代码引用 `web/`。
 
 ### 侧栏分组导航
 
 在 `extension.json` 的 `requiresSdk` 中声明 `web.sidebar-sections` 后，扩展可通过 `sidebarSections(state)` 注入动态导航分组。与在收起图标栏下隐藏的 `sidebarWidgets` 不同，分组导航使用宿主原生侧栏节点，图标在展开态与收起图标栏（`navOverrides.rail: true`）下都能居中显示并附带悬浮提示。
 
-每个分组包含 `id`、`label`、可选数值排序 `order` 与 `items`（含 `id`、`label`、相对 `#/` 的路由 `path`、可选图标组件或短字符/Emoji、可选 `title` 与正整数 `badge`）。回调应保持纯净，仅读取 `state.extensions.<name>`（由服务端 `stateForActor` 按账号过滤）；非法路径或抛错的提供方会被自动忽略，不影响侧栏渲染。
+每个分组包含 `id`、`label`、可选数值排序 `order` 与 `items`（含 `id`、`label`、相对 `#/` 的路由 `path`、可选图标组件或短字符/Emoji、可选 `title` 与正整数 `badge`）。建议为 `section.id` 加上扩展名前缀（例如 `<ext>:pinned`），避免多个扩展间的分组 ID 碰撞导致去重跳过。回调应保持纯净，仅读取 `state.extensions.<name>`（由服务端 `stateForActor` 按账号过滤）；非法路径或抛错的提供方会被自动忽略，不影响侧栏渲染。
 
 ### 对话侧栏
 
