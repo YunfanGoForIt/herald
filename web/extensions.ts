@@ -5,7 +5,10 @@
 import {setExtensionLocaleLookup,type LocalePack} from './i18n';
 import type { ComponentType } from 'react';
 import { extensions as all, harnesses as harnessWeb } from 'virtual:herald-plugins';
+import { resolveExtensionSettingsTabs, type SettingsNavGroupId } from './lib/settings-tabs';
 import type { AppState, ConnectorId } from './types';
+
+export type { SettingsNavGroupId };
 
 export interface ExtensionPage {
   id: string;
@@ -24,6 +27,15 @@ export interface ExtensionPage {
 export interface ExtensionSettingsTab {
   id: string;
   label: string;
+  icon?: ComponentType<{ size?: number }>;
+  /** Target settings navigation group (defaults to 'extensions'). */
+  group?: SettingsNavGroupId;
+  /** Optional sort order within the target group (lower comes first; defaults to 100). */
+  order?: number;
+  /** Additional search keywords indexed by the Settings search box. */
+  keywords?: string;
+  /** Synchronous presentation filter. Server routes must still authorize the caller. */
+  visible?: (state: AppState) => boolean;
   component: ComponentType;
 }
 
@@ -98,7 +110,7 @@ export interface ExtensionWeb {
   pages?: ExtensionPage[];
   /** Hide/rename core navigation entries or override the default landing page. */
   navOverrides?: ExtensionNavOverrides;
-  /** Extra tabs rendered on the 系统 page. */
+  /** Extra tabs rendered in Settings (slotted into their target group or 'extensions'). */
   settingsTabs?: ExtensionSettingsTab[];
   /** Extra widgets rendered in the sidebar below navigation. */
   sidebarWidgets?: ComponentType[];
@@ -153,7 +165,10 @@ export function extensionNavOverrides(state: AppState) {
 }
 
 export function extensionSettingsTabs(state: AppState): ExtensionSettingsTab[] {
-  return loadedExtensions(state).flatMap(([, web]) => web.settingsTabs || []);
+  return resolveExtensionSettingsTabs(
+    loadedExtensions(state).flatMap(([, web]) => web.settingsTabs || []),
+    state,
+  );
 }
 
 export function extensionSidebarWidgets(state: AppState): ComponentType[] {

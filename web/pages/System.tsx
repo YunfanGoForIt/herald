@@ -23,14 +23,19 @@ export default function System({ section, embedded = false }: { section?: System
   const [localView, setLocalView] = useState<string>(window.location.hash.startsWith('#/system/secrets') ? 'secrets' : 'backup');
   const owner = state.actor?.role === 'owner' && state.actor.adminView;
   const selected = section || localView;
-  const view = !owner && (selected === 'mcp' || selected === 'secrets') ? 'models' : selected;
+  const extraTabs = extensionSettingsTabs(state);
+  const { accountCards } = extensionAuth(state);
+  const isCoreSection = (s: string): s is SystemSection =>
+    s === 'backup' || s === 'models' || s === 'secrets' || s === 'mcp' || s === 'skills' || s === 'events';
+  let view = !owner && (selected === 'mcp' || selected === 'secrets') ? 'models' : selected;
+  if (!embedded && !isCoreSection(view) && !extraTabs.some(t => t.id === view)) {
+    view = 'backup';
+  }
   const [snapBusy, wrapSnap] = useBusy();
   const [exportBusy, wrapExport] = useBusy();
   const snapshots = state.snapshots || [];
   const skills = state.skills || [];
   const runtime = (state.runtime || {}) as Record<string, any>;
-  const extraTabs = extensionSettingsTabs(state);
-  const { accountCards } = extensionAuth(state);
   const activeExtTab = !embedded ? extraTabs.find(t => t.id === view) : undefined;
 
   const titles: Record<SystemSection, { title: string; subtitle: string }> = {
