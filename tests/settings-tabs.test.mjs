@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  CORE_SETTINGS_KEYS,
   normalizeSettingsGroup,
   resolveExtensionSettingsTabs,
   RESERVED_SETTINGS_KEYS,
@@ -42,14 +43,19 @@ test('resolveExtensionSettingsTabs filters via visible(state), isolates exceptio
 });
 
 test('resolveExtensionSettingsTabs blocks reserved core settings keys and duplicate ids', () => {
-  for (const key of ['appearance', 'account', 'users', 'models', 'secrets', 'mcp', 'backup', 'events']) {
+  for (const key of ['appearance', 'account', 'users', 'models', 'secrets', 'mcp', 'skills', 'backup', 'overview', 'tasks', 'collab', 'usage', 'events']) {
     assert.ok(RESERVED_SETTINGS_KEYS.has(key));
   }
+  assert.equal(RESERVED_SETTINGS_KEYS.size, CORE_SETTINGS_KEYS.length);
+  assert.equal(RESERVED_SETTINGS_KEYS.has('spaces'), false);
   const resolved = resolveExtensionSettingsTabs([
+    { id: 'appearance', label: 'Shadow Appearance' },
+    { id: 'models', label: 'Shadow Models' },
     { id: 'secrets', label: 'Shadow Secrets' },
     { id: 'account', label: 'Shadow Account' },
-    { id: 'custom-vault', label: 'First Vault' },
-    { id: 'custom-vault', label: 'Duplicate Vault' },
+    { id: 'spaces', label: 'Spaces', group: 'general', order: 10 },
+    { id: 'custom-vault', label: 'First Vault', order: 20 },
+    { id: 'custom-vault', label: 'Duplicate Vault', order: 30 },
   ], dummyState);
-  assert.deepEqual(resolved.map(t => `${t.id}:${t.label}`), ['custom-vault:First Vault']);
+  assert.deepEqual(resolved.map(t => `${t.id}:${t.label}`), ['spaces:Spaces', 'custom-vault:First Vault']);
 });

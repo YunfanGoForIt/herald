@@ -30,11 +30,11 @@ export interface ExtensionSettingsTab {
   icon?: ComponentType<{ size?: number }>;
   /** Target settings navigation group (defaults to 'extensions'). */
   group?: SettingsNavGroupId;
-  /** Optional sort order within the target group (lower comes first; defaults to 100). */
+  /** Optional sort order among extension tabs within the target group, placed after built-in items (lower comes first; defaults to 100). */
   order?: number;
   /** Additional search keywords indexed by the Settings search box. */
   keywords?: string;
-  /** Synchronous presentation filter. Server routes must still authorize the caller. */
+  /** Synchronous presentation filter for UI display only. Server routes must still authorize the caller independently. */
   visible?: (state: AppState) => boolean;
   component: ComponentType;
 }

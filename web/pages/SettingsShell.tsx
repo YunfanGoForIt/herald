@@ -2,13 +2,14 @@ import { useEffect, useMemo, useState, type ComponentType } from 'react';
 import {
   ArrowLeft, BarChart3, Check, ChevronRight, Cpu, HardDriveDownload, KeyRound,
   LayoutDashboard, ListChecks, LogOut, MessagesSquare, Palette, PanelLeft, Plug, Puzzle,
-  ScrollText, Search, ShieldCheck, Users as UsersIcon, X,
+  ScrollText, Search, ShieldCheck, Users as UsersIcon, X, type LucideIcon,
 } from 'lucide-react';
 import { applyTheme, brand, getSavedTheme, isTeam, THEMES, type ThemeId } from '../brand';
 import { useApp } from '../context';
 import { taskAttention } from '../lib/task-view';
 import { extensionAuth, extensionSettingsTabs, type SettingsNavGroupId } from '../extensions';
-import { normalizeSettingsGroup } from '../lib/settings-tabs';
+import { normalizeSettingsGroup, type CoreSettingsKey } from '../lib/settings-tabs';
+import { ExtensionSlot } from '../components/ExtensionSlot';
 import { AgentAvatar } from '../components/Logo';
 import { Card } from '../components/ui';
 import { FeishuLoginCard, PreferencesCard } from '../connectors/SettingsConnectors';
@@ -24,28 +25,17 @@ import messages from '../locales/settings';
 
 const tr = createTranslator(messages);
 
-export type SettingsKey =
-  | 'appearance'
-  | 'account'
-  | 'users'
-  | 'models'
-  | 'secrets'
-  | 'mcp'
-  | 'skills'
-  | 'backup'
-  | 'overview'
-  | 'tasks'
-  | 'collab'
-  | 'usage'
-  | 'events'
-  | (string & {});
+export type SettingsKey = CoreSettingsKey | (string & {});
 
-interface SettingsNavItem {
+type SettingsNavIcon =
+  | { icon: LucideIcon; customIcon?: false }
+  | { icon: ComponentType<{ size?: number }>; customIcon: true };
+
+type SettingsNavItem = SettingsNavIcon & {
   key: SettingsKey;
   label: string;
-  icon: ComponentType<{ size?: number; strokeWidth?: number }>;
   keywords: string;
-}
+};
 
 interface SettingsNavGroup {
   id: string;
@@ -168,11 +158,12 @@ export function SettingsShell({
     };
     for (const tab of extraTabs) {
       const targetGroup = normalizeSettingsGroup(tab.group);
+      const keywords = typeof tab.keywords === 'string' ? tab.keywords : '';
       extraByGroup[targetGroup].push({
         key: tab.id,
         label: tab.label,
-        icon: tab.icon || Puzzle,
-        keywords: [tab.label, tab.id, tab.keywords || '', tr('extensionKeywords')].filter(Boolean).join(' '),
+        ...(tab.icon ? { icon: tab.icon, customIcon: true as const } : { icon: Puzzle }),
+        keywords: [tab.label, tab.id, keywords, tr('extensionKeywords')].filter(Boolean).join(' '),
       });
     }
 
@@ -278,7 +269,13 @@ export function SettingsShell({
           return <System section={effectiveKey as SystemSection} embedded />;
         }
         const extTab = extraTabs.find(t => t.id === effectiveKey);
-        if (extTab) return <extTab.component />;
+        if (extTab) {
+          return (
+            <ExtensionSlot key={`${state.actor?.userId}:${extTab.id}`} name={extTab.label || extTab.id}>
+              <extTab.component />
+            </ExtensionSlot>
+          );
+        }
         return <AppearanceView />;
       }
     }
@@ -320,7 +317,6 @@ export function SettingsShell({
             <div key={group.id} className="st-group">
               <div className="st-group-label">{group.label}</div>
               {group.items.map(item => {
-                const Icon = item.icon;
                 const active = effectiveKey === item.key;
                 const badge = metaCount[item.key];
                 return (
@@ -330,7 +326,11 @@ export function SettingsShell({
                     className={active ? 'st-item active' : 'st-item'}
                     onClick={() => onSelect(item.key)}
                   >
-                    <Icon size={15} strokeWidth={active ? 2.1 : 1.75} />
+                    {item.customIcon ? (
+                      <item.icon size={15} />
+                    ) : (
+                      <item.icon size={15} strokeWidth={active ? 2.1 : 1.75} />
+                    )}
                     <span className="st-item-label">{item.label}</span>
                     {badge && (
                       <b className={badge.subtle ? 'st-count subtle' : badge.warn ? 'st-count warn' : 'st-count'}>

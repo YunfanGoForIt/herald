@@ -5,6 +5,7 @@ import { brand } from '../brand';
 import { useApp } from '../context';
 import { formatTime } from '../format';
 import { Badge, Button, Card, Empty, Facts, Field, Tabs, useBusy } from '../components/ui';
+import { ExtensionSlot } from '../components/ExtensionSlot';
 import { PageHeader } from './PageHeader';
 import { extensionAuth, extensionSettingsTabs, loadedExtensions } from '../extensions';
 import { Models } from './Models';
@@ -23,7 +24,7 @@ export default function System({ section, embedded = false }: { section?: System
   const [localView, setLocalView] = useState<string>(window.location.hash.startsWith('#/system/secrets') ? 'secrets' : 'backup');
   const owner = state.actor?.role === 'owner' && state.actor.adminView;
   const selected = section || localView;
-  const extraTabs = extensionSettingsTabs(state);
+  const extraTabs = embedded ? [] : extensionSettingsTabs(state);
   const { accountCards } = extensionAuth(state);
   const isCoreSection = (s: string): s is SystemSection =>
     s === 'backup' || s === 'models' || s === 'secrets' || s === 'mcp' || s === 'skills' || s === 'events';
@@ -69,7 +70,11 @@ export default function System({ section, embedded = false }: { section?: System
         </>
       )}
 
-      {activeExtTab && <activeExtTab.component />}
+      {activeExtTab && (
+        <ExtensionSlot key={`${state.actor?.userId}:${activeExtTab.id}`} name={activeExtTab.label || activeExtTab.id}>
+          <activeExtTab.component />
+        </ExtensionSlot>
+      )}
 
       {view === 'secrets' && <Secrets />}
       {view === 'mcp' && <Mcp />}

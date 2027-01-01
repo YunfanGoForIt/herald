@@ -5,12 +5,11 @@ export type SettingsNavGroupId = (typeof SETTINGS_NAV_GROUPS)[number];
 
 const GROUP_SET = new Set<string>(SETTINGS_NAV_GROUPS);
 
-/** Core SettingsShell keys that extension settings tabs must never shadow. */
-export const RESERVED_SETTINGS_KEYS = new Set<string>([
+/** Built-in SettingsShell keys that extension settings tabs must never shadow. */
+export const CORE_SETTINGS_KEYS = [
   'appearance',
   'account',
   'users',
-  'spaces',
   'models',
   'secrets',
   'mcp',
@@ -21,7 +20,12 @@ export const RESERVED_SETTINGS_KEYS = new Set<string>([
   'collab',
   'usage',
   'events',
-]);
+] as const;
+
+export type CoreSettingsKey = (typeof CORE_SETTINGS_KEYS)[number];
+
+/** Core SettingsShell keys that extension settings tabs must never shadow. */
+export const RESERVED_SETTINGS_KEYS: ReadonlySet<string> = new Set<string>(CORE_SETTINGS_KEYS);
 
 export function normalizeSettingsGroup(group?: string): SettingsNavGroupId {
   return group && GROUP_SET.has(group) ? (group as SettingsNavGroupId) : 'extensions';
