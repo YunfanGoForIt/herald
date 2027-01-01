@@ -130,6 +130,7 @@ export const api = {
   collab: () => request<CollabData>('/collab'),
   saveCollab: (p: Partial<CollabSettings>) => request('/collab/settings', 'PUT', p),
   pollNow: () => request('/collab/poll', 'POST'),
+  dismissCall: (id: string) => request(`/collab/calls/${encodeURIComponent(id)}/dismiss`, 'POST'),
 
   // Backups
   snapshot: () => request('/backup/snapshot', 'POST'),

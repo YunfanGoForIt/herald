@@ -1,11 +1,25 @@
 // Dashboard API: Preferences and collaboration settings; a manual chat poll.
 import {z} from 'zod';
-import {getSetting, setSetting, event} from '../store.ts';
+import {db, getSetting, setSetting, event} from '../store.ts';
 import {pollNow} from '../conversation/connectors.ts';
-import {collabState, saveCollabSettings} from '../conversation/collab.ts';
+import {collabState, dismissCollabCall, saveCollabSettings} from '../conversation/collab.ts';
 
-import {requireRole, readableSpaces} from '../auth/guard.ts';
+import {requireRole, readableSpaces, writableSpaces, type Actor} from '../auth/guard.ts';
 import type {FastifyInstance} from 'fastify';
+
+function allSpacesCovered(allowed: Set<string>): boolean {
+ return !(db.prepare('SELECT id FROM spaces').all() as {id: string}[]).some(s => !allowed.has(String(s.id)));
+}
+
+function requireCollabAccess(req: unknown, reply: any, level: 'read' | 'write'): {actor: Actor; allowed: Set<string>} | null {
+ const actor = requireRole(req, ['owner', 'admin']);
+ const allowed = new Set(level === 'write' ? writableSpaces(actor) : readableSpaces(actor));
+ if (!allSpacesCovered(allowed)) {
+  reply.code(403).send({error: '群协作需要完整的空间权限'});
+  return null;
+ }
+ return {actor, allowed};
+}
 
 export function collabRoutes(app: FastifyInstance) {
 // ---------------------------------------------------------------------------------------------
@@ -21,13 +35,16 @@ app.put('/api/preferences', async (req) => {
 });
 
 app.get('/api/collab', async (req, reply) => {
- const actor = requireRole(req, ['owner', 'admin']);
- if (readableSpaces(actor).length !== actor.spaces.length) return reply.code(403).send({error: '群协作需要完整的空间权限'});
- return collabState(actor.isOwner);
+ const access = requireCollabAccess(req, reply, 'read');
+ if (!access) return;
+ return {
+  ...collabState(access.actor.isOwner),
+  canWrite: allSpacesCovered(new Set(writableSpaces(access.actor))),
+ };
 });
 
-app.put('/api/collab/settings', async (req) => {
- requireRole(req, ['owner', 'admin']);
+app.put('/api/collab/settings', async (req, reply) => {
+ if (!requireCollabAccess(req, reply, 'write')) return;
  const effort = z.enum(['low', 'medium', 'high', 'xhigh', 'max']);
  const p = z.object({
   pollSeconds: z.number().int().min(30).max(1800),
@@ -53,9 +70,20 @@ app.put('/api/collab/settings', async (req) => {
  return {ok: true};
 });
 
-app.post('/api/collab/poll', async (req) => {
- requireRole(req, ['owner', 'admin']);
+app.post('/api/collab/poll', async (req, reply) => {
+ if (!requireCollabAccess(req, reply, 'write')) return;
  await pollNow();
+ return {ok: true};
+});
+
+app.post('/api/collab/calls/:id/dismiss', async (req: any, reply) => {
+ const access = requireCollabAccess(req, reply, 'write');
+ if (!access) return;
+ const {actor, allowed} = access;
+ const id = String(req.params?.id || '').trim();
+ const dismissed = id ? dismissCollabCall(id, actor.isOwner, allowed) : null;
+ if (!dismissed) return reply.code(404).send({error: '未找到待处理的呼叫记录'});
+ event('collab', `${actor.userId} 已将未接单呼叫 ${id.slice(0, 8)} 标记为已处理`, dismissed.spaceId);
  return {ok: true};
 });
 
