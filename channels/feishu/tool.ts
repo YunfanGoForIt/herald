@@ -5,7 +5,7 @@
 import {t as tr} from '../../core/sdk.ts';
 import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {db, root, credential, getSetting, sessionHome, attachmentsFor, readFileIn, taskRoots, AGENT, OWNER, profile, authorizedWork, ownerReleased, ownerAlias, taint, must} from '../../core/sdk.ts';
+import {db, root, credential, event, getSetting, sessionHome, attachmentsFor, readFileIn, taskRoots, AGENT, OWNER, profile, authorizedWork, ownerPrivateSeat, ownerReleased, ownerAlias, taint, must} from '../../core/sdk.ts';
 import {isP2P} from './feishu.ts';
 import {larkDownload} from './lark.ts';
 import {runLark} from './lark.ts';
@@ -164,6 +164,69 @@ export function argProblem(x: string, released: boolean, download: boolean, inpu
 }
 const MAX_ARGS = 80, MAX_ARG_CHARS = 200000;
 
+const RESOURCE_DOWNLOAD_FLAGS = new Set(['--message-id', '--file-key', '--type', '--output']);
+
+/**
+ * Strictly parses `im +messages-resources-download` arguments and returns the single `--message-id`,
+ * or `null` if repeated/missing/unknown flags or `--` appear (prevents last-flag-wins flag smuggling).
+ */
+export function parseResourceDownloadMessageId(args: string[]): string | null {
+ if (args[0] !== 'im' || args[1] !== '+messages-resources-download') return null;
+ let messageId: string | null = null;
+ for (let i = 2; i < args.length; i++) {
+  const a = args[i];
+  if (!a || a === '--' || !a.startsWith('--')) return null;
+  const eq = a.indexOf('=');
+  const flag = eq >= 0 ? a.slice(0, eq) : a;
+  if (!RESOURCE_DOWNLOAD_FLAGS.has(flag)) return null;
+  const val = eq >= 0 ? a.slice(eq + 1).trim() : String(args[++i] || '').trim();
+  if (!val || val.startsWith('-')) return null;
+  if (flag === '--message-id') {
+   if (messageId !== null) return null; // Reject duplicate --message-id (flag smuggling)
+   messageId = val;
+  }
+ }
+ return messageId;
+}
+
+const USER_SCOPE_ERROR_RE = /missing_scope|get_as_user|99991672|99991679|230002|230027|user_access_token|no user|not logged in|unauthorized|permission|scope/i;
+
+/** Returns true only when larkDownload failed due to missing user OAuth scope/permission/login (not 404/timeout/oversized). */
+export function isUserScopeDownloadError(r: any): boolean {
+ if (!r || r.ok) return false;
+ const blob = JSON.stringify({error: r.error, code: r.code, msg: r.msg, diagnostic: r.diagnostic, output: r.output}).slice(0, 4000);
+ return USER_SCOPE_ERROR_RE.test(blob);
+}
+
+/**
+ * Only `im +messages-resources-download` may fall back from `--as user` to `--as bot` when the
+ * owner's user OAuth token lacks `im:message.group_msg:get_as_user`:
+ * - Owner private seat (1:1 DM, dashboard, owner CLI) may download any message visible to the bot.
+ * - Any group chat task (including owner-in-group, non-owners, and delegated members) is strictly bound
+ *   to the same space (no `larkBorrow` cross-space fallback), the same active group (`c.kind='group'`,
+ *   `c.member=1`, `m.chat_id === origin.chatId`), and a single validated `--message-id`.
+ */
+export function canFallbackResourceDownloadToBot(
+ args: string[],
+ appId: string,
+ w: {space_id: string; task: any},
+ lspace: string,
+): boolean {
+ if (!appId || !w?.task) return false;
+ const messageId = parseResourceDownloadMessageId(args);
+ if (!messageId) return false;
+ if (ownerPrivateSeat(w.task)) return true;
+ if (lspace !== w.space_id) return false;
+ let origin: any = {};
+ try { origin = JSON.parse(w.task.origin || '{}'); } catch { return false; }
+ if (origin.isPrivate || !origin.chatId) return false;
+ const row: any = db.prepare(
+  "SELECT c.kind, c.member FROM chat_messages m JOIN chats c ON c.app_id=m.app_id AND c.chat_id=m.chat_id " +
+  "WHERE m.app_id=? AND m.message_id=? AND m.chat_id=? AND m.space_id=? AND c.space_id=? LIMIT 1",
+ ).get(appId, messageId, String(origin.chatId), w.space_id, w.space_id);
+ return row?.kind === 'group' && !!row?.member;
+}
+
 /** tool 'lark': run one lark-cli command for a task. */
 export async function larkTool(w: any, body: any) {
  if (!Array.isArray(body.args) || body.args.length > MAX_ARGS || body.args.some((x: any) => typeof x !== 'string' || x.length > MAX_ARG_CHARS)) throw failWith(tr('Invalid CLI arguments.','CLI 参数无效'), 400);
@@ -232,7 +295,15 @@ if (!help && !schema && args[0] !== 'skills') {
  if (!(borrowed && BORROWED_DOC_DOMAINS.has(args[0]))) taint(w.task_id, [lspace]);
 }
  if (download) {
-  const {r, files} = await larkDownload(lspace, [...final, '--as', 'user'], sessionHome(w.task));
+  let {r, files} = await larkDownload(lspace, [...final, '--as', 'user'], sessionHome(w.task));
+  if (isUserScopeDownloadError(r) && canFallbackResourceDownloadToBot(final, String(credential(lspace, 'feishu')?.appId || ''), w, lspace)) {
+   const botRes = await larkDownload(lspace, [...final, '--as', 'bot'], sessionHome(w.task)).catch(() => null);
+   if (botRes?.r?.ok && botRes.files.length) {
+    r = botRes.r;
+    files = botRes.files;
+    event('collab', tr('Downloaded Feishu group attachment via bot identity after user OAuth scope error.', '飞书用户授权缺少群附件读取权限，已安全回退为机器人身份下载附件'), lspace, w.task_id);
+   }
+  }
   const text = JSON.stringify(r).replace(/\/tmp\/herald-lark-dl-[\w]+\/(?:[^"]*\/)?/g, '/session/downloads/');
   return {...compactLark(JSON.parse(text)), files, hint: files.length ? tr('Saved to the listed paths. Inspect images with view_image.','已保存到上述路径；图片用 view_image 查看') : undefined};
  }
