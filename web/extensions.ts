@@ -42,6 +42,8 @@ export interface ExtensionNavOverrides {
   defaultPage?: string;
   /** Enable the desktop sidebar toggle. True starts with an icon rail, false starts expanded. */
   rail?: boolean;
+  /** Hide the workspace list in the sidebar when Settings (Workspaces and channels) is available. */
+  hideSpaces?: boolean;
 }
 
 export interface ExtensionAuthWeb {
@@ -141,6 +143,7 @@ export function extensionNavOverrides(state: AppState) {
   const rename: Record<string, string> = {};
   let defaultPage: string | undefined;
   let rail: boolean | undefined;
+  let hideSpaces: boolean | undefined;
   for (const [, web] of loadedExtensions(state)) {
     const nav = web.navOverrides;
     if (!nav) continue;
@@ -148,8 +151,9 @@ export function extensionNavOverrides(state: AppState) {
     if (nav.rename) Object.assign(rename, nav.rename);
     if (nav.defaultPage && !defaultPage) defaultPage = nav.defaultPage;
     if (typeof nav.rail === 'boolean') rail ??= nav.rail;
+    if (typeof nav.hideSpaces === 'boolean') hideSpaces ??= nav.hideSpaces;
   }
-  return { hide, rename, defaultPage, rail };
+  return { hide, rename, defaultPage, rail, hideSpaces };
 }
 
 export function extensionSettingsTabs(state: AppState): ExtensionSettingsTab[] {

@@ -160,6 +160,7 @@ export const SPACE_KIND: Record<string, string> = {
   get private() { return tr('privateSpace'); },
   get shared() { return tr('sharedSpace'); },
   get company() { return tr('company'); },
+  get guest() { return tr('guestSpace'); },
 };
 
 export const PLATFORM: Record<string, string> = { get feishu() { return tr('feishu'); }, qq: 'QQ' };

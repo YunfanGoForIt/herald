@@ -1,18 +1,22 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  ArrowLeft, BarChart3, Check, ChevronRight, Cpu, HardDriveDownload, KeyRound,
-  LayoutDashboard, ListChecks, LogOut, MessagesSquare, Palette, PanelLeft, Plug, Puzzle,
+  ArrowLeft, BarChart3, Check, ChevronRight, Cpu, HardDriveDownload, KeyRound, Layers,
+  LayoutDashboard, ListChecks, LogOut, MessagesSquare, Palette, PanelLeft, Plug, Plus, Puzzle,
   ScrollText, Search, ShieldCheck, Users as UsersIcon, X, type LucideIcon,
 } from 'lucide-react';
 import { applyTheme, brand, getSavedTheme, isTeam, THEMES, type ThemeId } from '../brand';
-import { useApp } from '../context';
+import { useApp, hasAdminView } from '../context';
+import { countSpaceProblems } from '../lib/spaces-nav';
 import { taskAttention } from '../lib/task-view';
 import { extensionAuth, extensionSettingsTabs } from '../extensions';
 import { AgentAvatar } from '../components/Logo';
-import { Card } from '../components/ui';
+import { sceneIcon } from '../components/Sidebar';
+import { Button, Card, Empty } from '../components/ui';
 import { FeishuLoginCard, PreferencesCard } from '../connectors/SettingsConnectors';
+import { sceneHealth } from '../scenes';
 import { PageHeader } from './PageHeader';
 import { Overview } from './Overview';
+import { Scene } from './Scene';
 import { Tasks } from './Tasks';
 import Collab from './Collab';
 import { Usage } from './Usage';
@@ -27,6 +31,7 @@ export type SettingsKey =
   | 'appearance'
   | 'account'
   | 'users'
+  | 'spaces'
   | 'models'
   | 'secrets'
   | 'mcp'
@@ -133,12 +138,71 @@ function AccountView() {
   );
 }
 
+function SpacesSettingsView({ onNewScene }: { onNewScene?: (onCreated?: (id: string) => void) => void }) {
+  const { state, spaces, connections } = useApp();
+  const [selectedId, setSelectedId] = useState<string>(() => spaces[0]?.id || '');
+
+  useEffect(() => {
+    if (spaces.length === 0) {
+      if (selectedId) setSelectedId('');
+      return;
+    }
+    if (!spaces.some(s => s.id === selectedId)) {
+      setSelectedId(spaces[0].id);
+    }
+  }, [spaces, selectedId]);
+
+  const activeSpace = spaces.find(s => s.id === selectedId) || null;
+
+  return (
+    <>
+      <PageHeader
+        title={tr('spacesNav')}
+        subtitle={tr('spacesHelp')}
+        actions={hasAdminView(state) && onNewScene ? (
+          <Button small onClick={() => onNewScene(id => setSelectedId(id))}>
+            <Plus size={14} />{tr('newWorkspaceBtn')}
+          </Button>
+        ) : undefined}
+      />
+      {spaces.length === 0 ? (
+        <Card><Empty title={tr('noSpaces')} /></Card>
+      ) : (
+        <>
+          <div className="chips" aria-label={tr('spacesNav')}>
+            {spaces.map(s => {
+              const Icon = sceneIcon(s);
+              const tone = s.connectors.length > 0 ? sceneHealth(s, connections) : null;
+              const active = s.id === selectedId;
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  aria-pressed={active}
+                  className={active ? 'chip chip-space active' : 'chip chip-space'}
+                  onClick={() => setSelectedId(s.id)}
+                >
+                  <Icon size={13} />
+                  {s.name}
+                  {tone && (tone === 'bad' || tone === 'warn') && <i className={`health-dot ${tone}`} />}
+                </button>
+              );
+            })}
+          </div>
+          {activeSpace && <Scene id={activeSpace.id} embedded />}
+        </>
+      )}
+    </>
+  );
+}
+
 export function SettingsShell({
   activeKey,
   online,
   canManageUsers,
   onSelect,
   onBack,
+  onNewScene,
   onLogout,
 }: {
   activeKey: SettingsKey;
@@ -146,9 +210,10 @@ export function SettingsShell({
   canManageUsers?: boolean;
   onSelect: (key: SettingsKey) => void;
   onBack: () => void;
+  onNewScene?: (onCreated?: (id: string) => void) => void;
   onLogout: () => void;
 }) {
-  const { state, spaces } = useApp();
+  const { state, spaces, connections } = useApp();
   const [query, setQuery] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
 
@@ -173,6 +238,7 @@ export function SettingsShell({
         id: 'system',
         label: tr('agentSystem'),
         items: [
+          { key: 'spaces', label: tr('spacesNav'), icon: Layers, keywords: tr('spacesKeywords') },
           { key: 'models', label: tr('harnessModels'), icon: Cpu, keywords: tr('harnessKeywords') },
           { key: 'secrets', label: tr('secrets'), icon: KeyRound, keywords: tr('credentialKeywords') },
           { key: 'mcp', label: tr('mcp'), icon: Plug, keywords: tr('mcpKeywords') },
@@ -211,12 +277,14 @@ export function SettingsShell({
   }, [extraTabs, showUsers, owner, locale]);
 
   const decisions = taskAttention(state).count;
+  const spaceProblems = countSpaceProblems(spaces, s => sceneHealth(s, connections));
   const runningTasks = state.tasks.filter(t => t.status === 'running').length;
   const collabPending = state.collab?.pending || 0;
   const skillsCount = (state.skills || []).length;
   const mcpCount = state.mcpCount || 0;
 
   const metaCount: Record<string, { value: number; warn?: boolean; subtle?: boolean }> = {
+    ...(spaceProblems > 0 ? { spaces: { value: spaceProblems, warn: true } } : {}),
     ...(decisions > 0 ? { overview: { value: decisions, warn: true } } : {}),
     ...(runningTasks > 0 ? { tasks: { value: runningTasks } } : {}),
     ...(collabPending > 0 ? { collab: { value: collabPending } } : {}),
@@ -254,6 +322,7 @@ export function SettingsShell({
       case 'appearance': return <AppearanceView />;
       case 'account': return <AccountView />;
       case 'users': return <Users spaces={spaces} />;
+      case 'spaces': return <SpacesSettingsView onNewScene={onNewScene} />;
       case 'overview': return <Overview />;
       case 'tasks': return <Tasks />;
       case 'collab': return <Collab />;

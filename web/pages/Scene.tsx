@@ -27,7 +27,7 @@ function renderConnector(state: AppState, space: Space, connector: ConnectorId):
   }
 }
 
-export function Scene({ id }: { id?: string }) {
+export function Scene({ id, embedded = false }: { id?: string; embedded?: boolean }) {
   const { state, spaces, navigate, newTask } = useApp();
   const space = spaces.find(s => s.id === id);
   const [filesOpen, setFilesOpen] = useState(false);
@@ -53,23 +53,45 @@ export function Scene({ id }: { id?: string }) {
 
   return (
     <Fragment key={space.id}>
-      <PageHeader
-        eyebrow={
-          <span className="badge-row">
-            <Badge>{SPACE_KIND[space.kind]}</Badge>
-            {space.platform && <Badge tone="info">{PLATFORM[space.platform]}</Badge>}
-            {isSupervisor && <Badge tone="info">{tr('ownerEntry')}</Badge>}
-          </span>
-        }
-        title={space.name}
-        subtitle={ABOUT[space.platform === 'qq' ? 'qq' : space.kind]}
-        actions={canCreateTask(state, space.id) && (
-          <>
-            <SpaceLanguage space={space} />
-            <Button onClick={() => newTask(space.id)}><Plus size={15} />{tr('newTask')}</Button>
-          </>
-        )}
-      />
+      {embedded ? (
+        <div className="page-head" style={{ marginTop: 4 }}>
+          <div>
+            <span className="badge-row">
+              <Badge>{SPACE_KIND[space.kind] || space.kind}</Badge>
+              {space.platform && <Badge tone="info">{PLATFORM[space.platform]}</Badge>}
+              {isSupervisor && <Badge tone="info">{tr('ownerEntry')}</Badge>}
+            </span>
+            <h2 style={{ margin: '6px 0 0', fontSize: 18 }}>{space.name}</h2>
+            {ABOUT[space.platform === 'qq' ? 'qq' : space.kind] && (
+              <p className="muted small">{ABOUT[space.platform === 'qq' ? 'qq' : space.kind]}</p>
+            )}
+          </div>
+          {canCreateTask(state, space.id) && (
+            <div className="page-actions">
+              <SpaceLanguage space={space} />
+              <Button small onClick={() => newTask(space.id)}><Plus size={14} />{tr('newTask')}</Button>
+            </div>
+          )}
+        </div>
+      ) : (
+        <PageHeader
+          eyebrow={
+            <span className="badge-row">
+              <Badge>{SPACE_KIND[space.kind] || space.kind}</Badge>
+              {space.platform && <Badge tone="info">{PLATFORM[space.platform]}</Badge>}
+              {isSupervisor && <Badge tone="info">{tr('ownerEntry')}</Badge>}
+            </span>
+          }
+          title={space.name}
+          subtitle={ABOUT[space.platform === 'qq' ? 'qq' : space.kind]}
+          actions={canCreateTask(state, space.id) && (
+            <>
+              <SpaceLanguage space={space} />
+              <Button onClick={() => newTask(space.id)}><Plus size={15} />{tr('newTask')}</Button>
+            </>
+          )}
+        />
+      )}
 
       {headerSlots}
 

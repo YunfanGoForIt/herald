@@ -372,6 +372,8 @@ input:focus, select:focus, textarea:focus {
 .chip:hover { border-color: var(--border-strong); }
 .chip span { color: var(--muted); margin-left: 2px; }
 .chip.active { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 34%, transparent); color: var(--accent); font-weight: 560; }
+.chip-space { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; }
+.chip-space .health-dot { display: inline-block; flex-shrink: 0; }
 
 .empty { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 28px 16px; text-align: center; color: var(--muted); }
 .empty strong { color: var(--text); font-weight: 580; }

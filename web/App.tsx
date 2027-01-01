@@ -123,7 +123,7 @@ function Console({ auth, onLogout }: { auth: AuthState; onLogout: () => void }) 
   const taskId = route.page === 'tasks' ? route.id : overlayTask;
   const openedFromList = useRef(false);
   const [newTaskFor, setNewTaskFor] = useState<string | null | undefined>(undefined);
-  const [newScene, setNewScene] = useState(false);
+  const [newScene, setNewScene] = useState<false | { onCreated?: (id: string) => void }>(false);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const toastId = useRef(0);
 
@@ -230,7 +230,7 @@ function Console({ auth, onLogout }: { auth: AuthState; onLogout: () => void }) 
           online={online}
           canManageUsers={canManageUsers}
           onNavigate={(path: string) => { setMenuOpen(false); navigate(path); }}
-          onNewScene={() => setNewScene(true)}
+          onNewScene={() => setNewScene({})}
           onLogout={handleLogout}
         />
         {menuOpen && <div className="scrim" onClick={() => setMenuOpen(false)} />}
@@ -253,6 +253,7 @@ function Console({ auth, onLogout }: { auth: AuthState; onLogout: () => void }) 
                   id={route.id}
                   online={online}
                   canManageUsers={canManageUsers}
+                  onNewScene={(onCreated?: (id: string) => void) => setNewScene({ onCreated })}
                   onLogout={handleLogout}
                 />}
               </Suspense>
@@ -263,7 +264,7 @@ function Console({ auth, onLogout }: { auth: AuthState; onLogout: () => void }) 
 
       {taskId && <TaskDetail key={taskId} taskId={taskId} onClose={closeTask} />}
       {newTaskFor !== undefined && <NewTaskDialog spaceId={newTaskFor ?? undefined} onClose={() => setNewTaskFor(undefined)} />}
-      {newScene && <NewSceneDialog onClose={() => setNewScene(false)} />}
+      {newScene && <NewSceneDialog onCreated={newScene.onCreated} onClose={() => setNewScene(false)} />}
 
       <div className="toasts" aria-live="polite">
         {toasts.map(t => (
@@ -320,6 +321,7 @@ function Page({
   id,
   online,
   canManageUsers,
+  onNewScene,
   onLogout,
 }: {
   page: string;
@@ -327,6 +329,7 @@ function Page({
   id?: string;
   online: boolean;
   canManageUsers: boolean;
+  onNewScene: (onCreated?: (id: string) => void) => void;
   onLogout: () => void;
 }) {
   const { spaces, navigate, state } = useApp();
@@ -344,6 +347,7 @@ function Page({
           canManageUsers={canManageUsers}
           onSelect={k => navigate(`settings/${encodeURIComponent(k)}`)}
           onBack={() => navigate('chat')}
+          onNewScene={onNewScene}
           onLogout={onLogout}
         />
       );
@@ -367,7 +371,7 @@ function Page({
   }
 }
 
-function NewSceneDialog({ onClose }: { onClose: () => void }) {
+function NewSceneDialog({ onClose, onCreated }: { onClose: () => void; onCreated?: (id: string) => void }) {
   const { state, run, navigate } = useApp();
   const platforms = state?.platforms ?? [];
   const [busy, wrap] = useBusy();
@@ -384,7 +388,10 @@ function NewSceneDialog({ onClose }: { onClose: () => void }) {
             const ok = await run(async () => { id = (await api.createSpace(String(f.get('name')), platform)).id; }, tr('created'));
             if (ok) {
               onClose();
-              if (id) navigate('scene/' + id);
+              if (id) {
+                if (onCreated) onCreated(id);
+                else navigate('scene/' + id);
+              }
             }
           });
         }}

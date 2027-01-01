@@ -41,6 +41,7 @@ export default {
 
   privateSpace: ['Owner only', '仅本人'],
   sharedSpace: ['Shared knowledge', '共享知识'],
+  guestSpace: ['CLI visitors', '访客'],
   company: ['Company', '公司'],
   feishu: ['Feishu', '飞书'],
   feishuBot: ['Feishu bot', '飞书机器人'],

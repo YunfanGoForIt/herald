@@ -2,7 +2,7 @@
 
 /** Core connectors, plus any id an extension adds (server/extensions.ts). */
 export type ConnectorId = 'claude' | 'feishu' | 'qq' | 'weixin' | 'gitlab' | (string & {});
-export type SpaceKind = 'private' | 'shared' | 'company';
+export type SpaceKind = 'private' | 'shared' | 'company' | 'guest';
 export type Platform = 'feishu' | 'qq' | null;
 
 export interface Space {

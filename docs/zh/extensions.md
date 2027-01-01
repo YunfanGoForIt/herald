@@ -922,6 +922,6 @@ export default defineExtension({
 - 团队模式下，主管机器人的群聊使用所在工作空间的权限，成员私聊按账号隔离工作目录。可在 `profile.team.spaces` 按空间设置 `{"web":"review","chat":"members","memberConfig":false}`。Web 默认逐项审批，群聊默认允许成员委托。`members` 要求已绑定且有写权限。所有者在核实身份后调用 `bindChannelMember(owner, {platform, appId, senderId}, userId)`。身份与登录分开管理。服务端从已认证请求取 actor，使用最新成员关系和请求授权范围的交集。
 - `routeTask(task, origin, context)` 可读取 `context.team`、`builtinRole`、`previous` 和 `cacheWarm`。用 `registerTaskRole` 增加角色。执行档案、模型、缓存策略的选择都保留请求来源和权限。详见 [执行器](harnesses.md) 和 [渠道事件](channels.md)。
 - `container().appendPath` 将个人工具放到系统工具之后。`skillDirs(task)` 可选择 `task.userSkillDir` 或 `task.spaceSkillDir` 下的集合，空值表示本次不可用。个人技能仅用于私人会话。独立示例位于 `examples/`，通过 `HERALD_EXTENSIONS` 指定目录加载。`example-skill-review` 展示独立评审流程，`example-fleet` 展示实例间交换提案标题。
-- Web 页面可选 `fullBleed` 和 `visible(state)`，导航可配置 `navOverrides.rail`。后端 `publicAvatar` 可通过公开的 `/api/auth/avatar` 提供最多 512 KiB 的 PNG、JPEG 或 WebP。
+- Web 页面可选 `fullBleed` 和 `visible(state)`，导航可配置 `navOverrides.rail`，或在管理员视图下通过 `navOverrides.hideSpaces` 将空间入口收纳至「设置 → 空间与通道」。后端 `publicAvatar` 可通过公开的 `/api/auth/avatar` 提供最多 512 KiB 的 PNG、JPEG 或 WebP。
 - 分片传输需要双方设置。扩展声明 `hookLimits: {bodyLimit: 8388608, perMinute: 900}`，部署设置 `HERALD_HOOK_LIMITS='{"transfer":{"bodyLimit":8388608,"perMinute":900}}'`，将 transfer 换成扩展名。每项取两侧较小值，部署最高 16 MiB 和每分钟 3600 次。反向代理也需允许相同大小的请求。扩展负责验证原始请求签名。
 - `validateSkillMarkdown(id, text)` 可在保存前检查技能内容，返回 `{ok, ...}`。`instanceShmDir()` 首次调用时创建进程私有的临时目录，使用后请及时清理文件。传入名称时，返回 Linux 下供 `mkdtemp` 使用的路径前缀。

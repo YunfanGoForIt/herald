@@ -3,12 +3,13 @@ import {tr} from '../lib/shell-text';
 import { useState } from 'react';
 import {
   BarChart3, Building2, Library, ListChecks, LogOut, MessageSquare, MessagesSquare,
-  Plus, Puzzle, Settings, ShieldCheck, User, Users, LayoutDashboard, BookOpen, PanelLeftClose, PanelLeftOpen, type LucideIcon,
+  Plus, Puzzle, Settings, ShieldCheck, Terminal, User, Users, LayoutDashboard, BookOpen, PanelLeftClose, PanelLeftOpen, type LucideIcon,
 } from 'lucide-react';
 import { AgentAvatar } from './Logo';
 import { brand, tagline } from '../brand';
 import { useApp, hasAdminView } from '../context';
 import { PLATFORM } from '../format';
+import { countSpaceProblems, isGuestSpace, shouldHideSidebarSpaces } from '../lib/spaces-nav';
 import { taskAttention } from '../lib/task-view';
 import { sceneHealth } from '../scenes';
 import { extensionNavOverrides, extensionPages, extensionSidebarWidgets, extensionTheme } from '../extensions';
@@ -30,7 +31,10 @@ export const GLOBAL_PAGES: { id: string; label: string; icon: LucideIcon }[] = [
 const SIDEBAR_CORE_IDS = ['chat', 'overview', 'tasks', 'knowledge'];
 
 export function sceneIcon(space: Space): LucideIcon {
-  return space.kind === 'private' ? User : space.kind === 'shared' ? Library : Building2;
+  if (space.kind === 'private') return User;
+  if (space.kind === 'shared') return Library;
+  if (isGuestSpace(space)) return Terminal;
+  return Building2;
 }
 
 export function Sidebar({
@@ -78,7 +82,10 @@ export function Sidebar({
     .map(p => ({ ...p, label: navOverrides.rename[p.id] || p.label, icon: p.icon || Puzzle }));
 
   const showSettings = hasAdminView(state) && !navOverrides.hide.has('settings') && !navOverrides.hide.has('system');
-  const settingsActive = current === 'settings' || current === 'system' || current === 'usage' || current === 'collab';
+  const hideSpacesNav = shouldHideSidebarSpaces(navOverrides.hideSpaces, showSettings);
+  const spaceProblems = hideSpacesNav ? countSpaceProblems(spaces, s => sceneHealth(s, connections)) : 0;
+  const settingsBadge = (state.collab?.pending || 0) + spaceProblems;
+  const settingsActive = current === 'settings' || current === 'system' || current === 'usage' || current === 'collab' || (hideSpacesNav && current === 'scene');
 
   return (
     <aside className={`sidebar${open ? ' open' : ''}${rail ? ' sidebar-rail' : ''}`}>
@@ -128,32 +135,36 @@ export function Sidebar({
           </div>
         )}
 
-        <div className="nav-label">{tr('spaces')}</div>
-        <nav className="nav" aria-label={tr('workspaceNav')}>
-          {spaces.map(s => {
-            const Icon = sceneIcon(s);
-            const tone = sceneHealth(s, connections);
-            return (
-              <button
-                type="button"
-                key={s.id}
-                className={current === 'scene' && sceneId === s.id ? 'nav-item active' : 'nav-item'}
-                aria-current={current === 'scene' && sceneId === s.id ? 'page' : undefined}
-                aria-label={s.name}
-                onClick={() => onNavigate('scene/' + encodeURIComponent(s.id))}
-                title={s.platform ? `${s.name} · ${PLATFORM[s.platform]}` : s.name}
-              >
-                <Icon size={17} />
-                <span className="nav-text">{s.name}</span>
-                {s.connectors.length > 0 && <i className={`health-dot ${tone}`} />}
-              </button>
-            );
-          })}
-          {hasAdminView(state) && <button type="button" className="nav-item subtle" title={tr('newSpace')} onClick={onNewScene}>
-            <Plus size={17} />
-            <span>{tr('newSpace')}</span>
-          </button>}
-        </nav>
+        {!hideSpacesNav && (
+          <>
+            <div className="nav-label">{tr('spaces')}</div>
+            <nav className="nav" aria-label={tr('workspaceNav')}>
+              {spaces.map(s => {
+                const Icon = sceneIcon(s);
+                const tone = sceneHealth(s, connections);
+                return (
+                  <button
+                    type="button"
+                    key={s.id}
+                    className={current === 'scene' && sceneId === s.id ? 'nav-item active' : 'nav-item'}
+                    aria-current={current === 'scene' && sceneId === s.id ? 'page' : undefined}
+                    aria-label={s.name}
+                    onClick={() => onNavigate('scene/' + encodeURIComponent(s.id))}
+                    title={s.platform ? `${s.name} · ${PLATFORM[s.platform]}` : s.name}
+                  >
+                    <Icon size={17} />
+                    <span className="nav-text">{s.name}</span>
+                    {s.connectors.length > 0 && <i className={`health-dot ${tone}`} />}
+                  </button>
+                );
+              })}
+              {hasAdminView(state) && <button type="button" className="nav-item subtle" title={tr('newSpace')} onClick={onNewScene}>
+                <Plus size={17} />
+                <span>{tr('newSpace')}</span>
+              </button>}
+            </nav>
+          </>
+        )}
       </div>
 
       <div className="sidebar-foot">
@@ -170,7 +181,9 @@ export function Sidebar({
           >
             <Settings size={17} />
             <span>{navOverrides.rename.settings || tr('settings')}</span>
-            {(state.collab?.pending || 0) > 0 && <b className="nav-count">{state.collab!.pending}</b>}
+            {settingsBadge > 0 && (
+              <b className={spaceProblems > 0 ? 'nav-count warn' : 'nav-count'}>{settingsBadge}</b>
+            )}
           </button>
         )}
         <span className={online ? 'live live-on' : 'live'}>{online ? tr('live') : tr('offline')}</span>
