@@ -4,7 +4,7 @@ import {readdirSync, existsSync} from 'node:fs';
 import {execFile} from 'node:child_process';
 import {join} from 'node:path';
 import {db, root, credential, getSetting, now, monthStart, listeners, listSpaces, collabSettings, type Connector} from '../store.ts';
-import {tokenStats} from '../conversation/collab.ts';
+import {pendingCollabCount, tokenStats} from '../conversation/collab.ts';
 import {skillCatalog} from '../knowledge/skills.ts';
 import {harnessDashboard} from '../harness.ts';
 import {allChannels, channelOf} from '../channel.ts';
@@ -322,8 +322,7 @@ app.get('/api/state', async (req: any) => {
   usageSummary: summary,
   collab: {
    settings: collabSettings(),
-   pending: (db.prepare(`SELECT COUNT(*) n FROM (SELECT addressed,task_id,handled FROM chat_messages
-     WHERE addressed=1 OR for_owner=1 OR implicit=1 ORDER BY created DESC LIMIT 60) WHERE addressed=1 AND task_id IS NULL AND handled IS NULL`).get() as any).n,
+   pending: pendingCollabCount(actor.isOwner),
    chats: meta.chats,
   },
   skills: skillCatalog(),

@@ -34,3 +34,10 @@ New here? Read [Concepts](concepts.md) first, then follow [Getting started](gett
 - [HTTP client](client.md)
 - [Scoped connections](connections.md)
 - [Task events](task-events.md)
+
+## Project
+
+- [Contributing](../CONTRIBUTING.md)
+- [Changelog](../CHANGELOG.md)
+- [Security policy](../SECURITY.md)
+- [Code of Conduct](../CODE_OF_CONDUCT.md)

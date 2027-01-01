@@ -69,7 +69,8 @@ The dashboard saves preferences through these authenticated endpoints. Use `en` 
 
 | Key | Default | Meaning |
 |---|---|---|
-| `github.https` | `false` | Enable read-only GitHub Git transport when the GitHub SSH key is absent. Public reads start anonymously. Private reads require a permitted identity and a configured host token. Push still requires SSH. |
+| `github.https` | `false` | Enable read-only GitHub Git transport when the GitHub SSH key is absent. Public reads start anonymously. Private reads require a permitted identity and a configured host token. |
+| `github.httpsPush` | `false` | Separately opt-in GitHub HTTPS `git_remote` push when the GitHub SSH key is absent. Requires `github.https` to also be enabled, an owner-released task (`owner` or owner-approved), and a configured host token; binds target ref, commit OID, and fast-forward ancestry at the host proxy boundary. |
 | `github.account` | `""` | The owner's GitHub login. The `github` tool uses the fine-grained token for his personal repositories and the organisation token for the rest. |
 | `github.orgs` | `[]` | Organisations the organisation token may act in (named in the tool description). |
 | `github.orgSpaces` | unset | `{"<org>": ["<space id>", …]}`: members of those company scenes may read the organisation's private repositories (where member work is on), also in Q&A. |
@@ -79,7 +80,7 @@ The dashboard saves preferences through these authenticated endpoints. Use `en` 
 | `gitlab.scene` | `""` | A company scene id whose connection page always shows the GitLab card. |
 | `gitlab.note` | `""` | Passed to task processes with the profile; the current core prompts do not use it. |
 
-`HERALD_GIT_HTTPS=1` enables the fallback and `0` disables it, overriding the profile. Restart after changes. Keep the internal gateway port (`HERALD_GIT_HTTPS_PORT`, default 2224) on the isolated helper network. Each job receives an expiring ticket for one repository. The host streams Git requests to GitHub over HTTPS.
+`HERALD_GIT_HTTPS=1` enables the read-only fallback and `0` disables it, overriding the profile. `HERALD_GIT_HTTPS_PUSH=1` separately enables HTTPS push (still requiring `HERALD_GIT_HTTPS=1` / `github.https: true`) and `0` disables it. Restart after changes. Keep the internal gateway port (`HERALD_GIT_HTTPS_PORT`, default 2224) on the isolated helper network. Each job receives an expiring ticket for one repository. The host streams Git requests to GitHub over HTTPS.
 
 GitHub tokens are files: `<data>/secrets/github-token` (fine-grained, personal) and `<data>/secrets/github-token-org` (classic, organisations). See [integrations.md](integrations.md).
 

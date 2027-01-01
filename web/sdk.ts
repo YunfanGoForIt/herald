@@ -25,6 +25,7 @@ export type {
   ExtensionWeb,
   ExtensionPage,
   ExtensionSettingsTab,
+  SettingsNavGroupId,
   ExtensionOnboardingStep,
   ExtensionNavOverrides,
   ExtensionAuthWeb,
