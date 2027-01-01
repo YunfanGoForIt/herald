@@ -24,14 +24,14 @@ export function suites() {
 }
 
 export function docsOnly(files) {
- return files.length>0 && files.every(path=>/^(?:docs\/|site\/|(?:README|CHANGELOG|CONTRIBUTING|SECURITY)(?:\.zh-CN)?\.md$|LICENSE$|CITATION\.cff$)/.test(path));
+ return files.length>0 && files.every(path=>/^(?:docs\/|site\/|README\.md$|LICENSE$|CITATION\.cff$)/.test(path));
 }
 
 export function scope(files) {
  const changed=re=>!files?.length || files.some(path=>re.test(path));
  return {
   docs_only:docsOnly(files||[]),
-  docs:changed(/^(?:docs\/|site\/|CHANGELOG|README|\.github\/workflows\/|scripts\/check)/),
+  docs:changed(/^(?:docs\/|site\/|README\.md$|\.github\/workflows\/|scripts\/check)/),
   worker:changed(/^(?:image\/|deploy\/check-worker\.sh$|skills\/|core\/profile\.mjs$|prompts\/.*\.mjs$|\.nvmrc$|\.dockerignore$)/),
   dependencies:changed(/(?:^|\/)(?:package(?:-lock)?\.json|pnpm-(?:lock|workspace)\.yaml)$/),
  };
@@ -132,7 +132,7 @@ function main(args) {
   linux:()=>{
    if (process.platform!=='linux' || !existsSync('/proc/self/fd')) throw Error('Linux with /proc is required');
    return tests(['fences','backup','backup-consistency','instances','modules','upgrade-and-permissions',
-    'start-pool','idle-scheduling','gitremote-https','scoped-connections','task-events','http-client',
+    'start-pool','idle-scheduling','gitremote-https','gitremote-https-push','scoped-connections','task-events','http-client',
     'team-rbac-chat','approval-lifecycle','dashboard-visibility','idle-work','task-event-streams','ci'].map(name=>'tests/'+name+'.test.mjs'));
   },
   permissions:()=>tests(sets.permissions),

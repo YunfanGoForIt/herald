@@ -8,9 +8,9 @@ import { SpaceLanguage } from '../components/LanguagePicker';
 import { TaskList } from '../components/TaskRow';
 import { Badge, Button, Card, Empty } from '../components/ui';
 import { GitLabConnector } from '../connectors/GitLabConnector';
-import { FeishuLoginCard, PreferencesCard } from '../connectors/SettingsConnectors';
 import { PageHeader } from './PageHeader';
-import { extensionConnector } from '../extensions';
+import { extensionConnector, harnessConnectorIds } from '../extensions';
+import { partitionSpaceConnectors } from '../lib/harness-connectors';
 import { renderSlots } from '../components/ExtensionSlot';
 import { createTranslator } from '../i18n';
 import messages from '../locales/settings';
@@ -50,6 +50,7 @@ export function Scene({ id }: { id?: string }) {
   const isSupervisor = state.supervisor?.spaceId === space.id;
   const headerSlots = renderSlots(state, 'sceneHeader', { spaceId: space.id });
   const bodySlots = renderSlots(state, 'sceneBody', { spaceId: space.id });
+  const { sceneConnectors } = partitionSpaceConnectors(space, harnessConnectorIds(state));
 
   return (
     <Fragment key={space.id}>
@@ -73,12 +74,11 @@ export function Scene({ id }: { id?: string }) {
 
       {headerSlots}
 
-      {space.connectors.length > 0 && (
+      {sceneConnectors.length > 0 && (
         <>
           <h2 className="group-title">{tr('connections')}</h2>
           <div className="connectors">
-            {space.connectors.map(c => renderConnector(state, space, c))}
-            {space.kind === 'private' && <><FeishuLoginCard /><PreferencesCard /></>}
+            {sceneConnectors.map(c => renderConnector(state, space, c))}
           </div>
         </>
       )}

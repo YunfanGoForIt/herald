@@ -3,6 +3,7 @@
 
 import type { AppState, ConnectionInfo, Connections, ConnectorId, CredentialRow, Space } from './types';
 import type { Tone } from './format';
+import { worstConnectorTone } from './lib/harness-connectors';
 
 import { createTranslator, getLocale } from './i18n';
 import messages from './locales/overview';
@@ -122,12 +123,10 @@ export function connectorHealth(connector: ConnectorId, info: ConnectionInfo | u
 }
 
 /** Worst health across a scene's connectors, for the nav dot. */
-export function sceneHealth(space: Space, connections: Connections): Tone {
-  const order: Tone[] = ['bad', 'warn', 'info', 'ok', 'muted'];
-  let worst: Tone = 'muted';
-  for (const c of space.connectors) {
-    const tone = connectorHealth(c, connections[space.id]?.[c]).tone;
-    if (order.indexOf(tone) < order.indexOf(worst)) worst = tone;
-  }
-  return worst;
+export function sceneHealth(space: Space, connections: Connections, exclude?: ReadonlySet<string>): Tone {
+  return worstConnectorTone(
+    space.connectors,
+    c => connectorHealth(c, connections[space.id]?.[c]).tone,
+    exclude,
+  );
 }

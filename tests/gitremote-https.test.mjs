@@ -292,15 +292,27 @@ test('SSH-only operation and read-only scope: HTTPS is opt-in, push remains on e
    err => err.statusCode === 409 && /SSH 密钥未配置/.test(err.message),
   );
 
-  // Even with HTTPS enabled, push stays on the existing SSH path (409 without SSH key) and proxy denies receive-pack.
+  // Enabling read-only HTTPS alone must keep push on the existing SSH path (409 without SSH key),
+  // and default read-only jobs (without a write constraint) must reject receive-pack with 403.
   process.env.HERALD_GIT_HTTPS = '1';
   setGitHttpsProxyForTests(proxy, null);
   await assert.rejects(
    () => gitRemoteTool(w, {host: 'github', action: 'push', repo: 'alice/private-repo', ref: 'feat/x'}),
    err => err.statusCode === 409 && /SSH 密钥未配置/.test(err.message),
   );
-  assert.equal(parseGitSmartPath('GET', '/alice/repo.git/info/refs?service=git-receive-pack'), null);
-  assert.equal(parseGitSmartPath('POST', '/alice/repo.git/git-receive-pack'), null);
+  assert.equal(parseGitSmartPath('GET', '/alice/repo.git/info/refs?service=git-receive-pack')?.write, true);
+  assert.equal(parseGitSmartPath('POST', '/alice/repo.git/git-receive-pack')?.write, true);
+  const roLease = proxy.registerJob({repo: 'alice/private-repo', canUseAuth: true, githubToken: FAKE_HOST_TOKEN, ttlMs: 30_000});
+  try {
+   const roAuth = 'Basic ' + Buffer.from(`x-herald-job:${roLease.jobToken}`).toString('base64');
+   const base = `http://${proxy.host}:${proxy.port}`;
+   const rInfo = await fetch(`${base}/alice/private-repo.git/info/refs?service=git-receive-pack`, {headers: {authorization: roAuth}});
+   assert.equal(rInfo.status, 403);
+   const rPost = await fetch(`${base}/alice/private-repo.git/git-receive-pack`, {method: 'POST', headers: {authorization: roAuth}, body: '0000'});
+   assert.equal(rPost.status, 403);
+  } finally {
+   roLease.release();
+  }
  } finally {
   if (prev === undefined) delete process.env.HERALD_GIT_HTTPS;
   else process.env.HERALD_GIT_HTTPS = prev;

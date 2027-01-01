@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ComponentType } from 'react';
 import {
   ArrowLeft, BarChart3, Check, ChevronRight, Cpu, HardDriveDownload, KeyRound,
   LayoutDashboard, ListChecks, LogOut, MessagesSquare, Palette, PanelLeft, Plug, Puzzle,
@@ -7,7 +7,9 @@ import {
 import { applyTheme, brand, getSavedTheme, isTeam, THEMES, type ThemeId } from '../brand';
 import { useApp } from '../context';
 import { taskAttention } from '../lib/task-view';
-import { extensionAuth, extensionSettingsTabs } from '../extensions';
+import { extensionAuth, extensionSettingsTabs, type SettingsNavGroupId } from '../extensions';
+import { normalizeSettingsGroup, type CoreSettingsKey } from '../lib/settings-tabs';
+import { ExtensionSlot } from '../components/ExtensionSlot';
 import { AgentAvatar } from '../components/Logo';
 import { Card } from '../components/ui';
 import { FeishuLoginCard, PreferencesCard } from '../connectors/SettingsConnectors';
@@ -23,28 +25,17 @@ import messages from '../locales/settings';
 
 const tr = createTranslator(messages);
 
-export type SettingsKey =
-  | 'appearance'
-  | 'account'
-  | 'users'
-  | 'models'
-  | 'secrets'
-  | 'mcp'
-  | 'skills'
-  | 'backup'
-  | 'overview'
-  | 'tasks'
-  | 'collab'
-  | 'usage'
-  | 'events'
-  | (string & {});
+export type SettingsKey = CoreSettingsKey | (string & {});
 
-interface SettingsNavItem {
+type SettingsNavIcon =
+  | { icon: LucideIcon; customIcon?: false }
+  | { icon: ComponentType<{ size?: number }>; customIcon: true };
+
+type SettingsNavItem = SettingsNavIcon & {
   key: SettingsKey;
   label: string;
-  icon: LucideIcon;
   keywords: string;
-}
+};
 
 interface SettingsNavGroup {
   id: string;
@@ -154,12 +145,28 @@ export function SettingsShell({
 
   useEffect(() => { setDrawerOpen(false); }, [activeKey]);
 
-  const extraTabs = extensionSettingsTabs(state);
   const showUsers = Boolean(canManageUsers || isTeam());
   const owner = state.actor?.role === 'owner' && state.actor.adminView;
-
   const locale = getLocale();
+  const extraTabs = useMemo(() => extensionSettingsTabs(state), [state, locale]);
   const groups = useMemo<SettingsNavGroup[]>(() => {
+    const extraByGroup: Record<SettingsNavGroupId, SettingsNavItem[]> = {
+      general: [],
+      system: [],
+      runtime: [],
+      extensions: [],
+    };
+    for (const tab of extraTabs) {
+      const targetGroup = normalizeSettingsGroup(tab.group);
+      const keywords = typeof tab.keywords === 'string' ? tab.keywords : '';
+      extraByGroup[targetGroup].push({
+        key: tab.id,
+        label: tab.label,
+        ...(tab.icon ? { icon: tab.icon, customIcon: true as const } : { icon: Puzzle }),
+        keywords: [tab.label, tab.id, keywords, tr('extensionKeywords')].filter(Boolean).join(' '),
+      });
+    }
+
     const generalItems: SettingsNavItem[] = [
       { key: 'appearance', label: tr('appearance'), icon: Palette, keywords: tr('appearanceKeywords') },
       { key: 'account', label: tr('account'), icon: ShieldCheck, keywords: tr('accountKeywords') },
@@ -167,6 +174,8 @@ export function SettingsShell({
     if (showUsers) {
       generalItems.push({ key: 'users', label: tr('teamMembers'), icon: UsersIcon, keywords: tr('teamKeywords') });
     }
+    generalItems.push(...extraByGroup.general);
+
     const base: SettingsNavGroup[] = [
       { id: 'general', label: tr('general'), items: generalItems },
       {
@@ -178,6 +187,7 @@ export function SettingsShell({
           { key: 'mcp', label: tr('mcp'), icon: Plug, keywords: tr('mcpKeywords') },
           { key: 'skills', label: tr('skills'), icon: Puzzle, keywords: tr('skillKeywords') },
           { key: 'backup', label: tr('backupService'), icon: HardDriveDownload, keywords: tr('backupKeywords') },
+          ...extraByGroup.system,
         ],
       },
       {
@@ -189,19 +199,15 @@ export function SettingsShell({
           { key: 'collab', label: tr('collab'), icon: MessagesSquare, keywords: tr('collabKeywords') },
           { key: 'usage', label: tr('usage'), icon: BarChart3, keywords: tr('usageKeywords') },
           { key: 'events', label: tr('events'), icon: ScrollText, keywords: tr('eventKeywords') },
+          ...extraByGroup.runtime,
         ],
       },
     ];
-    if (extraTabs.length > 0) {
+    if (extraByGroup.extensions.length > 0) {
       base.push({
         id: 'extensions',
         label: tr('extensions'),
-        items: extraTabs.map(t => ({
-          key: t.id,
-          label: t.label,
-          icon: Puzzle,
-          keywords: `${t.label} ${t.id} ${tr('extensionKeywords')}`,
-        })),
+        items: extraByGroup.extensions,
       });
     }
     if (!owner) {
@@ -244,13 +250,13 @@ export function SettingsShell({
       const found = g.items.find(i => i.key === activeKey);
       if (found) return { group: g.label, item: found };
     }
-    return { group: tr('general'), item: groups[0].items[0] };
+    return { group: groups[0].label, item: groups[0].items[0] };
   }, [groups, activeKey]);
 
+  const effectiveKey = currentMeta.item.key;
+
   const renderContent = () => {
-    const extTab = extraTabs.find(t => t.id === activeKey);
-    if (extTab) return <extTab.component />;
-    switch (activeKey) {
+    switch (effectiveKey) {
       case 'appearance': return <AppearanceView />;
       case 'account': return <AccountView />;
       case 'users': return <Users spaces={spaces} />;
@@ -258,8 +264,20 @@ export function SettingsShell({
       case 'tasks': return <Tasks />;
       case 'collab': return <Collab />;
       case 'usage': return <Usage />;
-      default:
-        return <System section={SYSTEM_SECTIONS.has(activeKey) ? (activeKey as SystemSection) : 'backup'} embedded />;
+      default: {
+        if (SYSTEM_SECTIONS.has(effectiveKey)) {
+          return <System section={effectiveKey as SystemSection} embedded />;
+        }
+        const extTab = extraTabs.find(t => t.id === effectiveKey);
+        if (extTab) {
+          return (
+            <ExtensionSlot key={`${state.actor?.userId}:${extTab.id}`} name={extTab.label || extTab.id}>
+              <extTab.component />
+            </ExtensionSlot>
+          );
+        }
+        return <AppearanceView />;
+      }
     }
   };
 
@@ -299,8 +317,7 @@ export function SettingsShell({
             <div key={group.id} className="st-group">
               <div className="st-group-label">{group.label}</div>
               {group.items.map(item => {
-                const Icon = item.icon;
-                const active = activeKey === item.key;
+                const active = effectiveKey === item.key;
                 const badge = metaCount[item.key];
                 return (
                   <button
@@ -309,7 +326,11 @@ export function SettingsShell({
                     className={active ? 'st-item active' : 'st-item'}
                     onClick={() => onSelect(item.key)}
                   >
-                    <Icon size={15} strokeWidth={active ? 2.1 : 1.75} />
+                    {item.customIcon ? (
+                      <item.icon size={15} />
+                    ) : (
+                      <item.icon size={15} strokeWidth={active ? 2.1 : 1.75} />
+                    )}
                     <span className="st-item-label">{item.label}</span>
                     {badge && (
                       <b className={badge.subtle ? 'st-count subtle' : badge.warn ? 'st-count warn' : 'st-count'}>

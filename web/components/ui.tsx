@@ -61,10 +61,10 @@ export function Field({ label, hint, children, wide }: { label: string; hint?: R
   );
 }
 
-export function Checkbox({ name, label, defaultChecked, hint }: { name: string; label: string; defaultChecked?: boolean; hint?: string }) {
+export function Checkbox({ name, label, defaultChecked, hint, disabled }: { name: string; label: string; defaultChecked?: boolean; hint?: string; disabled?: boolean }) {
   return (
     <label className="checkbox">
-      <input type="checkbox" name={name} defaultChecked={defaultChecked} />
+      <input type="checkbox" name={name} defaultChecked={defaultChecked} disabled={disabled} />
       <span>
         {label}
         {hint && <small className="field-hint">{hint}</small>}

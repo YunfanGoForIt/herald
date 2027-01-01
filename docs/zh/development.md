@@ -2,7 +2,7 @@
 
 # 开发
 
-仓库怎么组织、组件要守哪些规矩、怎么检查和测试改动、提示词和技能怎么组织，以及代码风格。名词先看 [concepts.md](concepts.md)，第一次部署看 [getting-started.md](getting-started.md)。
+仓库怎么组织、组件要守哪些规矩、怎么检查和测试改动、提示词和技能怎么组织，以及代码风格。名词先看 [concepts.md](concepts.md)，第一次部署看 [getting-started.md](getting-started.md)；PR 流程、提交规范、行为准则和贡献许可见 [CONTRIBUTING.zh-CN.md](../CONTRIBUTING.zh-CN.md)。
 
 ## 仓库结构
 

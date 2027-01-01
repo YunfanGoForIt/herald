@@ -28,6 +28,8 @@ export default {
   saveConnection: ['Save connection', '保存连接'],
   registeredHarnesses: ['Registered harnesses', '已注册执行器'],
   harnessPriority: ['The first available harness in priority order runs the task. Tasks with matching profiles use only those profiles. Other tasks use the default connections below.', '按优先级依次选择可用执行器。匹配执行档案的任务只使用对应档案，其他任务使用下方的默认连接。'],
+  harnessAccounts: ['Harness accounts', '执行器账号'],
+  harnessAccountsHelp: ['Manage sign-in sessions for harnesses that authenticate with a personal account.', '管理通过个人账号登录鉴权的执行器会话。'],
   currentPrimary: ['Current primary', '当前主用'],
   recentTasks: ['Tasks in the last 7 days', '近 7 天任务'],
   defaultModel: ['Default model · ', '默认模型：'],

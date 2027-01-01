@@ -12,7 +12,7 @@ function loginError(message: string) {
 
 const WAITING = ['starting', 'waiting_for_login'];
 
-/** Antigravity (agy) account card on the private scene (connector id 'antigravity'). */
+/** Antigravity (agy) account card in Harnesses and models (connector id 'antigravity'). */
 function AntigravityConnector() {
   useLocale();
   const { state, run, refresh } = useApp();

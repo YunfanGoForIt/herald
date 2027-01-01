@@ -1,6 +1,6 @@
 # Herald
 
-[English](README.md) | **简体中文**
+[English](../README.md) | **简体中文**
 
 Herald 是一套自托管的智能体平台：一个内核把飞书 / QQ / 微信、命令行和网页看板接到同一个调度器上，每个任务在独立容器里由可插拔的执行器（Claude Code、Codex、Antigravity、OpenCode、Pi 或 ACP）完成。任务在容器之外的每个动作都要经过服务端的代理层（broker）检查；扩展可以添加工具、HTTP 路由和聊天渠道，不必改动内核。
 
@@ -9,7 +9,7 @@ Herald 是一套自托管的智能体平台：一个内核把飞书 / QQ / 微�
 ## 功能
 
 - **多个入口，一个智能体**：飞书、QQ、微信渠道，单文件命令行客户端（`channels/cli/herald.mjs`）和 React 看板，都接到同一个调度器。
-- **中英文界面**。每个账号都能单独选择简体中文或英文。智能体的回复语言可以另外设置，支持[空间默认值和会话偏好](docs/zh/configuration.md#界面与回复语言)。
+- **中英文界面**。每个账号都能单独选择简体中文或英文。智能体的回复语言可以另外设置，支持[空间默认值和会话偏好](zh/configuration.md#界面与回复语言)。
 - **每个任务一个容器**：任务在隔离的执行容器里运行，没有直接外网；读网页经只读的出口代理，容器本身不持有凭据。
 - **共享对话**。邀请成员加入工作空间。成员可在共享对话中阅读已发布的消息，各自使用独立的执行会话。
 - **模型路由**。在看板里设置执行器顺序，通过执行档案为不同角色和工作空间指定服务商与模型。扩展可以从符合条件的档案中选择，并观察用量和缓存命中情况。
@@ -39,7 +39,7 @@ Herald 是一套自托管的智能体平台：一个内核把飞书 / QQ / 微�
 
 ## 快速开始
 
-需要一台装有 Docker、Node.js 26（`>= 26.15.1`）、pnpm 和 git 的 Linux 服务器。完整步骤（执行镜像、网络、HTTPS、首次登录）见 **[docs/zh/getting-started.md](docs/zh/getting-started.md)**。
+需要一台装有 Docker、Node.js 26（`>= 26.15.1`）、pnpm 和 git 的 Linux 服务器。完整步骤（执行镜像、网络、HTTPS、首次登录）见 **[docs/zh/getting-started.md](zh/getting-started.md)**。
 
 ```sh
 git clone https://github.com/jgwy/herald.git && cd herald
@@ -58,28 +58,17 @@ pnpm start                                            # = node core/main.ts；�
 
 ## 独立扩展开发
 
-运行 `node scripts/sdk.mjs init ../team-portal` 创建带本地 SDK 类型包的示例项目。用 `node scripts/sdk.mjs check ../team-portal` 检查清单与类型。参见[扩展开发指南](docs/zh/extensions.md)和 [最新发布附件](https://github.com/jgwy/herald/releases/latest)。
+运行 `node scripts/sdk.mjs init ../team-portal` 创建带本地 SDK 类型包的示例项目。用 `node scripts/sdk.mjs check ../team-portal` 检查清单与类型。参见[扩展开发指南](zh/extensions.md)和 [最新发布附件](https://github.com/jgwy/herald/releases/latest)。
 
-运行 `node scripts/sdk.mjs features` 查看宿主提供的接口。在 `extension.json` 的 `requiresSdk` 中声明扩展所需的能力。独立渠道可用 `node scripts/sdk.mjs check-channel <目录>` 检查，再通过 `HERALD_CHANNELS` 加载。[技能评审](examples/example-skill-review/README.md)和[实例协作](examples/example-fleet/README.md)是按需启用的独立扩展。
+运行 `node scripts/sdk.mjs features` 查看宿主提供的接口。在 `extension.json` 的 `requiresSdk` 中声明扩展所需的能力。独立渠道可用 `node scripts/sdk.mjs check-channel <目录>` 检查，再通过 `HERALD_CHANNELS` 加载。[技能评审](../examples/example-skill-review/README.md)和[实例协作](../examples/example-fleet/README.md)是按需启用的独立扩展。
 
 ## 文档
 
-| 主题 | English | 中文 |
-|---|---|---|
-| 总览 | [docs/en/README.md](docs/en/README.md) | [docs/zh/README.md](docs/zh/README.md) |
-| 快速开始 | [docs/en/getting-started.md](docs/en/getting-started.md) | [docs/zh/getting-started.md](docs/zh/getting-started.md) |
-| 概念 | [docs/en/concepts.md](docs/en/concepts.md) | [docs/zh/concepts.md](docs/zh/concepts.md) |
-| 配置 | [docs/en/configuration.md](docs/en/configuration.md) | [docs/zh/configuration.md](docs/zh/configuration.md) |
-| 运维 | [docs/en/operations.md](docs/en/operations.md) | [docs/zh/operations.md](docs/zh/operations.md) |
-| 命令行 | [docs/en/cli.md](docs/en/cli.md) | [docs/zh/cli.md](docs/zh/cli.md) |
-| 扩展 | [docs/en/extensions.md](docs/en/extensions.md) | [docs/zh/extensions.md](docs/zh/extensions.md) |
-| 聊天渠道 | [docs/en/channels.md](docs/en/channels.md) | [docs/zh/channels.md](docs/zh/channels.md) |
-| 执行器 | [docs/en/harnesses.md](docs/en/harnesses.md) | [docs/zh/harnesses.md](docs/zh/harnesses.md) |
-| 权限 | [docs/en/permissions.md](docs/en/permissions.md) | [docs/zh/permissions.md](docs/zh/permissions.md) |
-| 外部集成 | [docs/en/integrations.md](docs/en/integrations.md) | [docs/zh/integrations.md](docs/zh/integrations.md) |
-| 开发 | [docs/en/development.md](docs/en/development.md) | [docs/zh/development.md](docs/zh/development.md) |
+完整文档索引：**[中文](zh/README.md)** · **[English](en/README.md)**。
 
-参与贡献：[CONTRIBUTING.zh-CN.md](CONTRIBUTING.zh-CN.md)。变更记录：[CHANGELOG.md](CHANGELOG.md)。
+建议先读[概念](zh/concepts.md)和[快速开始](zh/getting-started.md)，再看[配置](zh/configuration.md)与[扩展](zh/extensions.md)。
+
+项目指南：[参与贡献](CONTRIBUTING.zh-CN.md) · [更新日志](CHANGELOG.zh-CN.md) · [安全策略](SECURITY.md) · [行为准则](CODE_OF_CONDUCT.md)。
 
 ## 状态
 
@@ -95,7 +84,7 @@ Herald 由东南大学的 **Zhengming Zhang**（[montyzhang.com](https://montyzh
 
 ## 引用
 
-如果 Herald 对你的研究或产品有帮助，欢迎引用。GitHub 仓库页的 **Cite this repository** 按钮（读取 [CITATION.cff](CITATION.cff)）提供同一条目的 APA 和 BibTeX 格式。
+如果 Herald 对你的研究或产品有帮助，欢迎引用。GitHub 仓库页的 **Cite this repository** 按钮（读取 [CITATION.cff](../CITATION.cff)）提供同一条目的 APA 和 BibTeX 格式。
 
 ```bibtex
 @software{zhang2026herald,
@@ -114,6 +103,6 @@ Herald 由东南大学的 **Zhengming Zhang**（[montyzhang.com](https://montyzh
 
 Copyright (C) 2026 Zhengming Zhang and the Herald contributors
 
-Herald 是自由软件，以 [GNU Affero General Public License v3.0 only](LICENSE)（`AGPL-3.0-only`）发布。通过网络向他人提供修改后的版本时，AGPL 要求你向这些用户提供对应的源码。
+Herald 是自由软件，以 [GNU Affero General Public License v3.0 only](../LICENSE)（`AGPL-3.0-only`）发布。通过网络向他人提供修改后的版本时，AGPL 要求你向这些用户提供对应的源码。
 
 `scripts/fetch-skills` 拉取的第三方技能不属于本仓库，各自遵循其来源的许可证。

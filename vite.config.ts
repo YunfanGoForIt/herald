@@ -59,13 +59,18 @@ function heraldPlugins(): Plugin {
         ...scanExternalDirs(process.env.HERALD_PLUGIN_DIRS || ''),
         ...scanDirEntries(resolve('extensions')),
       ]).filter(([id]) => !modules.extensions || modules.extensions.includes(id));
-      const hcPairs = dedupe([
-        ...harnessDirs(bundledDirs('harness')),
-        ...channelDirs(bundledDirs('channel')),
-      ].flatMap(dir => {
-        const file=webEntry(dir);
-        return file ? [[basename(dir),file] as [string,string]] : [];
-      }));
+      const harnessPairs = dedupe(
+        harnessDirs(bundledDirs('harness')).flatMap(dir => {
+          const file = webEntry(dir);
+          return file ? [[basename(dir), file] as [string, string]] : [];
+        }),
+      );
+      const channelPairs = dedupe(
+        channelDirs(bundledDirs('channel')).flatMap(dir => {
+          const file = webEntry(dir);
+          return file ? [[basename(dir), file] as [string, string]] : [];
+        }),
+      );
       const lines: string[] = [];
       const extItems: string[] = [];
       extPairs.forEach(([name, file], i) => {
@@ -73,14 +78,21 @@ function heraldPlugins(): Plugin {
         lines.push(`import * as ${ident} from ${JSON.stringify(file)};`);
         extItems.push(`[${JSON.stringify(name)}, ${ident}.default || ${ident}]`);
       });
-      const hcItems: string[] = [];
-      hcPairs.forEach(([name, file], i) => {
-        const ident = `__hc_${i}`;
+      const harnessItems: string[] = [];
+      harnessPairs.forEach(([name, file], i) => {
+        const ident = `__hrn_${i}`;
         lines.push(`import * as ${ident} from ${JSON.stringify(file)};`);
-        hcItems.push(`[${JSON.stringify(name)}, ${ident}.default || ${ident}]`);
+        harnessItems.push(`[${JSON.stringify(name)}, ${ident}.default || ${ident}]`);
+      });
+      const channelItems: string[] = [];
+      channelPairs.forEach(([name, file], i) => {
+        const ident = `__chn_${i}`;
+        lines.push(`import * as ${ident} from ${JSON.stringify(file)};`);
+        channelItems.push(`[${JSON.stringify(name)}, ${ident}.default || ${ident}]`);
       });
       lines.push(`export const extensions = [${extItems.join(', ')}];`);
-      lines.push(`export const harnesses = [${hcItems.join(', ')}];`);
+      lines.push(`export const harnesses = [${harnessItems.join(', ')}];`);
+      lines.push(`export const channels = [${channelItems.join(', ')}];`);
       return lines.join('\n');
     },
   };

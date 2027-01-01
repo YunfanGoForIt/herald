@@ -11,7 +11,7 @@ const cli = ['scripts/check.mjs','scripts/herald-neutral/scripts/check.mjs']
 const {docsOnly,suites,group,scope}=await import(pathToFileURL(cli).href);
 
 test('only a complete list of documentation paths takes the fast path',()=>{
- assert.ok(docsOnly(['site/build.mjs','docs/zh/modules.md','README.md']));
+ assert.ok(docsOnly(['site/build.mjs','docs/zh/modules.md','docs/CHANGELOG.md','docs/SECURITY.md','README.md']));
  for (const paths of [[],['core/old.ts','docs/new.md'],['skills/a/SKILL.md'],['prompts/README.md'],
   ['.github/workflows/ci.yml'],['image/package-lock.json'],['.nvmrc']]) assert.equal(docsOnly(paths),false);
 });

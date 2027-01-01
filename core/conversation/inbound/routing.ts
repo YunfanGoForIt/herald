@@ -55,7 +55,11 @@ export async function receive(channel: Channel, configSpace: string, config: any
  }
  if ((ambient || (row.implicit && implicit)) && groupQuietUntil(m)) { markHandled(row.id,'quiet'); return; }
  if (ambient) return ambientCollect(configSpace, channel, c, m, row);
- if (m.backfill || !(row.addressed || (row.implicit && collabSettings().implicitReplies))) return;
+ if (m.backfill) {
+  if (row.addressed && !row.handled && !row.task_id) markHandled(row.id, 'ignored');
+  return;
+ }
+ if (!(row.addressed || (row.implicit && collabSettings().implicitReplies))) return;
  const privateEntry = isSupervisor(configSpace, channel.id, c.appId) && m.isPrivate && isOwner && !!c.privateChatId && m.chatId === c.privateChatId;
  const globalGroup = !!channel.globalGroups && !m.isPrivate && globalGroupAllowed(configSpace, channel.id, c, m.chatId);
  const space = privateEntry || globalGroup ? 'private' : configSpace;
@@ -86,7 +90,7 @@ export async function receive(channel: Channel, configSpace: string, config: any
    const id = await createAnswerTurn(repliedTo.id, m.text.trim());
    if (!id) markHandled(row.id, 'ignored');
    else {
-    db.prepare('UPDATE chat_messages SET task_id=? WHERE id=?').run(id, row.id);
+    db.prepare('UPDATE chat_messages SET task_id=?, handled=NULL WHERE id=?').run(id, row.id);
     react();
    }
    return;
@@ -106,7 +110,7 @@ export async function receive(channel: Channel, configSpace: string, config: any
   }
   const command = typeof hookRes?.m?.text === 'string' ? hookRes.m.text.trim() : command0;
   const link = (id: string) => {
-   db.prepare('UPDATE chat_messages SET task_id=? WHERE id=?').run(id, row.id);
+   db.prepare('UPDATE chat_messages SET task_id=?, handled=NULL WHERE id=?').run(id, row.id);
    if (!implicit) react();
   };
   const small = !command.startsWith('/') && !x.hasFiles ? trivialKind(command, m.senderType === 'app') : null;
@@ -123,7 +127,10 @@ export async function receive(channel: Channel, configSpace: string, config: any
    return;
   }
   if (implicit) {
-   if (m.senderType === 'app' && !agentBudgetOk(c.appId, m.chatId, false)) return;
+   if (m.senderType === 'app' && !agentBudgetOk(c.appId, m.chatId, false)) {
+    markHandled(row.id, 'budget');
+    return;
+   }
    const id = await taskCreate(space, tr('Listening: ','旁听：') + command.replace(/\s+/g, ' ').slice(0, 70), command, 'qa', {...origin, implicit: true}, true);
    link(id);
    return;
@@ -184,10 +191,12 @@ export async function receive(channel: Channel, configSpace: string, config: any
    }
   }
   if (isOwner && command.startsWith('/')) {
-   const reply = ownerCommand(command, {space, origin, sessionBase: sessionBase(space, origin)});
+   const reply = ownerCommand(command, {space, origin, sessionBase: sessionBase(space, origin), messageRowId: row.id});
    if (reply) {
-    if (!quietRefusal(origin,!/^\/(拒绝|reject)(?:\s|$)/i.test(command))) enqueue(origin,reply,{kind:'notice'});
-    else react(collabSettings().okEmoji||'Get');
+    const silentRefusal = quietRefusal(origin, !/^\/(拒绝|reject)(?:\s|$)/i.test(command));
+    if (!silentRefusal) enqueue(origin, reply, {kind: 'notice'});
+    else react(collabSettings().okEmoji || 'Get');
+    markHandled(row.id, silentRefusal ? 'reacted' : 'replied');
     return;
    }
   }
@@ -206,7 +215,7 @@ export async function receive(channel: Channel, configSpace: string, config: any
   const delegated = memberDirect && (origin as any).teamAdmission !== 'review';
   if (!implicit) react();
   const CONTINUATION_RE = /^(?:(?:continue|go ahead|start|use this|also|yes|ok|add|update)\b|直接|继续|开始|用这|改一下|按这|再|补|顺便|还有|好的|行|可以|对|是的|嗯)/i;
-  const linkOnly = (id: string) => db.prepare('UPDATE chat_messages SET task_id=? WHERE id=?').run(id, row.id);
+  const linkOnly = (id: string) => db.prepare('UPDATE chat_messages SET task_id=?, handled=NULL WHERE id=?').run(id, row.id);
   const item: BurstItem = {command, origin, link: linkOnly, continued: repliedTo?.task_id || null};
   const key = JSON.stringify([space, channel.id, c.appId, m.chatId, m.threadId, m.senderType, m.senderId, isOwner, (origin as any).teamUserId, delegated]);
   const dispatch = async (items: BurstItem[]) => {
