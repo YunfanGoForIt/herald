@@ -378,6 +378,71 @@ input:focus, select:focus, textarea:focus {
 .empty p { max-width: 420px; font-size: 13px; }
 .loading-inline { display: flex; align-items: center; gap: 8px; color: var(--muted); padding: 10px 0; }
 
+@keyframes skeletonShimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+.skeleton {
+  display: block;
+  flex: none;
+  border-radius: 6px;
+  background: linear-gradient(
+    90deg,
+    var(--surface-2) 25%,
+    color-mix(in srgb, var(--surface-2) 86%, var(--text)) 50%,
+    var(--surface-2) 75%
+  );
+  background-size: 200% 100%;
+  animation: skeletonShimmer 1.6s ease-in-out infinite;
+}
+.skeleton-circle { border-radius: 50%; }
+.skeleton-stack { display: flex; flex-direction: column; gap: 10px; }
+.skeleton-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 8px;
+  border-top: 1px solid var(--border);
+}
+.skeleton-row:first-child { border-top: 0; }
+.skeleton-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 7px; }
+.skeleton-chat { display: flex; flex-direction: column; gap: 20px; padding: 8px 0; }
+.skeleton-chat-turn { display: flex; flex-direction: column; gap: 12px; }
+.skeleton-chat-bubble {
+  border-radius: 16px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+.skeleton-chat-bubble.is-user {
+  width: min(320px, 72%);
+  background: var(--bubble-user);
+  border-color: transparent;
+}
+.skeleton-chat-bubble.is-user .skeleton {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--bubble-user) 90%, var(--text)) 25%,
+    color-mix(in srgb, var(--bubble-user) 78%, var(--text)) 50%,
+    color-mix(in srgb, var(--bubble-user) 90%, var(--text)) 75%
+  );
+  background-size: 200% 100%;
+}
+.skeleton-chat-bubble.is-agent { flex: 0 1 min(520px, 84%); min-width: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .skeleton {
+    animation: none;
+    background: var(--surface-2);
+  }
+  .skeleton-chat-bubble.is-user .skeleton {
+    animation: none;
+    background: color-mix(in srgb, var(--bubble-user) 88%, var(--text));
+  }
+}
+
 .facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0 0 4px; }
 .facts > div { display: contents; }
 .facts dt { color: var(--muted); font-size: 13px; }

@@ -7,7 +7,7 @@ import { ACTIVE, CATEGORY, NEEDS_OWNER } from '../format';
 import type { Task, TaskCategory as Kind } from '../types';
 import { KINDS, readTaskView, taskAttention, taskSearch, type TaskFilter as Filter, type TaskView } from '../lib/task-view';
 import { DecisionCard, QuestionCard, TaskList } from '../components/TaskRow';
-import { Button, Card, Empty, ErrorNote, Loading, Tabs } from '../components/ui';
+import { Button, Card, Empty, ErrorNote, Skeleton, Tabs } from '../components/ui';
 import { PageHeader } from './PageHeader';
 import { createTranslator, getLocale } from '../i18n';
 import catalog from '../locales/work';
@@ -70,7 +70,19 @@ function TaskHistory({ params, kind, space }: { params: string; kind: Kind; spac
   const last = page?.tasks.at(-1);
   return (
     <>
-      {error ? <ErrorNote>{error}</ErrorNote> : !page ? <Loading /> : !last ? (
+      {error ? <ErrorNote>{error}</ErrorNote> : !page ? (
+        <div className="rows" role="status" aria-busy="true" aria-label={tr('loading')}>
+          {[0, 1, 2, 3, 4].map(i => (
+            <div key={i} className="skeleton-row">
+              <Skeleton width={74} height={22} radius={999} />
+              <div className="skeleton-row-main">
+                <Skeleton width={`${48 + (i % 3) * 14}%`} height={14} />
+                <Skeleton width="32%" height={11} />
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : !last ? (
         <Empty title={tr('noMatches')}>{tr('trySearch')}</Empty>
       ) : kind === 'task' || kind === 'notable' ? (
         <TaskList tasks={page.tasks} showSpace={!space} />

@@ -14,7 +14,7 @@ import { Markdown } from '../components/Markdown';
 import { QuestionCard } from '../components/TaskRow';
 import { formatTime, taskStatus } from '../format';
 import { messagePayload, type ChatDrafts, type PendingImage } from '../lib/chat-drafts';
-import { Badge, Button, Dialog, ErrorNote, Field, useBusy } from '../components/ui';
+import { Badge, Button, Dialog, ErrorNote, Field, Skeleton, useBusy } from '../components/ui';
 import { useImeGuard } from '../lib/ime';
 import { createTranslator, getLocale } from '../i18n';
 import catalog from '../locales/work';
@@ -645,10 +645,42 @@ export function Chat({ drafts, defaultSpaceId }: { drafts: ChatDrafts; defaultSp
         )}
 
         <div className="chat-stream" ref={streamRef} onScroll={({ currentTarget: el }) => {
+          if (loading || !messagesReady) return;
           followLatest.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
         }}>
           {loading ? (
-            <div className="chat-progress"><Loader2 size={15} className="spin" />{tr('loadingMessages')}</div>
+            <div className="skeleton-chat" role="status" aria-busy="true" aria-label={tr('loadingMessages')}>
+              <div className="skeleton-chat-turn">
+                <div className="chat-msg-row is-user">
+                  <div className="skeleton-chat-bubble is-user">
+                    <Skeleton width="86%" height={13} />
+                    <Skeleton width="52%" height={13} />
+                  </div>
+                </div>
+                <div className="chat-msg-row is-agent">
+                  <Skeleton width={28} height={28} circle />
+                  <div className="skeleton-chat-bubble is-agent">
+                    <Skeleton width="92%" height={13} />
+                    <Skeleton width="78%" height={13} />
+                    <Skeleton width="64%" height={13} />
+                  </div>
+                </div>
+              </div>
+              <div className="skeleton-chat-turn">
+                <div className="chat-msg-row is-user">
+                  <div className="skeleton-chat-bubble is-user" style={{ width: 'min(240px, 60%)' }}>
+                    <Skeleton width="82%" height={13} />
+                  </div>
+                </div>
+                <div className="chat-msg-row is-agent">
+                  <Skeleton width={28} height={28} circle />
+                  <div className="skeleton-chat-bubble is-agent">
+                    <Skeleton width="88%" height={13} />
+                    <Skeleton width="71%" height={13} />
+                  </div>
+                </div>
+              </div>
+            </div>
           ) : !activeThread ? (
             <div className="chat-empty">
               <h3>{threads.length ? tr('chooseShared') : newSpaceId ? tr('startChat') : tr('noChats')}</h3>
