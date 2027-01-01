@@ -50,6 +50,7 @@ export interface ExtensionOnboardingStep {
 }
 
 export interface ExtensionNavOverrides {
+  /** Page IDs (e.g. `'overview'`, `'tasks'`, `'settings'`) or the `'spaces'` built-in sidebar section key to hide. */
   hide?: string[];
   rename?: Record<string, string>;
   defaultPage?: string;

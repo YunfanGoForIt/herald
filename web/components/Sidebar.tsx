@@ -13,6 +13,7 @@ import { taskAttention } from '../lib/task-view';
 import { sceneHealth } from '../scenes';
 import { extensionNavOverrides, extensionPages, extensionSidebarWidgets, extensionTheme, harnessConnectorIds } from '../extensions';
 import { partitionSpaceConnectors } from '../lib/harness-connectors';
+import { filterSidebarPrimaryPages, shouldShowSidebarSettings, shouldShowSidebarSpaces } from '../lib/nav-overrides';
 import { renderSlots } from './ExtensionSlot';
 import type { Space } from '../types';
 
@@ -71,15 +72,19 @@ export function Sidebar({
     collab: state.collab?.pending || 0,
   };
 
-  const primaryPages = [
+  const corePrimary = [
     ...GLOBAL_PAGES.filter(p => SIDEBAR_CORE_IDS.includes(p.id)),
-    ...extensionPages(state).filter(p => !p.hidden),
     ...(showUsers ? [{ id: 'users', get label() {return tr('users');}, icon: Users }] : []),
-  ].filter(p => !navOverrides.hide.has(p.id))
-    .map(p => ({ ...p, label: navOverrides.rename[p.id] || p.label, icon: p.icon || Puzzle }));
+  ];
+  const extPrimary = extensionPages(state)
+    .filter(p => !p.hidden)
+    .map(p => ({ ...p, icon: p.icon || Puzzle }));
+  const primaryPages = filterSidebarPrimaryPages(corePrimary, extPrimary, navOverrides.hide)
+    .map(p => ({ ...p, label: navOverrides.rename[p.id] || p.label }));
 
   const hIds = harnessConnectorIds(state);
-  const showSettings = hasAdminView(state) && !navOverrides.hide.has('settings') && !navOverrides.hide.has('system');
+  const showSpaces = shouldShowSidebarSpaces(navOverrides.hide);
+  const showSettings = shouldShowSidebarSettings(hasAdminView(state), navOverrides.hide);
   const settingsActive = current === 'settings' || current === 'system' || current === 'usage' || current === 'collab';
 
   return (
@@ -130,33 +135,37 @@ export function Sidebar({
           </div>
         )}
 
-        <div className="nav-label">{tr('spaces')}</div>
-        <nav className="nav" aria-label={tr('workspaceNav')}>
-          {spaces.map(s => {
-            const Icon = sceneIcon(s);
-            const { sceneConnectors } = partitionSpaceConnectors(s, hIds);
-            const tone = sceneHealth(s, connections, s.kind === 'private' ? hIds : undefined);
-            return (
-              <button
-                type="button"
-                key={s.id}
-                className={current === 'scene' && sceneId === s.id ? 'nav-item active' : 'nav-item'}
-                aria-current={current === 'scene' && sceneId === s.id ? 'page' : undefined}
-                aria-label={s.name}
-                onClick={() => onNavigate('scene/' + encodeURIComponent(s.id))}
-                title={s.platform ? `${s.name} · ${PLATFORM[s.platform]}` : s.name}
-              >
-                <Icon size={17} />
-                <span className="nav-text">{s.name}</span>
-                {sceneConnectors.length > 0 && <i className={`health-dot ${tone}`} />}
-              </button>
-            );
-          })}
-          {hasAdminView(state) && <button type="button" className="nav-item subtle" title={tr('newSpace')} onClick={onNewScene}>
-            <Plus size={17} />
-            <span>{tr('newSpace')}</span>
-          </button>}
-        </nav>
+        {showSpaces && (
+          <>
+            <div className="nav-label">{tr('spaces')}</div>
+            <nav className="nav" aria-label={tr('workspaceNav')}>
+              {spaces.map(s => {
+                const Icon = sceneIcon(s);
+                const { sceneConnectors } = partitionSpaceConnectors(s, hIds);
+                const tone = sceneHealth(s, connections, s.kind === 'private' ? hIds : undefined);
+                return (
+                  <button
+                    type="button"
+                    key={s.id}
+                    className={current === 'scene' && sceneId === s.id ? 'nav-item active' : 'nav-item'}
+                    aria-current={current === 'scene' && sceneId === s.id ? 'page' : undefined}
+                    aria-label={s.name}
+                    onClick={() => onNavigate('scene/' + encodeURIComponent(s.id))}
+                    title={s.platform ? `${s.name} · ${PLATFORM[s.platform]}` : s.name}
+                  >
+                    <Icon size={17} />
+                    <span className="nav-text">{s.name}</span>
+                    {sceneConnectors.length > 0 && <i className={`health-dot ${tone}`} />}
+                  </button>
+                );
+              })}
+              {hasAdminView(state) && <button type="button" className="nav-item subtle" title={tr('newSpace')} onClick={onNewScene}>
+                <Plus size={17} />
+                <span>{tr('newSpace')}</span>
+              </button>}
+            </nav>
+          </>
+        )}
       </div>
 
       <div className="sidebar-foot">
