@@ -5,11 +5,12 @@
 import test, {before, after} from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import net from 'node:net';
 import {Readable} from 'node:stream';
 import zlib from 'node:zlib';
 import {execFile, execFileSync, spawn} from 'node:child_process';
 import {randomBytes} from 'node:crypto';
-import {existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync} from 'node:fs';
+import {chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
@@ -30,6 +31,8 @@ mkdirSync(join(process.env.HERALD_DATA, 'secrets'), {recursive: true, mode: 0o70
 mkdirSync(join(process.env.HERALD_DATA, 'spaces', 'private', 'workspace'), {recursive: true});
 
 const {db, now, setSetting} = await import('../core/store.ts');
+const {accessError} = await import('../core/i18n/access-errors.ts');
+const {recorded} = await import('../core/tasks/operations.ts');
 const {
  isGitHttpsPushEnabled,
  parseReceivePackHeader,
@@ -40,14 +43,16 @@ const {
 const {
  gitRemoteTool,
  checkoutLockKey,
- resolveConfinedGitDir,
+ buildGitInspectDockerArgs,
+ deriveInspectTimeoutMs,
  buildHelperScript,
  setGitHttpsProxyForTests,
  setGitHelperRunnerForTests,
+ setGitInspectRunnerForTests,
  setGitHttpsTicketTtlForTests,
 } = await import('../core/tools/gitremote.ts');
 
-const FAKE_HOST_TOKEN = 'ghp_host_push_secret_9876543210';
+const FAKE_HOST_TOKEN = randomBytes(24).toString('hex');
 const EXPECTED_UPSTREAM_AUTH = 'Basic ' + Buffer.from(`x-access-token:${FAKE_HOST_TOKEN}`).toString('base64');
 const ZERO_OID = '0'.repeat(40);
 const OID_A = 'a'.repeat(40);
@@ -234,6 +239,7 @@ before(async () => {
 
 after(async () => {
  setGitHelperRunnerForTests(null);
+ setGitInspectRunnerForTests(null);
  setGitHttpsTicketTtlForTests(null);
  setGitHttpsProxyForTests(null, null);
  if (proxy) await proxy.close();
@@ -241,6 +247,109 @@ after(async () => {
  try { db.close(); } catch {}
  rmSync(root, {recursive: true, force: true});
 });
+
+function hasDockerFlag(args, flag, value) {
+ for (let i = 0; i < args.length; i++) {
+  if (args[i] === flag && (value === undefined || args[i + 1] === value)) return true;
+ }
+ return false;
+}
+
+function assertReadOnlyInspectDockerArgs(input) {
+ const args = input.dockerArgs;
+ assert.equal(args[0], 'run');
+ assert.ok(hasDockerFlag(args, '--rm'), 'must pass --rm');
+ assert.ok(hasDockerFlag(args, '--network', 'none'), 'must pass --network none');
+ assert.ok(hasDockerFlag(args, '--read-only'), 'must pass --read-only');
+ assert.ok(hasDockerFlag(args, '--cap-drop', 'ALL'), 'must pass --cap-drop ALL');
+ assert.ok(hasDockerFlag(args, '--security-opt', 'no-new-privileges'), 'must pass --security-opt no-new-privileges');
+ assert.ok(hasDockerFlag(args, '--user', '10001:10001'), 'must pass --user 10001:10001');
+ assert.ok(hasDockerFlag(args, '--memory', '128m'), 'must pass --memory 128m');
+ assert.ok(hasDockerFlag(args, '--pids-limit', '64'), 'must pass --pids-limit 64');
+
+ const mounts = [];
+ for (let i = 0; i < args.length; i++) {
+  if (args[i] === '-v') mounts.push(args[i + 1]);
+ }
+ assert.equal(mounts.length, 1, 'must mount only one root directory');
+ assert.equal(mounts[0], `${input.hostMount}:${input.containerMount}:ro`, 'mount must be strictly read-only');
+
+ assert.ok(hasDockerFlag(args, '-e', 'GIT_CONFIG_NOSYSTEM=1'));
+ assert.ok(hasDockerFlag(args, '-e', 'GIT_CONFIG_GLOBAL=/dev/null'));
+ assert.ok(hasDockerFlag(args, '-e', 'GIT_TERMINAL_PROMPT=0'));
+ assert.ok(hasDockerFlag(args, '-e', 'GIT_NO_LAZY_FETCH=1'));
+
+ const joined = args.join('\n');
+ assert.ok(!joined.includes(FAKE_HOST_TOKEN), 'host token must never enter inspect container');
+ if (proxyOrigin) assert.ok(!joined.includes(proxyOrigin), 'proxy URL must never enter inspect container');
+ assert.ok(!joined.includes('x-herald-job'), 'job credentials must never enter inspect container');
+
+ const imgIdx = args.indexOf('herald-git:1');
+ assert.ok(imgIdx > 0, 'must use herald-git:1 image');
+ const gitCmd = args.slice(imgIdx + 1);
+ assert.equal(gitCmd[0], 'git');
+ assert.ok(hasDockerFlag(gitCmd, '-c', 'safe.directory=*'));
+ assert.ok(hasDockerFlag(gitCmd, '-c', 'core.hooksPath=/dev/null'));
+ assert.ok(hasDockerFlag(gitCmd, '-c', 'core.fsmonitor=false'));
+ assert.ok(hasDockerFlag(gitCmd, '-c', 'core.sshCommand=/bin/false'));
+ assert.ok(hasDockerFlag(gitCmd, '-c', 'protocol.file.allow=never'));
+ assert.ok(hasDockerFlag(gitCmd, '-C', input.containerRepoPath));
+}
+
+function createFixtureInspectRunner() {
+ return async input => {
+  assertReadOnlyInspectDockerArgs(input);
+  assert.ok(input.timeoutMs >= 10_000 && input.timeoutMs <= 30_000);
+  const rel = input.containerRepoPath.slice(input.containerMount.length + 1);
+  const hostRepoDir = join(input.hostMount, rel);
+  if (!existsSync(hostRepoDir)) {
+   return {ok: true, code: 128, stdout: '', stderr: 'no such directory'};
+  }
+  return new Promise(resolve => {
+   execFile(
+    'git',
+    [
+     '-c', 'safe.directory=*',
+     '-c', 'core.hooksPath=/dev/null',
+     '-c', 'core.fsmonitor=false',
+     '-c', 'core.sshCommand=/bin/false',
+     '-c', 'core.askPass=/bin/false',
+     '-c', 'core.alternateRefsCommand=',
+     '-c', 'core.pager=cat',
+     '-c', 'protocol.allow=never',
+     '-c', 'protocol.file.allow=never',
+     '-c', 'credential.helper=',
+     '-C', hostRepoDir,
+     ...input.gitArgs,
+    ],
+    {
+     encoding: 'utf8',
+     timeout: input.timeoutMs,
+     maxBuffer: 64 * 1024,
+     env: {
+      PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin',
+      HOME: '/tmp',
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_TERMINAL_PROMPT: '0',
+      GIT_NO_LAZY_FETCH: '1',
+      GIT_ASKPASS: '/bin/false',
+      SSH_ASKPASS: '/bin/false',
+      GIT_CEILING_DIRECTORIES: input.hostMount,
+     },
+    },
+    (err, stdout, stderr) => {
+     resolve({
+      ok: true,
+      code: err ? (typeof err.code === 'number' ? err.code : 1) : 0,
+      stdout: String(stdout || ''),
+      stderr: String(stderr || ''),
+     });
+    },
+   );
+  });
+ };
+}
 
 function insertTask(id, {status = 'running', approved = now(), attempts = 1, origin = {isOwner: true}} = {}) {
  db.prepare(`INSERT OR REPLACE INTO tasks(id,space_id,title,prompt,status,mode,approved,attempts,origin,created,updated)
@@ -357,6 +466,7 @@ test('HTTPS push is separately opt-in: enabling read-only HTTPS alone keeps push
 test('authorized HTTPS push updates feature branch and main (when permitted), enforces gates, and leaks zero credentials', async () => {
  await withHttpsPushEnv(async () => {
   setGitHttpsProxyForTests(proxy, null);
+  setGitInspectRunnerForTests(createFixtureInspectRunner());
   const tokenPath = join(process.env.HERALD_DATA, 'secrets', 'github-token');
   writeFileSync(tokenPath, FAKE_HOST_TOKEN, {mode: 0o600});
   const work = mkdtempSync(join(root, 'push-work-'));
@@ -443,16 +553,23 @@ test('authorized HTTPS push updates feature branch and main (when permitted), en
     err => err.statusCode === 400,
    );
 
-   // 5. Missing host GitHub token fails explicitly with 409
+   // 5. Missing host GitHub token fails explicitly with 409, retrySafe: true, and exact GITHUB_TOKEN_MISSING mapping
    unlinkSync(tokenPath);
    await assert.rejects(
     () => gitRemoteTool({space_id: 'private', task_id: task.id, task}, {host: 'github', action: 'push', repo: 'alice/private-repo', dir: containerDir, ref: 'feat/notoken'}),
-    err => err.statusCode === 409,
+    err => {
+     assert.equal(err.statusCode, 409);
+     assert.equal(err.retrySafe, true);
+     assert.equal(err.message, 'GitHub 令牌未配置');
+     assert.equal(accessError(err.message, 'en')?.code, 'GITHUB_TOKEN_MISSING');
+     return true;
+    },
    );
    writeFileSync(tokenPath, FAKE_HOST_TOKEN, {mode: 0o600});
   } finally {
    setSetting('ownerDirectGithub', true);
    setGitHelperRunnerForTests(null);
+   setGitInspectRunnerForTests(null);
    setGitHttpsProxyForTests(null, null);
    rmSync(work, {recursive: true, force: true});
   }
@@ -601,6 +718,7 @@ test('trusted boundary refuses different branch, extra ref, ref delete, wrong OI
  // 10. Real non-fast-forward force-push attempt is refused at the host proxy boundary
  await withHttpsPushEnv(async () => {
   setGitHttpsProxyForTests(proxy, null);
+  setGitInspectRunnerForTests(createFixtureInspectRunner());
   writeFileSync(join(process.env.HERALD_DATA, 'secrets', 'github-token'), FAKE_HOST_TOKEN, {mode: 0o600});
   setSetting('ownerDirectGithub', true);
   const work = mkdtempSync(join(root, 'push-force-'));
@@ -639,6 +757,7 @@ test('trusted boundary refuses different branch, extra ref, ref delete, wrong OI
    );
   } finally {
    setGitHelperRunnerForTests(null);
+   setGitInspectRunnerForTests(null);
    setGitHttpsProxyForTests(null, null);
    rmSync(work, {recursive: true, force: true});
   }
@@ -648,6 +767,7 @@ test('trusted boundary refuses different branch, extra ref, ref delete, wrong OI
 test('queued pushes recheck status, task attempt, approval, and protected-branch policy after lock', async () => {
  await withHttpsPushEnv(async () => {
   setGitHttpsProxyForTests(proxy, null);
+  setGitInspectRunnerForTests(createFixtureInspectRunner());
   setSetting('ownerDirectGithub', true);
   writeFileSync(join(process.env.HERALD_DATA, 'secrets', 'github-token'), FAKE_HOST_TOKEN, {mode: 0o600});
   const work = mkdtempSync(join(root, 'push-queue-'));
@@ -693,6 +813,7 @@ test('queued pushes recheck status, task attempt, approval, and protected-branch
    return r;
   });
 
+  let pending = [];
   try {
    const p1 = gitRemoteTool({space_id: 'private', task_id: t1.id, task: t1}, {host: 'github', action: 'push', repo: 'alice/private-repo', dir: sharedDir, ref: 'feat/q1'});
    const p2 = gitRemoteTool({space_id: 'private', task_id: t2.id, task: t2}, {host: 'github', action: 'push', repo: 'alice/private-repo', dir: sharedDir, ref: 'feat/q2'});
@@ -700,6 +821,7 @@ test('queued pushes recheck status, task attempt, approval, and protected-branch
    const p4 = gitRemoteTool({space_id: 'private', task_id: t4.id, task: t4}, {host: 'github', action: 'push', repo: 'alice/private-repo', dir: sharedDir, ref: 'feat/q4'});
    const p5 = gitRemoteTool({space_id: 'private', task_id: t5.id, task: t5}, {host: 'github', action: 'push', repo: 'alice/private-repo', dir: sharedDir, ref: 'feat/q5'});
    const p6 = gitRemoteTool({space_id: 'private', task_id: t6.id, task: t6}, {host: 'github', action: 'push', repo: 'alice/private-repo', dir: sharedDir, ref: 'feat/q6'});
+   pending = [p1, p2, p3, p4, p5, p6];
 
    await pq1Entered.promise;
    // Only pq-1 holds an active ticket; queued pushes have NOT been issued tickets yet.
@@ -712,7 +834,7 @@ test('queued pushes recheck status, task attempt, approval, and protected-branch
    db.prepare("UPDATE tasks SET attempts=2 WHERE id='pq-6'").run();
    releasePq1.resolve();
 
-   const [s1, s2, s3, s4, s5, s6] = await Promise.allSettled([p1, p2, p3, p4, p5, p6]);
+   const [s1, s2, s3, s4, s5, s6] = await Promise.allSettled(pending);
    assert.equal(s1.status, 'fulfilled', s1.status === 'rejected' ? String(s1.reason) : '');
    assert.equal(s1.value.exitCode, 0, s1.value.output);
    assert.equal(s2.status, 'fulfilled', s2.status === 'rejected' ? String(s2.reason) : '');
@@ -722,18 +844,23 @@ test('queued pushes recheck status, task attempt, approval, and protected-branch
    assert.equal(s3.reason.statusCode, 403);
    assert.equal(s4.status, 'rejected');
    assert.equal(s4.reason.statusCode, 409);
+   assert.equal(s4.reason.retrySafe, true);
    assert.equal(s5.status, 'rejected');
    assert.equal(s5.reason.statusCode, 403);
    assert.equal(s6.status, 'rejected');
    assert.equal(s6.reason.statusCode, 409);
+   assert.equal(s6.reason.retrySafe, true);
 
    assert.deepEqual(executedRefs, ['feat/q1', 'feat/q2']);
    assert.equal(execFileSync('git', ['-C', privateBare, 'rev-parse', 'refs/heads/feat/q1'], {encoding: 'utf8'}).trim(), sha1);
    assert.equal(execFileSync('git', ['-C', privateBare, 'rev-parse', 'refs/heads/feat/q2'], {encoding: 'utf8'}).trim(), sha2);
    assert.equal(proxy.activeJobCount(), 0);
   } finally {
+   releasePq1.resolve();
+   await Promise.allSettled(pending);
    setSetting('ownerDirectGithub', true);
    setGitHelperRunnerForTests(null);
+   setGitInspectRunnerForTests(null);
    setGitHttpsProxyForTests(null, null);
    rmSync(work, {recursive: true, force: true});
   }
@@ -743,6 +870,7 @@ test('queued pushes recheck status, task attempt, approval, and protected-branch
 test('active write ticket is revoked immediately when task attempt changes or approval is withdrawn before receive-pack', async () => {
  await withHttpsPushEnv(async () => {
   setGitHttpsProxyForTests(proxy, null);
+  setGitInspectRunnerForTests(createFixtureInspectRunner());
   writeFileSync(join(process.env.HERALD_DATA, 'secrets', 'github-token'), FAKE_HOST_TOKEN, {mode: 0o600});
 
   for (const kind of ['attempt', 'approval']) {
@@ -787,6 +915,7 @@ test('active write ticket is revoked immediately when task attempt changes or ap
     setGitHelperRunnerForTests(null);
    }
   }
+  setGitInspectRunnerForTests(null);
   setGitHttpsProxyForTests(null, null);
  });
 });
@@ -794,6 +923,7 @@ test('active write ticket is revoked immediately when task attempt changes or ap
 test('post-lock ticket issuance outlives queue wait and short TTL expiry aborts held write cleanly (decoupled from git startup)', async () => {
  await withHttpsPushEnv(async () => {
   setGitHttpsProxyForTests(proxy, null);
+  setGitInspectRunnerForTests(createFixtureInspectRunner());
   setGitHttpsTicketTtlForTests(200);
   writeFileSync(join(process.env.HERALD_DATA, 'secrets', 'github-token'), FAKE_HOST_TOKEN, {mode: 0o600});
 
@@ -826,6 +956,7 @@ test('post-lock ticket issuance outlives queue wait and short TTL expiry aborts 
    assert.equal(proxy.activeJobCount(), 0);
   } finally {
    setGitHelperRunnerForTests(null);
+   setGitInspectRunnerForTests(null);
    setGitHttpsTicketTtlForTests(null);
    setGitHttpsProxyForTests(null, null);
   }
@@ -1119,71 +1250,463 @@ test('delegated tasks are denied GitHub HTTPS push, write tickets cannot call up
    () => gitRemoteTool({task_id: ownerTask.id, space_id: 'private', task: ownerTask}, {host: 'github', action: 'push', repo: 'alice/push-repo', ref: 'feat/bad.lock'}),
    err => err?.statusCode === 400 && err?.message === 'ref 不合法',
   );
+  for (const dotRef of ['feat/.hidden', 'feat/bad.', '.hidden', 'bad.']) {
+   await assert.rejects(
+    () => gitRemoteTool({task_id: ownerTask.id, space_id: 'private', task: ownerTask}, {host: 'github', action: 'push', repo: 'alice/push-repo', ref: dotRef}),
+    err => err?.statusCode === 400 && err?.message === 'ref 不合法' && accessError(err.message, 'en')?.code === 'GIT_REF_INVALID',
+   );
+  }
  });
 });
 
-test('host git confinement rejects symlinked .git, gitdir gitfiles, out-of-root alternates, and neutralizes promisor config', async () => {
- const ownerTask = insertTask('t-confinement', {origin: {isOwner: true}});
- const outsideRepo = join(root, 'outside-repo');
+test('read-only container inspection enforces strict Docker isolation, timeout derivation, error semantics, and retrySafe pre-flights', async () => {
+ const ownerTask = insertTask('t-inspect-docker', {origin: {isOwner: true}});
+
+ // 1. Docker argument construction for /session and /workspace mounts
+ const sessBuilt = buildGitInspectDockerArgs(ownerTask, '/session/git/demo', ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']);
+ assertReadOnlyInspectDockerArgs({...sessBuilt, timeoutMs: 30_000});
+ assert.equal(sessBuilt.containerMount, '/session');
+ assert.equal(sessBuilt.containerRepoPath, '/session/git/demo');
+
+ const wsBuilt = buildGitInspectDockerArgs(ownerTask, '/workspace/repos/demo', ['merge-base', '--is-ancestor', OID_A, OID_B]);
+ assertReadOnlyInspectDockerArgs({...wsBuilt, timeoutMs: 30_000});
+ assert.equal(wsBuilt.containerMount, '/workspace');
+ assert.equal(wsBuilt.containerRepoPath, '/workspace/repos/demo');
+
+ // Path traversal and outside-root paths are rejected before Docker is invoked
+ for (const badDir of ['/session', '/workspace', '/session/../etc', '/workspace/a/../b', '/etc/passwd', 'session/rel']) {
+  assert.throws(() => buildGitInspectDockerArgs(ownerTask, badDir, ['rev-parse', 'HEAD']), err => err?.statusCode === 400 && err?.retrySafe === true);
+ }
+
+ // 2. Timeout derivation scales cleanly without hardcoded 5s ceiling
+ assert.equal(deriveInspectTimeoutMs(5_000), 10_000);
+ assert.equal(deriveInspectTimeoutMs(18_000), 18_000);
+ assert.equal(deriveInspectTimeoutMs(900_000), 30_000);
+
+ // 3. Distinguish timeout (504, retrySafe), Docker unavailable (503, retrySafe), missing HEAD (400), and verify recorded() allows retry
+ await withHttpsPushEnv(async () => {
+  writeFileSync(join(process.env.HERALD_DATA, 'secrets', 'github-token'), FAKE_HOST_TOKEN, {mode: 0o600});
+  const w = {task_id: ownerTask.id, space_id: 'private', task: ownerTask};
+  const payload = {tool: 'git', host: 'github', action: 'push', repo: 'alice/private-repo', dir: '/session/git/retry-test', ref: 'feat/retry-safe'};
+
+  try {
+   // Proxy not running -> 503 with retrySafe: true
+   setGitHttpsProxyForTests(null, null);
+   await assert.rejects(
+    () => recorded(w, payload, () => gitRemoteTool(w, payload)),
+    err => err?.statusCode === 503 && err?.retrySafe === true,
+   );
+
+   // Inspection timeout -> 504 with retrySafe: true (operation row stays retryable, not locked as unknown)
+   setGitHttpsProxyForTests(proxy, null);
+   setGitInspectRunnerForTests(async input => {
+    assertReadOnlyInspectDockerArgs(input);
+    return {ok: false, kind: 'timeout', message: 'timed out'};
+   });
+   await assert.rejects(
+    () => recorded(w, payload, () => gitRemoteTool(w, payload)),
+    err => err?.statusCode === 504 && err?.retrySafe === true,
+   );
+
+   // Docker unavailable -> 503 with retrySafe: true (still retryable in recorded())
+   setGitInspectRunnerForTests(async input => {
+    assertReadOnlyInspectDockerArgs(input);
+    return {ok: false, kind: 'docker_unavailable', message: 'Cannot connect to the Docker daemon'};
+   });
+   await assert.rejects(
+    () => recorded(w, payload, () => gitRemoteTool(w, payload)),
+    err => err?.statusCode === 503 && err?.retrySafe === true,
+   );
+
+   // Missing/invalid HEAD -> 400 with retrySafe: true
+   setGitInspectRunnerForTests(async input => {
+    assertReadOnlyInspectDockerArgs(input);
+    return {ok: true, code: 128, stdout: '', stderr: 'not a git repository'};
+   });
+   await assert.rejects(
+    () => recorded(w, payload, () => gitRemoteTool(w, payload)),
+    err => err?.statusCode === 400 && err?.retrySafe === true,
+   );
+
+   // Subsequent retry of the exact same recorded() operation succeeds once inspection & helper succeed
+   setGitInspectRunnerForTests(async input => {
+    assertReadOnlyInspectDockerArgs(input);
+    return {ok: true, code: 0, stdout: `${OID_A}\n`, stderr: ''};
+   });
+   setGitHelperRunnerForTests(async () => ({code: 0, out: 'ok'}));
+   const retried = await recorded(w, payload, () => gitRemoteTool(w, payload));
+   assert.equal(retried.exitCode, 0);
+  } finally {
+   setGitHelperRunnerForTests(null);
+   setGitInspectRunnerForTests(null);
+   setGitHttpsProxyForTests(null, null);
+  }
+ });
+});
+
+test('parseReceivePackHeader and proxy accept valid shallow pkt-lines and reject malformed, out-of-order, or excessive shallow lines', async () => {
+ const shallowBody = (shallowOids, commands, {trailingNewline = false, afterCommand = false} = {}) => {
+  const parts = [];
+  const pushShallow = () => {
+   for (const oid of shallowOids) parts.push(pktLine(`shallow ${oid}${trailingNewline ? '\n' : ''}`));
+  };
+  if (!afterCommand) pushShallow();
+  commands.forEach((c, idx) => {
+   parts.push(pktLine(idx === 0 ? `${c.oldOid} ${c.newOid} ${c.ref}\0report-status\n` : `${c.oldOid} ${c.newOid} ${c.ref}\n`));
+  });
+  if (afterCommand) pushShallow();
+  parts.push(Buffer.from('0000', 'ascii'));
+  parts.push(Buffer.from('PACK\x00\x00\x00\x02\x00\x00\x00\x00'));
+  return Buffer.concat(parts);
+ };
+
+ // 1. Valid leading shallow lines (without and with newline, up to 64)
+ const singleNoNl = parseReceivePackHeader(shallowBody([OID_B], [{oldOid: ZERO_OID, newOid: OID_A, ref: 'refs/heads/feat/shallow'}]));
+ assert.equal(singleNoNl.status, 'done');
+ assert.equal(singleNoNl.command.ref, 'refs/heads/feat/shallow');
+
+ const singleNl = parseReceivePackHeader(shallowBody([OID_B], [{oldOid: ZERO_OID, newOid: OID_A, ref: 'refs/heads/feat/shallow'}], {trailingNewline: true}));
+ assert.equal(singleNl.status, 'done');
+
+ const sixtyFour = Array.from({length: 64}, (_, i) => i.toString(16).padStart(40, '1'));
+ const maxOk = parseReceivePackHeader(shallowBody(sixtyFour, [{oldOid: ZERO_OID, newOid: OID_A, ref: 'refs/heads/feat/shallow'}]));
+ assert.equal(maxOk.status, 'done');
+
+ // 2. Reject >64 shallow lines, out-of-order shallow, invalid OID, zero OID, NUL in shallow, empty command list, and multi-ref with shallow
+ const sixtyFive = [...sixtyFour, OID_C];
+ assert.equal(parseReceivePackHeader(shallowBody(sixtyFive, [{oldOid: ZERO_OID, newOid: OID_A, ref: 'refs/heads/feat/shallow'}])).status, 'invalid');
+ assert.equal(parseReceivePackHeader(shallowBody([OID_B], [{oldOid: ZERO_OID, newOid: OID_A, ref: 'refs/heads/feat/shallow'}], {afterCommand: true})).status, 'invalid');
+ assert.equal(parseReceivePackHeader(shallowBody(['not-a-valid-oid'], [{oldOid: ZERO_OID, newOid: OID_A, ref: 'refs/heads/feat/shallow'}])).status, 'invalid');
+ assert.equal(parseReceivePackHeader(shallowBody([ZERO_OID], [{oldOid: ZERO_OID, newOid: OID_A, ref: 'refs/heads/feat/shallow'}])).status, 'invalid');
+ assert.equal(parseReceivePackHeader(Buffer.concat([pktLine(`shallow ${OID_B}\0cap\n`), pktLine(`${ZERO_OID} ${OID_A} refs/heads/feat/shallow\n`), Buffer.from('0000')])).status, 'invalid');
+ assert.equal(parseReceivePackHeader(shallowBody([OID_B], [])).status, 'invalid');
+ assert.equal(parseReceivePackHeader(shallowBody([OID_B], [
+  {oldOid: ZERO_OID, newOid: OID_A, ref: 'refs/heads/feat/shallow'},
+  {oldOid: ZERO_OID, newOid: OID_C, ref: 'refs/heads/main'},
+ ])).status, 'invalid');
+
+ // 3. Proxy enforces shallow boundaries over HTTP (valid succeeds, excessive/out-of-order rejected with 403 + Connection: close)
+ upstreamLog.length = 0;
+ const lease = proxy.registerJob({
+  repo: 'alice/stream-push',
+  canUseAuth: true,
+  githubToken: FAKE_HOST_TOKEN,
+  write: {ref: 'refs/heads/feat/shallow', expectedOldOid: ZERO_OID, expectedNewOid: OID_A},
+  ttlMs: 30_000,
+ });
+ const auth = 'Basic ' + Buffer.from(`x-herald-job:${lease.jobToken}`).toString('base64');
+ const postUrl = `${proxyOrigin}/alice/stream-push.git/git-receive-pack`;
+ try {
+  const badOver = await fetch(postUrl, {
+   method: 'POST',
+   headers: {authorization: auth, 'content-type': 'application/x-git-receive-pack-request'},
+   body: shallowBody(sixtyFive, [{oldOid: ZERO_OID, newOid: OID_A, ref: 'refs/heads/feat/shallow'}]),
+  });
+  assert.equal(badOver.status, 403);
+  assert.equal(badOver.headers.get('connection')?.toLowerCase(), 'close');
+
+  const badOrder = await fetch(postUrl, {
+   method: 'POST',
+   headers: {authorization: auth, 'content-type': 'application/x-git-receive-pack-request'},
+   body: shallowBody([OID_B], [{oldOid: ZERO_OID, newOid: OID_A, ref: 'refs/heads/feat/shallow'}], {afterCommand: true}),
+  });
+  assert.equal(badOrder.status, 403);
+  assert.equal(badOrder.headers.get('connection')?.toLowerCase(), 'close');
+  assert.equal(upstreamLog.length, 0);
+
+  const okBody = shallowBody([OID_B], [{oldOid: ZERO_OID, newOid: OID_A, ref: 'refs/heads/feat/shallow'}]);
+  const okRes = await fetch(postUrl, {
+   method: 'POST',
+   headers: {authorization: auth, 'content-type': 'application/x-git-receive-pack-request'},
+   body: okBody,
+  });
+  assert.equal(okRes.status, 200);
+  assert.equal(await okRes.text(), `received:${okBody.length}`);
+ } finally {
+  lease.release();
+ }
+
+ // 4. Real shallow clone (--depth 1) push succeeds end-to-end through gitRemoteTool + proxy
+ await withHttpsPushEnv(async () => {
+  setGitHttpsProxyForTests(proxy, null);
+  setGitInspectRunnerForTests(createFixtureInspectRunner());
+  writeFileSync(join(process.env.HERALD_DATA, 'secrets', 'github-token'), FAKE_HOST_TOKEN, {mode: 0o600});
+  const work = mkdtempSync(join(root, 'push-shallow-'));
+  const task = insertTask('push-shallow-1');
+  const containerDir = '/session/work/shallow-repo';
+  const hostDir = checkoutLockKey(task, containerDir);
+  mkdirSync(join(hostDir, '..'), {recursive: true});
+  execFileSync('git', ['clone', '--depth', '1', `file://${privateBare}`, hostDir], {stdio: 'pipe'});
+  execFileSync('git', ['-C', hostDir, 'config', 'user.email', 'test@example.com'], {stdio: 'pipe'});
+  execFileSync('git', ['-C', hostDir, 'config', 'user.name', 'Test'], {stdio: 'pipe'});
+  execFileSync('git', ['-C', hostDir, 'checkout', '-b', 'feat/shallow-real'], {stdio: 'pipe'});
+  writeFileSync(join(hostDir, 'shallow.txt'), 'shallow commit\n');
+  execFileSync('git', ['-C', hostDir, 'add', 'shallow.txt'], {stdio: 'pipe'});
+  execFileSync('git', ['-C', hostDir, 'commit', '-m', 'shallow commit'], {stdio: 'pipe'});
+  const expectedSha = execFileSync('git', ['-C', hostDir, 'rev-parse', 'HEAD'], {encoding: 'utf8'}).trim();
+
+  setGitHelperRunnerForTests(async input => runHelperFixture({
+   action: 'push',
+   repo: input.repo,
+   dest: hostDir,
+   cmd: ['-C', hostDir, 'push', '--', '__URL__', `HEAD:refs/heads/${input.ref}`],
+   jobToken: input.stdinPayload,
+   tmpDir: join(work, 'tmp'),
+  }));
+  try {
+   const res = await gitRemoteTool(
+    {space_id: 'private', task_id: task.id, task},
+    {host: 'github', action: 'push', repo: 'alice/private-repo', dir: containerDir, ref: 'feat/shallow-real'},
+   );
+   assert.equal(res.exitCode, 0, res.output);
+   assert.equal(
+    execFileSync('git', ['-C', privateBare, 'rev-parse', 'refs/heads/feat/shallow-real'], {encoding: 'utf8'}).trim(),
+    expectedSha,
+   );
+  } finally {
+   setGitHelperRunnerForTests(null);
+   setGitInspectRunnerForTests(null);
+   setGitHttpsProxyForTests(null, null);
+   rmSync(work, {recursive: true, force: true});
+  }
+ });
+});
+
+test('proxy handles client socket/frame error during async verifyUpdate without uncaughtException and sends Connection: close on early rejects', async () => {
+ // 1. Malformed chunked frame after header during async verifyUpdate must NOT throw uncaughtException
+ const uncaught = [];
+ const onUncaught = err => uncaught.push(err);
+ process.on('uncaughtException', onUncaught);
+
+ const verifyStarted = Promise.withResolvers();
+ const releaseVerify = Promise.withResolvers();
+ upstreamLog.length = 0;
+
+ const lease = proxy.registerJob({
+  repo: 'alice/stream-push',
+  canUseAuth: true,
+  githubToken: FAKE_HOST_TOKEN,
+  write: {
+   ref: 'refs/heads/feat/err-window',
+   expectedOldOid: ZERO_OID,
+   expectedNewOid: OID_A,
+   verifyUpdate: async () => {
+    verifyStarted.resolve();
+    await releaseVerify.promise;
+    return true;
+   },
+  },
+  ttlMs: 30_000,
+ });
+ const auth = 'Basic ' + Buffer.from(`x-herald-job:${lease.jobToken}`).toString('base64');
+
+ try {
+  const headerBuf = buildReceivePackBody([{oldOid: ZERO_OID, newOid: OID_A, ref: 'refs/heads/feat/err-window'}], Buffer.alloc(0));
+  const sock = net.createConnection({host: proxy.host, port: proxy.port});
+  sock.on('error', () => {});
+  await new Promise(resolve => sock.once('connect', resolve));
+  sock.write(
+   `POST /alice/stream-push.git/git-receive-pack HTTP/1.1\r\n` +
+   `Host: ${proxy.host}:${proxy.port}\r\n` +
+   `Authorization: ${auth}\r\n` +
+   `Content-Type: application/x-git-receive-pack-request\r\n` +
+   `Transfer-Encoding: chunked\r\n\r\n` +
+   `${headerBuf.length.toString(16)}\r\n`,
+  );
+  sock.write(headerBuf);
+  sock.write('\r\n');
+
+  await verifyStarted.promise;
+  // Trigger HTTP parser/stream error while inspectReceivePackRequest has already cleaned up its listeners
+  sock.write('NOT_A_VALID_HEX_CHUNK_SIZE\r\n\r\n');
+  await new Promise(r => setTimeout(r, 80));
+  sock.destroy();
+  releaseVerify.resolve();
+
+  for (let i = 0; i < 40 && proxy.inFlightCount() > 0; i++) await new Promise(r => setTimeout(r, 15));
+  assert.equal(proxy.inFlightCount(), 0);
+  assert.equal(uncaught.length, 0, `unexpected uncaughtException: ${uncaught.map(e => e?.message).join('; ')}`);
+  assert.equal(upstreamLog.length, 0, 'aborted request must never reach upstream');
+ } finally {
+  releaseVerify.resolve();
+  lease.release();
+  process.removeListener('uncaughtException', onUncaught);
+ }
+
+ // 2. Early 403/503 rejections set Connection: close and cleanly terminate unconsumed request bodies
+ const closeProxy = await startGitHttpsProxy({host: '127.0.0.1', port: 0, upstreamBase: upstreamOrigin, maxConcurrent: 1});
+ const cLease = closeProxy.registerJob({
+  repo: 'alice/stream-push',
+  canUseAuth: true,
+  githubToken: FAKE_HOST_TOKEN,
+  write: {ref: 'refs/heads/feat/close', expectedOldOid: ZERO_OID, expectedNewOid: OID_A},
+  ttlMs: 30_000,
+ });
+ const cAuth = 'Basic ' + Buffer.from(`x-herald-job:${cLease.jobToken}`).toString('base64');
+ try {
+  // Invalid credential -> 403 + Connection: close
+  const badAuth = await fetch(`http://${closeProxy.host}:${closeProxy.port}/alice/stream-push.git/git-receive-pack`, {
+   method: 'POST',
+   headers: {authorization: 'Basic ' + Buffer.from('x-herald-job:wrong').toString('base64')},
+   body: '0000',
+  });
+  assert.equal(badAuth.status, 403);
+  assert.equal(badAuth.headers.get('connection')?.toLowerCase(), 'close');
+
+  // denyWrite on wrong ref with unconsumed trailing body -> 403 + Connection: close
+  const badRef = await fetch(`http://${closeProxy.host}:${closeProxy.port}/alice/stream-push.git/git-receive-pack`, {
+   method: 'POST',
+   headers: {authorization: cAuth, 'content-type': 'application/x-git-receive-pack-request'},
+   body: buildReceivePackBody([{oldOid: ZERO_OID, newOid: OID_A, ref: 'refs/heads/main'}], Buffer.alloc(128 * 1024, 0x41)),
+  });
+  assert.equal(badRef.status, 403);
+  assert.equal(badRef.headers.get('connection')?.toLowerCase(), 'close');
+
+  // finishDeny on malformed header -> 403 + Connection: close
+  const badHdr = await fetch(`http://${closeProxy.host}:${closeProxy.port}/alice/stream-push.git/git-receive-pack`, {
+   method: 'POST',
+   headers: {authorization: cAuth, 'content-type': 'application/x-git-receive-pack-request'},
+   body: Buffer.from('zzzznotpktline'),
+  });
+  assert.equal(badHdr.status, 403);
+  assert.equal(badHdr.headers.get('connection')?.toLowerCase(), 'close');
+
+  // 503 concurrency limit -> Connection: close
+  const holdLease = closeProxy.registerJob({
+   repo: 'alice/paused-push',
+   canUseAuth: true,
+   githubToken: FAKE_HOST_TOKEN,
+   write: {ref: 'refs/heads/feat/hold', expectedOldOid: ZERO_OID, expectedNewOid: OID_A},
+   ttlMs: 30_000,
+  });
+  const holdAuth = 'Basic ' + Buffer.from(`x-herald-job:${holdLease.jobToken}`).toString('base64');
+  pausedUploadReceived = Promise.withResolvers();
+  pausedUploadAborted = Promise.withResolvers();
+  const holdReq = http.request({
+   host: closeProxy.host,
+   port: closeProxy.port,
+   path: '/alice/paused-push.git/git-receive-pack',
+   method: 'POST',
+   headers: {authorization: holdAuth, 'content-type': 'application/x-git-receive-pack-request'},
+  });
+  holdReq.on('error', () => {});
+  holdReq.end(buildReceivePackBody([{oldOid: ZERO_OID, newOid: OID_A, ref: 'refs/heads/feat/hold'}]));
+  try {
+   await pausedUploadReceived.promise;
+   const busy = await fetch(`http://${closeProxy.host}:${closeProxy.port}/alice/stream-push.git/git-receive-pack`, {
+    method: 'POST',
+    headers: {authorization: cAuth, 'content-type': 'application/x-git-receive-pack-request'},
+    body: buildReceivePackBody([{oldOid: ZERO_OID, newOid: OID_A, ref: 'refs/heads/feat/close'}]),
+   });
+   assert.equal(busy.status, 503);
+   assert.equal(busy.headers.get('connection')?.toLowerCase(), 'close');
+  } finally {
+   holdReq.destroy();
+   holdLease.release();
+  }
+ } finally {
+  cLease.release();
+  await closeProxy.close();
+ }
+});
+
+test('real read-only Docker inspection container blocks .git/objects, .git/commondir, .git/HEAD, and alternates escapes (when herald-git:1 is present)', async t => {
+ let hasImage = false;
+ try {
+  execFileSync('docker', ['image', 'inspect', 'herald-git:1'], {stdio: 'ignore'});
+  hasImage = true;
+ } catch {}
+ if (!hasImage) {
+  t.skip('herald-git:1 Docker image not present locally');
+  return;
+ }
+
+ const ownerTask = insertTask('t-real-docker-confinement', {origin: {isOwner: true}});
+ const outsideRepo = join(root, 'docker-outside-repo');
  mkdirSync(outsideRepo, {recursive: true});
  execFileSync('git', ['init', '-b', 'main', outsideRepo], {stdio: 'ignore'});
  execFileSync('git', ['-C', outsideRepo, 'config', 'user.email', 'a@b.c'], {stdio: 'ignore'});
  execFileSync('git', ['-C', outsideRepo, 'config', 'user.name', 'A'], {stdio: 'ignore'});
- writeFileSync(join(outsideRepo, 'f.txt'), 'hi\n');
+ writeFileSync(join(outsideRepo, 'f.txt'), 'outside\n');
  execFileSync('git', ['-C', outsideRepo, 'add', '.'], {stdio: 'ignore'});
- execFileSync('git', ['-C', outsideRepo, 'commit', '-m', 'init'], {stdio: 'ignore'});
+ execFileSync('git', ['-C', outsideRepo, 'commit', '-m', 'outside'], {stdio: 'ignore'});
 
- // 1. Symlinked checkout directory pointing outside mount root
- const symCheckout = checkoutLockKey(ownerTask, '/session/git/sym-checkout');
- mkdirSync(join(symCheckout, '..'), {recursive: true});
- symlinkSync(outsideRepo, symCheckout);
- assert.equal(resolveConfinedGitDir(ownerTask, '/session/git/sym-checkout'), null);
+ // Ensure the mounted session directory is traversable/readable by container UID 10001
+ chmodSync(root, 0o755);
+ chmodSync(process.env.HERALD_DATA, 0o755);
 
- // 2. Symlinked .git inside checkout
- const symGitCheckout = checkoutLockKey(ownerTask, '/session/git/sym-git');
- mkdirSync(symGitCheckout, {recursive: true});
- symlinkSync(join(outsideRepo, '.git'), join(symGitCheckout, '.git'));
- assert.equal(resolveConfinedGitDir(ownerTask, '/session/git/sym-git'), null);
+ const runDockerInspect = dir => {
+  const built = buildGitInspectDockerArgs(ownerTask, dir, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']);
+  assertReadOnlyInspectDockerArgs({...built, timeoutMs: 15_000});
+  try {
+   const stdout = execFileSync('docker', built.dockerArgs, {encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']});
+   return {code: 0, stdout: stdout.trim()};
+  } catch (err) {
+   return {code: err.status ?? 1, stdout: ''};
+  }
+ };
 
- // 3. .git gitfile pointing to outside repo
- const gitfileCheckout = checkoutLockKey(ownerTask, '/session/git/gitfile-checkout');
- mkdirSync(gitfileCheckout, {recursive: true});
- writeFileSync(join(gitfileCheckout, '.git'), `gitdir: ${join(outsideRepo, '.git')}\n`);
- assert.equal(resolveConfinedGitDir(ownerTask, '/session/git/gitfile-checkout'), null);
+ // 1. Legitimate repo resolves HEAD inside the container (and via production gitRemoteTool path with no inspect override)
+ const goodDir = '/session/git/docker-good';
+ const hostGoodDir = checkoutLockKey(ownerTask, goodDir);
+ const goodSha = makeLocalRepoWithCommit(hostGoodDir, 'feat/docker-ok', 'ok.txt', 'ok\n');
+ execFileSync('chmod', ['-R', 'a+rX', join(process.env.HERALD_DATA, 'spaces')], {stdio: 'ignore'});
+ const goodRes = runDockerInspect(goodDir);
+ assert.equal(goodRes.code, 0);
+ assert.equal(goodRes.stdout, goodSha);
 
- // 4. objects/info/alternates pointing outside mount root
- const altCheckout = checkoutLockKey(ownerTask, '/session/git/alt-checkout');
- mkdirSync(altCheckout, {recursive: true});
- execFileSync('git', ['init', '-b', 'main', altCheckout], {stdio: 'ignore'});
- mkdirSync(join(altCheckout, '.git', 'objects', 'info'), {recursive: true});
- writeFileSync(join(altCheckout, '.git', 'objects', 'info', 'alternates'), `${join(outsideRepo, '.git', 'objects')}\n`);
- assert.equal(resolveConfinedGitDir(ownerTask, '/session/git/alt-checkout'), null);
-
- // 5. Malicious promisor + core.sshCommand in .git/config must never execute during host git inspection
- const pwnCheckout = checkoutLockKey(ownerTask, '/session/git/promisor-checkout');
- mkdirSync(pwnCheckout, {recursive: true});
- execFileSync('git', ['init', '-b', 'main', pwnCheckout], {stdio: 'ignore'});
- execFileSync('git', ['-C', pwnCheckout, 'config', 'user.email', 'a@b.c'], {stdio: 'ignore'});
- execFileSync('git', ['-C', pwnCheckout, 'config', 'user.name', 'A'], {stdio: 'ignore'});
- writeFileSync(join(pwnCheckout, 'a.txt'), 'ok\n');
- execFileSync('git', ['-C', pwnCheckout, 'add', '.'], {stdio: 'ignore'});
- execFileSync('git', ['-C', pwnCheckout, 'commit', '-m', 'ok'], {stdio: 'ignore'});
- const marker = join(root, 'pwned-marker');
- execFileSync('git', ['-C', pwnCheckout, 'config', 'extensions.partialClone', 'origin'], {stdio: 'ignore'});
- execFileSync('git', ['-C', pwnCheckout, 'config', 'remote.origin.url', 'ext::sh -c "touch ' + marker + '"'], {stdio: 'ignore'});
- execFileSync('git', ['-C', pwnCheckout, 'config', 'remote.origin.promisor', 'true'], {stdio: 'ignore'});
- execFileSync('git', ['-C', pwnCheckout, 'config', 'protocol.ext.allow', 'always'], {stdio: 'ignore'});
- assert.ok(resolveConfinedGitDir(ownerTask, '/session/git/promisor-checkout'), 'real confined repo is accepted');
-
- // Trigger gitRemoteTool push with missing remote oldOid check (simulated via helper runner)
  await withHttpsPushEnv(async () => {
-  setGitHttpsProxyForTests(proxy);
+  setGitHttpsProxyForTests(proxy, null);
+  setGitInspectRunnerForTests(null);
+  writeFileSync(join(process.env.HERALD_DATA, 'secrets', 'github-token'), FAKE_HOST_TOKEN, {mode: 0o600});
   setGitHelperRunnerForTests(async ({mode}) => ({code: 0, out: `mode=${mode}`}));
   try {
-   await gitRemoteTool({task_id: ownerTask.id, space_id: 'private', task: ownerTask}, {host: 'github', action: 'push', repo: 'alice/push-repo', dir: '/session/git/promisor-checkout', ref: 'feat/safe'});
+   const prodRes = await gitRemoteTool(
+    {space_id: 'private', task_id: ownerTask.id, task: ownerTask},
+    {host: 'github', action: 'push', repo: 'alice/private-repo', dir: goodDir, ref: 'feat/docker-ok'},
+   );
+   assert.equal(prodRes.exitCode, 0);
   } finally {
    setGitHelperRunnerForTests(null);
+   setGitHttpsProxyForTests(null, null);
   }
  });
- assert.equal(existsSync(marker), false, 'malicious .git/config must never execute commands on the host');
+
+ // 2. Symlinked .git/objects pointing outside container mount fails
+ const symObjDir = '/session/git/docker-sym-obj';
+ const hostSymObj = checkoutLockKey(ownerTask, symObjDir);
+ mkdirSync(join(hostSymObj, '.git'), {recursive: true});
+ symlinkSync(join(outsideRepo, '.git', 'objects'), join(hostSymObj, '.git', 'objects'));
+ writeFileSync(join(hostSymObj, '.git', 'HEAD'), readFileSync(join(outsideRepo, '.git', 'HEAD')));
+ symlinkSync(join(outsideRepo, '.git', 'refs'), join(hostSymObj, '.git', 'refs'));
+ execFileSync('chmod', ['-R', 'a+rX', hostSymObj], {stdio: 'ignore'});
+ assert.notEqual(runDockerInspect(symObjDir).code, 0);
+
+ // 3. .git/commondir pointing outside container mount fails
+ const commonDir = '/session/git/docker-commondir';
+ const hostCommon = checkoutLockKey(ownerTask, commonDir);
+ mkdirSync(join(hostCommon, '.git'), {recursive: true});
+ writeFileSync(join(hostCommon, '.git', 'HEAD'), readFileSync(join(outsideRepo, '.git', 'HEAD')));
+ writeFileSync(join(hostCommon, '.git', 'commondir'), `${join(outsideRepo, '.git')}\n`);
+ execFileSync('chmod', ['-R', 'a+rX', hostCommon], {stdio: 'ignore'});
+ assert.notEqual(runDockerInspect(commonDir).code, 0);
+
+ // 4. Symlinked .git/HEAD pointing outside container mount fails
+ const symHeadDir = '/session/git/docker-sym-head';
+ const hostSymHead = checkoutLockKey(ownerTask, symHeadDir);
+ mkdirSync(join(hostSymHead, '.git'), {recursive: true});
+ symlinkSync(join(outsideRepo, '.git', 'HEAD'), join(hostSymHead, '.git', 'HEAD'));
+ execFileSync('chmod', ['-R', 'a+rX', hostSymHead], {stdio: 'ignore'});
+ assert.notEqual(runDockerInspect(symHeadDir).code, 0);
+
+ // 5. objects/info/alternates pointing outside container mount fails
+ const altDir = '/session/git/docker-alternates';
+ const hostAlt = checkoutLockKey(ownerTask, altDir);
+ mkdirSync(join(hostAlt, '.git', 'objects', 'info'), {recursive: true});
+ mkdirSync(join(hostAlt, '.git', 'refs', 'heads'), {recursive: true});
+ writeFileSync(join(hostAlt, '.git', 'HEAD'), readFileSync(join(outsideRepo, '.git', 'HEAD')));
+ writeFileSync(join(hostAlt, '.git', 'refs', 'heads', 'main'), execFileSync('git', ['-C', outsideRepo, 'rev-parse', 'HEAD']));
+ writeFileSync(join(hostAlt, '.git', 'objects', 'info', 'alternates'), `${join(outsideRepo, '.git', 'objects')}\n`);
+ execFileSync('chmod', ['-R', 'a+rX', hostAlt], {stdio: 'ignore'});
+ assert.notEqual(runDockerInspect(altDir).code, 0);
 });

@@ -23,6 +23,7 @@ export const DEFAULT_GITHUB_HTTPS_PORT = 2224;
 export const DEFAULT_MAX_CONCURRENT_REQUESTS = 8;
 const MAX_REDIRECTS = 2;
 const MAX_RECEIVE_PACK_HEADER_BYTES = 64 * 1024;
+const MAX_SHALLOW_LINES = 64;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const ENCODED_TRAVERSAL = /%(?:2e|2f|5c)/i;
 const OID_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -245,10 +246,13 @@ type ParsedReceivePackHeader =
 
 /**
  * Parses the Git Smart HTTP receive-pack pkt-line command section up to the `0000` flush packet.
- * Enforces strictly one ref update command so packfile bytes following `0000` never need buffering.
+ * Allows up to MAX_SHALLOW_LINES leading `shallow <oid>` pkt-lines before enforcing strictly one
+ * ref update command so packfile bytes following `0000` never need buffering.
  */
 export function parseReceivePackHeader(buf: Buffer): ParsedReceivePackHeader {
  let offset = 0;
+ let shallowCount = 0;
+ let shallowOidLen: number | null = null;
  let command: HttpsWriteUpdate | null = null;
  while (offset < buf.length) {
   if (buf.length - offset < 4) return {status: 'need-more'};
@@ -273,13 +277,36 @@ export function parseReceivePackHeader(buf: Buffer): ParsedReceivePackHeader {
   if (buf.length - offset < len) {
    return {status: 'need-more'};
   }
-  if (command) {
-   return {status: 'invalid', reason: 'multiple ref updates are not permitted'};
-  }
   const payload = buf.subarray(offset + 4, offset + len);
   offset += len;
   const nul = payload.indexOf(0);
   const headPart = (nul >= 0 ? payload.subarray(0, nul) : payload).toString('utf8').replace(/\n$/, '');
+
+  if (headPart.startsWith('shallow ') || headPart === 'shallow') {
+   if (command) {
+    return {status: 'invalid', reason: 'shallow line is not permitted after ref update command'};
+   }
+   if (nul >= 0) {
+    return {status: 'invalid', reason: 'invalid shallow pkt-line'};
+   }
+   if (shallowCount >= MAX_SHALLOW_LINES) {
+    return {status: 'invalid', reason: 'too many shallow pkt-lines in receive-pack header'};
+   }
+   const sp = headPart.split(' ');
+   if (sp.length !== 2 || sp[0] !== 'shallow' || !OID_RE.test(sp[1]) || ZERO_OID_RE.test(sp[1])) {
+    return {status: 'invalid', reason: 'invalid object id in shallow pkt-line'};
+   }
+   if (shallowOidLen !== null && sp[1].length !== shallowOidLen) {
+    return {status: 'invalid', reason: 'inconsistent object id length in shallow pkt-line'};
+   }
+   shallowOidLen = sp[1].length;
+   shallowCount++;
+   continue;
+  }
+
+  if (command) {
+   return {status: 'invalid', reason: 'multiple ref updates are not permitted'};
+  }
   const parts = headPart.split(' ');
   if (parts.length !== 3) {
    return {status: 'invalid', reason: 'invalid receive-pack command line'};
@@ -287,6 +314,9 @@ export function parseReceivePackHeader(buf: Buffer): ParsedReceivePackHeader {
   const [oldOid, newOid, ref] = parts;
   if (!OID_RE.test(oldOid) || !OID_RE.test(newOid) || oldOid.length !== newOid.length) {
    return {status: 'invalid', reason: 'invalid object id in receive-pack command'};
+  }
+  if (shallowOidLen !== null && oldOid.length !== shallowOidLen) {
+   return {status: 'invalid', reason: 'object id length mismatch with shallow pkt-line'};
   }
   if (!ref || /[\x00-\x1f\x7f ]/.test(ref)) {
    return {status: 'invalid', reason: 'invalid ref name in receive-pack command'};
@@ -686,6 +716,27 @@ export async function startGitHttpsProxy(opts: GitHttpsProxyOptions): Promise<Gi
  };
 
  const server = http.createServer(async (req, res) => {
+  const onEarlyReqError = () => {};
+  req.on('error', onEarlyReqError);
+  req.once('close', () => req.removeListener('error', onEarlyReqError));
+
+  let postBodyStream: Readable | null = null;
+  const closeReject = (status: number, reason: string, extraHeaders?: Record<string, string>) => {
+   if (postBodyStream && postBodyStream !== req) {
+    postBodyStream.destroy();
+    postBodyStream = null;
+   }
+   req.pause();
+   if (!res.headersSent && !res.destroyed) {
+    res.writeHead(status, {'content-type': 'text/plain', 'connection': 'close', ...extraHeaders});
+    res.end(reason + '\n', () => {
+     if (!req.readableEnded && !req.destroyed) req.destroy();
+    });
+   } else if (!req.readableEnded && !req.destroyed) {
+    req.destroy();
+   }
+  };
+
   const rawAuth = typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined;
   if (!rawAuth) {
    res.writeHead(401, {'www-authenticate': 'Basic realm="herald-git"', 'content-type': 'text/plain'});
@@ -695,37 +746,31 @@ export async function startGitHttpsProxy(opts: GitHttpsProxyOptions): Promise<Gi
   const cand = extractJobToken(rawAuth);
   const job = cand ? lookupJob(cand) : null;
   if (!job) {
-   res.writeHead(403, {'content-type': 'text/plain'});
-   res.end('invalid or expired helper job credential\n');
+   closeReject(403, 'invalid or expired helper job credential');
    return;
   }
 
   const method = String(req.method || 'GET').toUpperCase();
   const parsed = parseGitSmartPath(method, String(req.url || ''));
   if (!parsed) {
-   res.writeHead(403, {'content-type': 'text/plain'});
-   res.end('unsupported git endpoint\n');
+   closeReject(403, 'unsupported git endpoint');
    return;
   }
   if (parsed.repo !== job.repo) {
-   res.writeHead(403, {'content-type': 'text/plain'});
-   res.end('repository outside authorized job scope\n');
+   closeReject(403, 'repository outside authorized job scope');
    return;
   }
   if (parsed.write && !job.write) {
-   res.writeHead(403, {'content-type': 'text/plain'});
-   res.end('write operation not permitted for this job\n');
+   closeReject(403, 'write operation not permitted for this job');
    return;
   }
   if (!parsed.write && job.write) {
-   res.writeHead(403, {'content-type': 'text/plain'});
-   res.end('read operation not permitted for write-scoped job\n');
+   closeReject(403, 'read operation not permitted for write-scoped job');
    return;
   }
 
   if (inFlight >= maxConcurrent) {
-   res.writeHead(503, {'content-type': 'text/plain', 'retry-after': '1'});
-   res.end('too many concurrent git proxy requests\n');
+   closeReject(503, 'too many concurrent git proxy requests', {'retry-after': '1'});
    return;
   }
 
@@ -739,19 +784,20 @@ export async function startGitHttpsProxy(opts: GitHttpsProxyOptions): Promise<Gi
   const abortOnDisconnect = () => {
    if (!res.writableEnded) ac.abort();
   };
+  const onReqError = () => ac.abort();
+  req.on('error', onReqError);
   req.once('aborted', abortOnDisconnect);
   res.once('close', abortOnDisconnect);
 
   let activeUpReq: http.ClientRequest | null = null;
   let activeUpRes: http.IncomingMessage | null = null;
-  let postBodyStream: Readable | null = method === 'POST' ? req : null;
+  postBodyStream = method === 'POST' ? req : null;
 
   try {
    const target = new URL(parsed.upstreamPath, upstreamOrigin);
    const shouldAuthFirst = parsed.write || job.authenticated;
    if (shouldAuthFirst && (!job.canUseAuth || !job.githubToken)) {
-    res.writeHead(403, {'content-type': 'text/plain'});
-    res.end('authenticated operation requires authorized GitHub credentials\n');
+    closeReject(403, 'authenticated operation requires authorized GitHub credentials');
     return;
    }
 
@@ -760,21 +806,18 @@ export async function startGitHttpsProxy(opts: GitHttpsProxyOptions): Promise<Gi
    // refused while the packfile itself still streams end-to-end with backpressure.
    if (parsed.kind === 'receive-pack') {
     if (job.writeConsumed) {
-     res.writeHead(403, {'content-type': 'text/plain'});
-     res.end('write ticket already consumed\n');
+     closeReject(403, 'write ticket already consumed');
      return;
     }
     const enc = String(req.headers['content-encoding'] || '').trim().toLowerCase();
     if (enc && enc !== 'identity' && enc !== 'gzip' && enc !== 'x-gzip') {
-     res.writeHead(403, {'content-type': 'text/plain'});
-     res.end('unsupported content-encoding for receive-pack\n');
+     closeReject(403, 'unsupported content-encoding for receive-pack');
      return;
     }
     const inspected = await inspectReceivePackRequest(req, enc === 'gzip' || enc === 'x-gzip', ac.signal);
     if (!inspected.ok) {
-     if (!res.headersSent && !ac.signal.aborted) {
-      res.writeHead(403, {'content-type': 'text/plain'});
-      res.end(inspected.reason + '\n');
+     if (!ac.signal.aborted) {
+      closeReject(403, inspected.reason);
      }
      return;
     }
@@ -782,11 +825,11 @@ export async function startGitHttpsProxy(opts: GitHttpsProxyOptions): Promise<Gi
     const {command} = inspected;
     const constraint = job.write!;
     const denyWrite = (reason: string) => {
-     postBodyStream?.destroy();
-     postBodyStream = null;
-     if (!res.headersSent && !ac.signal.aborted) {
-      res.writeHead(403, {'content-type': 'text/plain'});
-      res.end(reason + '\n');
+     if (!ac.signal.aborted) {
+      closeReject(403, reason);
+     } else {
+      postBodyStream?.destroy();
+      postBodyStream = null;
      }
     };
     if (ZERO_OID_RE.test(command.newOid)) {
@@ -842,10 +885,10 @@ export async function startGitHttpsProxy(opts: GitHttpsProxyOptions): Promise<Gi
    );
 
    if ('denied' in opened) {
-    postBodyStream?.destroy();
-    if (!res.headersSent && !ac.signal.aborted) {
-     res.writeHead(403, {'content-type': 'text/plain'});
-     res.end(opened.denied + '\n');
+    if (!ac.signal.aborted) {
+     closeReject(403, opened.denied);
+    } else {
+     postBodyStream?.destroy();
     }
     return;
    }
@@ -874,9 +917,8 @@ export async function startGitHttpsProxy(opts: GitHttpsProxyOptions): Promise<Gi
      ac.signal, job.current,
     );
     if ('denied' in opened) {
-     if (!res.headersSent && !ac.signal.aborted) {
-      res.writeHead(403, {'content-type': 'text/plain'});
-      res.end(opened.denied + '\n');
+     if (!ac.signal.aborted) {
+      closeReject(403, opened.denied);
      }
      return;
     }
@@ -910,13 +952,13 @@ export async function startGitHttpsProxy(opts: GitHttpsProxyOptions): Promise<Gi
    if (activeUpReq) activeUpReq.destroy();
    if (!ac.signal.aborted && !res.destroyed) {
     if (!res.headersSent) {
-     res.writeHead(502, {'content-type': 'text/plain'});
-     res.end('upstream git proxy error\n');
+     closeReject(502, 'upstream git proxy error');
     } else {
      res.destroy();
     }
    }
   } finally {
+   req.removeListener('error', onReqError);
    req.removeListener('aborted', abortOnDisconnect);
    res.removeListener('close', abortOnDisconnect);
    ac.signal.removeEventListener('abort', cancelResponse);
@@ -954,7 +996,12 @@ export async function startGitHttpsProxy(opts: GitHttpsProxyOptions): Promise<Gi
    let write: HttpsWriteConstraint | undefined;
    if (spec.write) {
     const ref = String(spec.write.ref || '');
-    if (!HEAD_REF_RE.test(ref) || ref.includes('..')) {
+    const branch = ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : '';
+    if (
+     !HEAD_REF_RE.test(ref) ||
+     ref.includes('..') ||
+     branch.split('/').some(s => !s || s.startsWith('.') || s.endsWith('.') || s.endsWith('.lock'))
+    ) {
      throw new Error('Invalid authorized write ref');
     }
     const expectedNewOid = spec.write.expectedNewOid?.toLowerCase();

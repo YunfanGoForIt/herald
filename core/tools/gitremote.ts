@@ -13,8 +13,8 @@ import {authorizedWork,effectiveTask,ownerReleased,taskOrigin} from '../access/a
 import {instance} from '../instance.ts';
 import net from 'node:net';
 import {execFile} from 'node:child_process';
-import {readFileSync,existsSync,lstatSync,realpathSync} from 'node:fs';
-import {join,resolve} from 'node:path';
+import {readFileSync,existsSync} from 'node:fs';
+import {join,posix} from 'node:path';
 import {randomBytes} from 'node:crypto';
 import {db,root,event,getSetting} from '../store.ts';
 import {sessionHome,workspaceOf} from '../container/files.ts';
@@ -45,109 +45,160 @@ export function checkoutLockKey(task:any,dir:string) {
  return join(mount==='workspace'?workspaceOf(task):sessionHome(task),...parts);
 }
 const PROTECTED=/^(main|master|develop|release.*|prod.*|production|stable|hotfix.*)$/i;
+const GIT_IMAGE='herald-git:1';
 const WORKER_UID=10001;
-const SAFE_GIT_ARGS=[
+const INSPECT_GIT_ARGS=[
  '-c','safe.directory=*',
  '-c','core.hooksPath=/dev/null',
- '-c','core.fsmonitor=',
+ '-c','core.fsmonitor=false',
  '-c','core.sshCommand=/bin/false',
  '-c','core.askPass=/bin/false',
  '-c','core.alternateRefsCommand=',
  '-c','core.pager=cat',
  '-c','protocol.allow=never',
+ '-c','protocol.file.allow=never',
  '-c','credential.helper=',
 ];
-const SAFE_GIT_ENV:NodeJS.ProcessEnv={
- PATH:process.env.PATH||'/usr/local/bin:/usr/bin:/bin',
- HOME:'/tmp',
- GIT_CONFIG_GLOBAL:'/dev/null',
- GIT_CONFIG_NOSYSTEM:'1',
- GIT_NO_LAZY_FETCH:'1',
- GIT_TERMINAL_PROMPT:'0',
- GIT_ASKPASS:'/bin/false',
- SSH_ASKPASS:'/bin/false',
- GIT_CEILING_DIRECTORIES:'/',
-};
+const DOCKER_UNAVAILABLE_RE=/Cannot connect to the Docker daemon|Is the docker daemon running|permission denied while trying to connect to the Docker daemon|Unable to find image|No such image|Error response from daemon/i;
 
-function isPathWithin(path:string,rootDir:string):boolean{
- return path===rootDir||path.startsWith(rootDir+'/');
+export type GitInspectRunInput={
+ name:string;
+ dockerArgs:string[];
+ hostMount:string;
+ containerMount:'/session'|'/workspace';
+ containerRepoPath:string;
+ gitArgs:string[];
+ timeoutMs:number;
+};
+export type GitInspectRunResult=
+ | {ok:true;code:number;stdout:string;stderr:string}
+ | {ok:false;kind:'timeout'|'docker_unavailable';message:string};
+type GitInspectRunner=(input:GitInspectRunInput)=>Promise<GitInspectRunResult>;
+let inspectRunnerOverride:GitInspectRunner|null=null;
+
+export function setGitInspectRunnerForTests(runner:GitInspectRunner|null){
+ inspectRunnerOverride=runner;
+}
+
+export function deriveInspectTimeoutMs(timeoutMs:number):number{
+ return Math.min(30_000,Math.max(10_000,timeoutMs));
 }
 
 /**
- * Verifies that `dir` and its `.git` directory live strictly inside the task's own `/session` or `/workspace`
- * mount (rejecting symlinks, `.git` gitfiles, and out-of-root `objects/info/alternates`) before host git runs.
+ * Builds `docker run` arguments for an ephemeral, network-disabled, read-only `herald-git:1`
+ * inspection container mounted strictly to this task's `/session` or `/workspace` root.
  */
-export function resolveConfinedGitDir(task:any,dir:string):string|null{
- const mountRoot=dir.startsWith('/workspace/')?workspaceOf(task):sessionHome(task);
- if(!existsSync(mountRoot))return null;
- let realRoot:string;
- try{realRoot=realpathSync(mountRoot);}catch{return null;}
- const hostDir=checkoutLockKey(task,dir);
- if(!existsSync(hostDir))return null;
- let realHostDir:string;
- try{
-  const hst=lstatSync(hostDir);
-  if(hst.isSymbolicLink()||!hst.isDirectory())return null;
-  realHostDir=realpathSync(hostDir);
- }catch{return null;}
- if(!isPathWithin(realHostDir,realRoot))return null;
- const gitDir=join(realHostDir,'.git');
- let realGitDir:string;
- try{
-  const gst=lstatSync(gitDir);
-  if(gst.isSymbolicLink()||!gst.isDirectory())return null;
-  realGitDir=realpathSync(gitDir);
- }catch{return null;}
- if(!isPathWithin(realGitDir,realRoot))return null;
- const altFile=join(realGitDir,'objects','info','alternates');
- if(existsSync(altFile)){
-  try{
-   const ast=lstatSync(altFile);
-   if(ast.isSymbolicLink()||!ast.isFile())return null;
-   const lines=readFileSync(altFile,'utf8').split(/\r?\n/);
-   const objectsDir=join(realGitDir,'objects');
-   for(const rawLine of lines){
-    const line=rawLine.trim();
-    if(!line||line.startsWith('#'))continue;
-    const candidate=resolve(objectsDir,line);
-    const realAlt=realpathSync(candidate);
-    if(!isPathWithin(realAlt,realRoot))return null;
-   }
-  }catch{return null;}
+export function buildGitInspectDockerArgs(
+ task:any,
+ dir:string,
+ gitArgs:string[],
+ containerName:string=instance.prefix+'-git-ro-'+randomBytes(6).toString('hex'),
+):Omit<GitInspectRunInput,'timeoutMs'>{
+ const trimmed=String(dir||'').replace(/\/+$/,'');
+ const containerRepoPath=posix.normalize(trimmed);
+ const parts=containerRepoPath.split('/').filter(Boolean);
+ const mountName=parts[0];
+ if(
+  (mountName!=='session'&&mountName!=='workspace')
+  || parts.length<2
+  || parts.some(p=>p==='.'||p==='..')
+  || !/^\/(session|workspace)(\/[\w.@+-]+)+$/.test(containerRepoPath)
+  || containerRepoPath!==trimmed
+ ){
+  throw Object.assign(new Error('dir 必须在 /session 或 /workspace 下'),{statusCode:400,retrySafe:true});
  }
- return realGitDir;
+ const containerMount:('/session'|'/workspace')=mountName==='workspace'?'/workspace':'/session';
+ const hostMount=mountName==='workspace'?workspaceOf(task):sessionHome(task);
+ const dockerArgs=[
+  'run','--pull=never','--rm','--init',
+  '--name',containerName,
+  '--network','none',
+  '--read-only',
+  '--cap-drop','ALL',
+  '--security-opt','no-new-privileges',
+  '--user',`${WORKER_UID}:${WORKER_UID}`,
+  '--memory','128m',
+  '--pids-limit','64',
+  '-v',`${hostMount}:${containerMount}:ro`,
+  '-e','HOME=/tmp',
+  '-e','GIT_CONFIG_NOSYSTEM=1',
+  '-e','GIT_CONFIG_GLOBAL=/dev/null',
+  '-e','GIT_TERMINAL_PROMPT=0',
+  '-e','GIT_NO_LAZY_FETCH=1',
+  '-e','GIT_ASKPASS=/bin/false',
+  '-e','SSH_ASKPASS=/bin/false',
+  '-e',`GIT_CEILING_DIRECTORIES=${containerMount}`,
+  GIT_IMAGE,
+  'git',
+  ...INSPECT_GIT_ARGS,
+  '-C',containerRepoPath,
+  ...gitArgs,
+ ];
+ return {name:containerName,dockerArgs,hostMount,containerMount,containerRepoPath,gitArgs};
 }
 
-function runConfinedGit(realGitDir:string,args:string[]):Promise<{code:number;stdout:string}>{
- const dropPriv=process.getuid?.()===0?{uid:WORKER_UID,gid:WORKER_UID}:{};
- return new Promise(res=>{
-  execFile('git',[...SAFE_GIT_ARGS,'--git-dir',realGitDir,...args],{
+function runReadOnlyGitContainer(input:GitInspectRunInput):Promise<GitInspectRunResult>{
+ if(!existsSync(input.hostMount)){
+  return Promise.resolve({ok:true,code:128,stdout:'',stderr:'mount root does not exist'});
+ }
+ return new Promise(resolve=>{
+  execFile('docker',input.dockerArgs,{
    encoding:'utf8',
-   timeout:5000,
+   timeout:input.timeoutMs,
    maxBuffer:64*1024,
-   env:SAFE_GIT_ENV,
-   ...dropPriv,
-  },(err:any,stdout)=>{
-   res({code:err?(typeof err.code==='number'?err.code:1):0,stdout:String(stdout||'')});
+  },(err:any,stdout,stderr)=>{
+   const out=String(stdout||'');
+   const errText=String(stderr||'');
+   if(!err){
+    resolve({ok:true,code:0,stdout:out,stderr:errText});
+    return;
+   }
+   if(err.killed||err.code==='ETIMEDOUT'||err.signal==='SIGTERM'||err.signal==='SIGKILL'){
+    execFile('docker',['rm','-f',input.name],()=>{});
+    resolve({ok:false,kind:'timeout',message:errText||String(err.message||'timed out')});
+    return;
+   }
+   const exitCode=typeof err.code==='number'?err.code:null;
+   if(
+    err.code==='ENOENT'||err.code==='EACCES'
+    ||exitCode===125||exitCode===126||exitCode===127
+    ||DOCKER_UNAVAILABLE_RE.test(errText)
+   ){
+    resolve({ok:false,kind:'docker_unavailable',message:errText||String(err.message||'docker unavailable')});
+    return;
+   }
+   resolve({ok:true,code:exitCode??1,stdout:out,stderr:errText});
   });
  });
 }
 
-async function resolveHostCheckoutHead(task:any,dir:string):Promise<string|null>{
- const realGitDir=resolveConfinedGitDir(task,dir);
- if(!realGitDir)return null;
- const res=await runConfinedGit(realGitDir,['rev-parse','--verify','--quiet','HEAD^{commit}']);
- if(res.code!==0)return null;
- const oid=res.stdout.trim().toLowerCase();
- return /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(oid)?oid:null;
+async function runGitInspect(task:any,dir:string,gitArgs:string[],timeoutMs:number):Promise<GitInspectRunResult>{
+ const built=buildGitInspectDockerArgs(task,dir,gitArgs);
+ const input:GitInspectRunInput={...built,timeoutMs:deriveInspectTimeoutMs(timeoutMs)};
+ if(inspectRunnerOverride)return inspectRunnerOverride(input);
+ return runReadOnlyGitContainer(input);
 }
 
-async function isFastForwardUpdate(task:any,dir:string,oldOid:string,newOid:string):Promise<boolean>{
+async function resolveCheckoutHead(task:any,dir:string,timeoutMs:number,ownerLocale:ReturnType<typeof localeForUser>):Promise<string>{
+ const res=await runGitInspect(task,dir,['rev-parse','--verify','--quiet','HEAD^{commit}'],timeoutMs);
+ if(!res.ok){
+  if(res.kind==='timeout'){
+   throw Object.assign(new Error(translate(ownerLocale,'Timed out inspecting local repository HEAD for push.','检查本地仓库 HEAD 提交超时，已中止推送。')),{statusCode:504,retrySafe:true});
+  }
+  throw Object.assign(new Error(translate(ownerLocale,'Git inspection container is unavailable; push aborted.','只读 Git 检查容器不可用，已中止推送。')),{statusCode:503,retrySafe:true});
+ }
+ const oid=res.code===0?res.stdout.trim().toLowerCase():'';
+ if(!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(oid)){
+  throw Object.assign(new Error(translate(ownerLocale,'Cannot resolve local HEAD commit for push.','无法解析本地仓库的 HEAD 提交，已中止推送。')),{statusCode:400,retrySafe:true});
+ }
+ return oid;
+}
+
+async function isFastForwardUpdate(task:any,dir:string,oldOid:string,newOid:string,timeoutMs:number):Promise<boolean>{
  if(/^0+$/.test(oldOid))return true;
- const realGitDir=resolveConfinedGitDir(task,dir);
- if(!realGitDir)return false;
- const res=await runConfinedGit(realGitDir,['merge-base','--is-ancestor',oldOid,newOid]);
- return res.code===0;
+ if(!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(oldOid)||!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(newOid))return false;
+ const res=await runGitInspect(task,dir,['merge-base','--is-ancestor',oldOid,newOid],timeoutMs);
+ return res.ok&&res.code===0;
 }
 let httpsProxy:GitHttpsProxyHandle|null=null;
 let httpsStartupError:string|null=null;
@@ -294,7 +345,7 @@ function reloadActiveTask(w:any){
     (w.task?.attempts!=null && live.attempts!==w.task.attempts) ||
     (w.token && !db.prepare('SELECT 1 FROM worker_tokens WHERE token=? AND task_id=? AND expires>?').get(w.token,w.task_id,Date.now()))){
   const ownerLocale=localeForUser('owner');
-  throw Object.assign(new Error(translate(ownerLocale,'Task {id} is no longer active ({status}); git operation aborted','任务 {id} 已不再运行（{status}），已中止 git 操作',{id:String(w.task_id).slice(0,8),status:live?.status??'missing'})),{statusCode:409});
+  throw Object.assign(new Error(translate(ownerLocale,'Task {id} is no longer active ({status}); git operation aborted','任务 {id} 已不再运行（{status}），已中止 git 操作',{id:String(w.task_id).slice(0,8),status:live?.status??'missing'})),{statusCode:409,retrySafe:true});
  }
  const origin=taskOrigin(live);
  requireConnection(live,origin);
@@ -305,13 +356,13 @@ function reloadActiveTask(w:any){
 
 export async function gitRemoteTool(w:any,b:any){
  const host=String(b.host||'gitlab');const H=HOSTS[host];if(!Object.hasOwn(HOSTS,host))throw Object.assign(new Error('host 只能是 gitlab 或 github'),{statusCode:400});const KEYS=H.keys;
- if(host==='gitlab'&&!GITLAB)throw Object.assign(new Error('未配置 GitLab 主机（profile.gitlab.host）'),{statusCode:409});
+ if(host==='gitlab'&&!GITLAB)throw Object.assign(new Error('未配置 GitLab 主机（profile.gitlab.host）'),{statusCode:409,retrySafe:true});
  const action=String(b.action||''),repo=String(b.repo||'').replace(/^\/+|\.git$/g,'');
  if(!['clone','sync','fetch','push','ls-remote'].includes(action))throw Object.assign(new Error('action 只能是 clone、sync、fetch、push、ls-remote'),{statusCode:400});
  const hasSshKey=existsSync(join(KEYS,'id_ed25519'));
  // Read-only HTTPS fallback (HERALD_GIT_HTTPS) and HTTPS push (HERALD_GIT_HTTPS_PUSH) are separately opt-in.
  const useHttps=!hasSshKey&&host==='github'&&(action==='push'?isGitHttpsPushEnabled():isGitHttpsEnabled());
- if(!hasSshKey&&!useHttps)throw Object.assign(new Error(`${host==='github'?'GitHub':'GitLab'} SSH 密钥未配置`),{statusCode:409});
+ if(!hasSshKey&&!useHttps)throw Object.assign(new Error(`${host==='github'?'GitHub':'GitLab'} SSH 密钥未配置`),{statusCode:409,retrySafe:true});
  const repoRe=host==='github'?/^[\w.-]+\/[\w.-]+$/:/^[\w.-]+(\/[\w.-]+)+$/;
  if(!repoRe.test(repo)||repo.split('/').some(segment=>segment==='.'||segment.includes('..')))throw Object.assign(new Error(host==='github'?'GitHub repo 形如 owner/repo':'repo 形如 group/project 或 group/sub/project'),{statusCode:400});
  // sync keeps one long-lived copy per space under /workspace/repos; other actions default to the session.
@@ -329,14 +380,14 @@ export async function gitRemoteTool(w:any,b:any){
   // token and therefore requires ownerReleased (matching core/tools/github.ts; never delegated).
   if(!authorizedWork(w.task)||(useHttps&&!ownerReleased(w.task)))throw Object.assign(new Error(`push 只在${OWNER}授权的工作中执行`),{statusCode:403});
   if(!ref)throw Object.assign(new Error('push 需要指定目标分支（ref）'),{statusCode:400});
-  if(ref.startsWith('/')||ref.endsWith('/')||ref.includes('//')||ref.split('/').some(s=>s==='.'||s.endsWith('.lock')))throw Object.assign(new Error('ref 不合法'),{statusCode:400});
+  if(ref.startsWith('/')||ref.endsWith('/')||ref.includes('//')||ref.split('/').some(s=>!s||s.startsWith('.')||s.endsWith('.')||s.endsWith('.lock')))throw Object.assign(new Error('ref 不合法'),{statusCode:400});
   isProtected=PROTECTED.test(ref);
   if(isProtected&&!canPushProtectedBranch(w.task,host))throw Object.assign(new Error('不能推送到 main/master/release/prod 等受保护分支；请推功能分支并走 MR/PR（本人 GitHub 任务在开启 ownerDirectGithub 时可直推）'),{statusCode:403});
-  if(useHttps&&!resolveGithubToken('/repos/'+repo))throw Object.assign(new Error(translate(ownerLocale,'GitHub token is not configured','GitHub 令牌未配置')),{statusCode:409});
+  if(useHttps&&!resolveGithubToken('/repos/'+repo))throw Object.assign(new Error('GitHub 令牌未配置'),{statusCode:409,retrySafe:true});
  }
 
  if(useHttps&&!httpsProxy){
-  throw Object.assign(new Error(httpsStartupError||translate(ownerLocale,'GitHub HTTPS proxy is not running','GitHub HTTPS 代理未启动')),{statusCode:503});
+  throw Object.assign(new Error(httpsStartupError||translate(ownerLocale,'GitHub HTTPS proxy is not running','GitHub HTTPS 代理未启动')),{statusCode:503,retrySafe:true});
  }
 
  const timeoutMs=Math.min(3600,Math.max(30,Number(b.timeoutSeconds)||900))*1000;
@@ -347,7 +398,7 @@ export async function gitRemoteTool(w:any,b:any){
   // Acquire the repo lock first, then recheck task status/authorization and issue a fresh short-lived job ticket.
   const liveTask=reloadActiveTask(w);
   if (lockKey && checkoutLockKey(liveTask,dir)!==lockKey) {
-   throw Object.assign(new Error(translate(ownerLocale,'The checkout location changed.','工作目录已变化。')),{statusCode:409});
+   throw Object.assign(new Error(translate(ownerLocale,'The checkout location changed.','工作目录已变化。')),{statusCode:409,retrySafe:true});
   }
   if (action!=='sync' && dir.startsWith('/workspace/') && liveTask.mode!=='work') {
    throw Object.assign(new Error(translate(ownerLocale,'The workspace is now read-only.','当前工作区已变为只读。')),{statusCode:403});
@@ -361,25 +412,22 @@ export async function gitRemoteTool(w:any,b:any){
 
   if(useHttps){
    if(!httpsProxy){
-    throw Object.assign(new Error(httpsStartupError||translate(ownerLocale,'GitHub HTTPS proxy is not running','GitHub HTTPS 代理未启动')),{statusCode:503});
+    throw Object.assign(new Error(httpsStartupError||translate(ownerLocale,'GitHub HTTPS proxy is not running','GitHub HTTPS 代理未启动')),{statusCode:503,retrySafe:true});
    }
    const repoOwner=repo.split('/')[0];
    const allowWrite=action==='push';
    const canUseAuth=allowWrite?ownerReleased(liveTask):canReadPrivateGithubRepo(liveTask,repoOwner);
    githubToken=canUseAuth?resolveGithubToken('/repos/'+repo):null;
    if(allowWrite&&!githubToken){
-    throw Object.assign(new Error(translate(ownerLocale,'GitHub token is not configured','GitHub 令牌未配置')),{statusCode:409});
+    throw Object.assign(new Error('GitHub 令牌未配置'),{statusCode:409,retrySafe:true});
    }
    let writeConstraint:HttpsWriteConstraint|undefined;
    if(allowWrite){
-    const expectedNewOid=await resolveHostCheckoutHead(liveTask,dir);
-    if(!expectedNewOid){
-     throw Object.assign(new Error(translate(ownerLocale,'Cannot resolve local HEAD commit for push.','无法解析本地仓库的 HEAD 提交，已中止推送。')),{statusCode:400});
-    }
+    const expectedNewOid=await resolveCheckoutHead(liveTask,dir,timeoutMs,ownerLocale);
     writeConstraint={
      ref:`refs/heads/${ref}`,
      expectedNewOid,
-     verifyUpdate:({oldOid,newOid})=>isFastForwardUpdate(liveTask,dir,oldOid,newOid),
+     verifyUpdate:({oldOid,newOid})=>isFastForwardUpdate(liveTask,dir,oldOid,newOid,timeoutMs),
     };
    }
    proxyOrigin=`http://${httpsProxy.host}:${httpsProxy.port}`;
@@ -433,7 +481,7 @@ export async function gitRemoteTool(w:any,b:any){
    }else{
     // --init so a timeout's SIGTERM actually ends git (sh as PID 1 would ignore it); a stuck container is removed by name.
     const name=instance.prefix+'-git-'+randomBytes(6).toString('hex');
-    res=await new Promise<{code:number,out:string}>(resolve=>{const p=execFile('docker',['run','--rm','-i','--init','--name',name,'--network',instance.netInternal,'--read-only','--tmpfs','/tmp:rw,noexec,mode=1777,size=64m','--cap-drop','ALL','--security-opt','no-new-privileges','--pids-limit','128','--memory','1g','--cpus','1',...mounts,...env,'herald-git:1','sh','-c',script,'sh',firstArg,...cmd],{timeout:timeoutMs,maxBuffer:8*1024*1024},(e:any,stdout,stderr)=>{if(e?.killed)execFile('docker',['rm','-f',name],()=>{});resolve({code:e?(e.code??1):0,out:`${stdout}${stderr?'\n'+stderr:''}`.split(stdinPayload).join('[redacted]')});});p.stdin?.on('error',()=>p.kill());p.stdin?.end(stdinPayload);});
+    res=await new Promise<{code:number,out:string}>(resolve=>{const p=execFile('docker',['run','--rm','-i','--init','--name',name,'--network',instance.netInternal,'--read-only','--tmpfs','/tmp:rw,noexec,mode=1777,size=64m','--cap-drop','ALL','--security-opt','no-new-privileges','--pids-limit','128','--memory','1g','--cpus','1',...mounts,...env,GIT_IMAGE,'sh','-c',script,'sh',firstArg,...cmd],{timeout:timeoutMs,maxBuffer:8*1024*1024},(e:any,stdout,stderr)=>{if(e?.killed)execFile('docker',['rm','-f',name],()=>{});resolve({code:e?(e.code??1):0,out:`${stdout}${stderr?'\n'+stderr:''}`.split(stdinPayload).join('[redacted]')});});p.stdin?.on('error',()=>p.kill());p.stdin?.end(stdinPayload);});
    }
    return {...res,proxyOrigin,secrets:[httpsLease?.jobToken,githubToken]};
   }finally{
