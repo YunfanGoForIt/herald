@@ -247,6 +247,7 @@ const templates: [string, RegExp, string][] = [
  ['SERVER_STARTED', /^(?<agent>.+) 控制服务已启动$/, '{agent} control service started.'],
  ['INITIALIZED_VIA', /^管理员通过 (?<provider>.+) 完成初始化$/, 'Owner setup completed using {provider}.'],
  ['JOINED_VIA', /^(?<user>.+) 通过 (?<provider>.+) 加入团队$/, '{user} joined the team via {provider}.'],
+ ['COLLAB_CALL_DISMISSED', /^(?<actor>.+?) 已将未接单呼叫 (?<id>\S+) 标记为已处理$/, '{actor} marked pending mention {id} as dismissed.'],
  ['HARNESS_TRANSFER', /^【执行器故障转 (?<next>[^】]+)】(?<previous>.+) 的模型服务出错，改由 .+ 执行$/, 'The model service for {previous} failed. Switched to {next}.'],
  ['INTERNAL_ERROR', /^操作未完成，请查看运行事件（请求 (?<requestId>[\w.-]+)）$/, 'The operation failed. Check the event log for request {requestId}.'],
  ['AUTH_SETUP_TOKEN_WRONG', /^初始化令牌不对：在服务器的 (?<path>.+)$/, 'Invalid setup token. Check {path} on the server.'],

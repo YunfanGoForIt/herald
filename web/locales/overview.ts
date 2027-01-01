@@ -65,7 +65,7 @@ export default {
   offline: ['{name} is offline', '{name} 离线'],
 
   reacted: ['Reacted', '已点表情'],
-  ignored: ['Skipped', '旁听略过'],
+  ignored: ['Skipped', '已略过'],
   budgetLimited: ['Rate-limited', '已限流'],
   quietHours: ['Quiet hours', '免打扰略过'],
   denied: ['Blocked', '已拒绝'],

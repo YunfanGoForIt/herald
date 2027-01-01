@@ -120,11 +120,13 @@ function harnessLabel(id:string,main:string){
  const state=!r.ok?`（${r.reason||'未配置'}）`:d?'（key 被拒，已停用）':l?`（额度用完，${localTime(l).slice(11,16)} 恢复）`:'';
  return `${h.label}${id===main?'（主）':''}${state}`;
 }
-function statusReport(){
+function statusReport(excludeId?:string){
  const counts=Object.fromEntries((db.prepare("SELECT status,COUNT(*) n FROM tasks GROUP BY status").all() as any[]).map(r=>[r.status,r.n]));
- const today:any=db.prepare("SELECT COUNT(*) n FROM tasks WHERE created>=?").get(new Date(Date.now()-DAY_MS).toISOString());
- const pending:any=db.prepare("SELECT COUNT(*) n FROM chat_messages WHERE addressed=1 AND task_id IS NULL AND handled IS NULL AND created>=?")
-  .get(new Date(Date.now()-DAY_MS).toISOString());
+ const since=new Date(Date.now()-DAY_MS).toISOString();
+ const today:any=db.prepare("SELECT COUNT(*) n FROM tasks WHERE created>=?").get(since);
+ const pending:any=excludeId
+  ? db.prepare("SELECT COUNT(*) n FROM chat_messages WHERE addressed=1 AND task_id IS NULL AND handled IS NULL AND created>=? AND id<>?").get(since,excludeId)
+  : db.prepare("SELECT COUNT(*) n FROM chat_messages WHERE addressed=1 AND task_id IS NULL AND handled IS NULL AND created>=?").get(since);
  // Harnesses in the owner's order (the main one first), then what each reports about itself (usage, quota).
  const main=mainHarness();
  const harnessLine=harnessOrder().map(id=>harnessLabel(id,main)).join(' → ');
@@ -155,11 +157,11 @@ function decisionCommand(approve:boolean,arg:string,space:string){
  return approve?`已批准：${t.title}`:`已拒绝：${t.title}`;
 }
 // Owner commands answered by the control service itself, without spending model turns.
-export function ownerCommand(command:string,ctx:{space:string,origin:any,sessionBase:string}){
+export function ownerCommand(command:string,ctx:{space:string,origin:any,sessionBase:string,messageRowId?:string}){
  const [commandName,...rest]=command.trim().split(/\s+/);
  const head=commandName.toLowerCase();
  const arg=rest.join(' ');
- if(['/状态','/用量','/usage','/status'].includes(head))return statusReport();
+ if(['/状态','/用量','/usage','/status'].includes(head))return statusReport(ctx.messageRowId);
  if(head==='/新会话'||head==='/reset'||head==='/new'){
   rotateSession(ctx.sessionBase);
   return tr('Started a fresh context. Your history and documents remain available.','已为此会话开启新上下文；历史记录与资料保留，可按需检索。');

@@ -15,13 +15,6 @@ import messages from '../locales/overview';
 const tr = createTranslator(messages);
 
 function callStatus(c: CollabCall): { label: string; tone: Tone } {
-  if (c.handled === 'reacted') return { label: tr('reacted'), tone: 'muted' };
-  if (c.handled === 'ignored') return { label: tr('ignored'), tone: 'muted' };
-  if (c.handled === 'replied') return { label: tr('replied'), tone: 'ok' };
-  if (c.handled === 'budget') return { label: tr('budgetLimited'), tone: 'muted' };
-  if (c.handled === 'quiet') return { label: tr('quietHours'), tone: 'muted' };
-  if (c.handled === 'denied') return { label: tr('denied'), tone: 'muted' };
-  if (c.handled === 'dismissed') return { label: tr('dismissed'), tone: 'muted' };
   if (c.implicit && c.task_status === 'complete' && /^\s*(\[静默\]|静默)?\s*$/.test(c.task_result || '')) {
     return { label: tr('listenedQuietly'), tone: 'muted' };
   }
@@ -29,16 +22,28 @@ function callStatus(c: CollabCall): { label: string; tone: Tone } {
     const s = taskStatus(c.task_status || '');
     return { label: c.task_status === 'complete' ? tr('replied') : s.label, tone: s.tone };
   }
+  if (c.handled === 'reacted') return { label: tr('reacted'), tone: 'muted' };
+  if (c.handled === 'ignored') return { label: tr('ignored'), tone: 'muted' };
+  if (c.handled === 'replied') return { label: tr('replied'), tone: 'ok' };
+  if (c.handled === 'budget') return { label: tr('budgetLimited'), tone: 'muted' };
+  if (c.handled === 'quiet') return { label: tr('quietHours'), tone: 'muted' };
+  if (c.handled === 'denied') return { label: tr('denied'), tone: 'muted' };
+  if (c.handled === 'dismissed') return { label: tr('dismissed'), tone: 'muted' };
+  if (c.handled) return { label: c.handled, tone: 'muted' };
   if (c.addressed) return { label: tr('unclaimed'), tone: 'warn' };
   return { label: tr('ownerMention'), tone: 'info' };
 }
 
 /** Group collaboration: who called Herald, which chats are watched, and the reply policy. */
 export default function Collab() {
-  const { run, openTask, spaceName, refresh } = useApp();
-  const { data, error, reload } = useAsync(() => api.collab(), []);
+  const { state, run, openTask, spaceName } = useApp();
+  const { data, error, reload } = useAsync(() => api.collab(), [state.actor?.userId, state.actor?.role]);
   const [view, setView] = useState<'calls' | 'chats' | 'agents' | 'settings'>('calls');
   const [busy, wrap] = useBusy();
+  const canWriteAll = !state.actor || (
+    !!state.actor.adminView && state.spaces.every(s => state.actor!.writableSpaces.includes(s.id))
+  );
+  const canWrite = canWriteAll && (data?.canWrite ?? true);
 
   useEffect(() => {
     const t = window.setInterval(() => !document.hidden && reload(), 30000);
@@ -50,11 +55,11 @@ export default function Collab() {
       <PageHeader
         title={tr('collab')}
         subtitle={tr('collabIntro', { agent: brand.agent })}
-        actions={
+        actions={canWrite ? (
           <Button variant="secondary" busy={busy} onClick={() => wrap(async () => { await run(() => api.pollNow(), tr('polled')); reload(); })}>
             <RefreshCw size={15} />{tr('pollNow')}
           </Button>
-        }
+        ) : undefined}
       />
       {error && <ErrorNote>{error}</ErrorNote>}
       {!data ? (!error && <Loading />) : (
@@ -91,7 +96,7 @@ export default function Collab() {
                           ? <button type="button" className="link" onClick={() => openTask(c.task_id!)}>{s.label}</button>
                           : <>
                               {s.label}
-                              {c.addressed && !c.handled && c.id ? (
+                              {canWrite && c.addressed && !c.handled && c.id ? (
                                 <>
                                   {' · '}
                                   <button
@@ -101,7 +106,6 @@ export default function Collab() {
                                     onClick={() => wrap(async () => {
                                       if (await run(() => api.dismissCall(c.id), tr('callDismissed'))) {
                                         reload();
-                                        void refresh();
                                       }
                                     })}
                                   >
@@ -162,7 +166,7 @@ export default function Collab() {
             </div>
           ) : <Empty title={tr('noRecords')}>{tr('participantsTip')}</Empty>)}
 
-          {view === 'settings' && <CollabSettingsForm settings={data.settings} onSaved={reload} />}
+          {view === 'settings' && <CollabSettingsForm settings={data.settings} canWrite={canWrite} onSaved={reload} />}
         </Card>
       )}
     </>
@@ -171,7 +175,7 @@ export default function Collab() {
 
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 
-function CollabSettingsForm({ settings: s, onSaved }: { settings: CollabSettings; onSaved: () => void }) {
+function CollabSettingsForm({ settings: s, canWrite, onSaved }: { settings: CollabSettings; canWrite: boolean; onSaved: () => void }) {
   const { run } = useApp();
   const [busy, wrap] = useBusy();
   return (
@@ -180,6 +184,7 @@ function CollabSettingsForm({ settings: s, onSaved }: { settings: CollabSettings
       key={JSON.stringify(s)}
       onSubmit={e => {
         e.preventDefault();
+        if (!canWrite) return;
         const f = new FormData(e.currentTarget);
         const n = (k: string) => Number(f.get(k));
         const body: Partial<CollabSettings> = {
@@ -205,44 +210,46 @@ function CollabSettingsForm({ settings: s, onSaved }: { settings: CollabSettings
       <h3 className="form-section">{tr('responses')}</h3>
       <div className="form-grid">
         <Field label={tr('keywords')} hint={tr('keywordsHint', { agent: brand.agent })} wide>
-          <input name="aliases" defaultValue={(s.aliases || []).join(getLocale() === 'en' ? ', ' : '，')} />
+          <input name="aliases" defaultValue={(s.aliases || []).join(getLocale() === 'en' ? ', ' : '，')} disabled={!canWrite} />
         </Field>
-        <Checkbox name="implicitReplies" label={tr('implicit')} defaultChecked={s.implicitReplies} />
+        <Checkbox name="implicitReplies" label={tr('implicit')} defaultChecked={s.implicitReplies} disabled={!canWrite} />
         <Field label={tr('reaction')} hint={tr('reactionHint')}>
-          <input name="ackEmoji" defaultValue={s.ackEmoji} pattern="[A-Za-z_]{2,40}" />
+          <input name="ackEmoji" defaultValue={s.ackEmoji} pattern="[A-Za-z_]{2,40}" disabled={!canWrite} />
         </Field>
         <Field label={tr('hourlyLimit')} hint={tr('hourlyHint')}>
-          <input name="botRepliesPerHour" type="number" min={0} max={60} defaultValue={s.botRepliesPerHour} />
+          <input name="botRepliesPerHour" type="number" min={0} max={60} defaultValue={s.botRepliesPerHour} disabled={!canWrite} />
         </Field>
       </div>
 
       <h3 className="form-section">{tr('concurrency')}</h3>
       <div className="form-grid">
-        <Field label={tr('pollInterval')} hint={tr('pollHint')}><input name="pollSeconds" type="number" min={30} max={1800} defaultValue={s.pollSeconds} /></Field>
-        <Field label={tr('parallelTasks')} hint={tr('parallelHint')}><input name="maxParallel" type="number" min={1} max={6} defaultValue={s.maxParallel} /></Field>
-        <Field label={tr('recentMessages')}><input name="contextMessages" type="number" min={5} max={80} defaultValue={s.contextMessages} /></Field>
+        <Field label={tr('pollInterval')} hint={tr('pollHint')}><input name="pollSeconds" type="number" min={30} max={1800} defaultValue={s.pollSeconds} disabled={!canWrite} /></Field>
+        <Field label={tr('parallelTasks')} hint={tr('parallelHint')}><input name="maxParallel" type="number" min={1} max={6} defaultValue={s.maxParallel} disabled={!canWrite} /></Field>
+        <Field label={tr('recentMessages')}><input name="contextMessages" type="number" min={5} max={80} defaultValue={s.contextMessages} disabled={!canWrite} /></Field>
       </div>
 
       <h3 className="form-section">{tr('context')}</h3>
       <div className="form-grid">
         <Field label={tr('topicGap')} hint={tr('topicHint', { agent: brand.agent })}>
-          <input name="episodeMinutes" type="number" min={1} max={1440} defaultValue={s.episodeMinutes} />
+          <input name="episodeMinutes" type="number" min={1} max={1440} defaultValue={s.episodeMinutes} disabled={!canWrite} />
         </Field>
-        <Field label={tr('rotateThreshold')}><input name="rotateK" type="number" min={40} max={900} defaultValue={Math.round(s.rotateTokens / 1000)} /></Field>
-        <Field label={tr('compactDelay')} hint={tr('compactHint')}><input name="compactMinutes" type="number" min={0} max={58} defaultValue={s.compactMinutes} /></Field>
-        <Field label={tr('compactThreshold')}><input name="compactMinK" type="number" min={5} max={500} defaultValue={Math.round(s.compactMinTokens / 1000)} /></Field>
+        <Field label={tr('rotateThreshold')}><input name="rotateK" type="number" min={40} max={900} defaultValue={Math.round(s.rotateTokens / 1000)} disabled={!canWrite} /></Field>
+        <Field label={tr('compactDelay')} hint={tr('compactHint')}><input name="compactMinutes" type="number" min={0} max={58} defaultValue={s.compactMinutes} disabled={!canWrite} /></Field>
+        <Field label={tr('compactThreshold')}><input name="compactMinK" type="number" min={5} max={500} defaultValue={Math.round(s.compactMinTokens / 1000)} disabled={!canWrite} /></Field>
       </div>
 
       <h3 className="form-section">{tr('model')}</h3>
       <div className="form-grid">
         <Field label={tr('workEffort')}>
-          <select name="workEffort" defaultValue={s.workEffort}>{EFFORTS.map(x => <option key={x} value={x}>{tr(x)}</option>)}</select>
+          <select name="workEffort" defaultValue={s.workEffort} disabled={!canWrite}>{EFFORTS.map(x => <option key={x} value={x}>{tr(x)}</option>)}</select>
         </Field>
-        <Field label={tr('maxOutput')}><input name="maxOutputTokens" type="number" min={1000} max={32000} defaultValue={s.maxOutputTokens} /></Field>
+        <Field label={tr('maxOutput')}><input name="maxOutputTokens" type="number" min={1000} max={32000} defaultValue={s.maxOutputTokens} disabled={!canWrite} /></Field>
       </div>
-      <div className="button-row">
-        <Button type="submit" busy={busy}>{tr('saveSettings')}</Button>
-      </div>
+      {canWrite && (
+        <div className="button-row">
+          <Button type="submit" busy={busy}>{tr('saveSettings')}</Button>
+        </div>
+      )}
     </form>
   );
 }

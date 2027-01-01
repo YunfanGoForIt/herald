@@ -264,6 +264,7 @@ export interface CollabData {
   chats: CollabChat[];
   calls: CollabCall[];
   agents: CollabAgent[];
+  canWrite?: boolean;
 }
 
 export interface TaskTimeline {
