@@ -48,7 +48,7 @@ test('external checkout → typecheck → same SDK registry → restricted route
   import {enqueue,closeCards,supportsCard} from '@herald/sdk/messaging';
   import {decisions,type DecisionInput} from '@herald/sdk/tasks';
   import {hookOrigin,type Actor,type ExtensionMcpServer,type ExtensionTool,type SdkFeature} from '@herald/sdk';
-  export const required: SdkFeature[] = ['web.chat-aside','web.settings-tabs','channel.supersede','channel.close','hooks.tools','team.decisions','mcp.sources','web.conditional-slots'];
+  export const required: SdkFeature[] = ['web.chat-aside','web.settings-tabs','web.skeleton','channel.supersede','channel.close','hooks.tools','team.decisions','mcp.sources','web.conditional-slots'];
   export const hook = hookOrigin('desk',{id:'sender'},'event','west');
   export const server:ExtensionMcpServer = {name:'docs',command:'node',audience:['member'],sources:['hook:desk:west']};
   export const tool:ExtensionTool = {hookOnly:true,description:'Acknowledge',inputSchema:{type:'object'},run:async w=>w.task_id};
@@ -64,9 +64,10 @@ test('external checkout → typecheck → same SDK registry → restricted route
  writeFileSync(driver, `
   import type {} from '../card-test';
   import {instanceShmDir} from '@herald/sdk/driver';
-  import {defineWebExtension, t, type ExtensionSettingsTab, type SettingsNavGroupId} from '@herald/sdk/web';
+  import {defineWebExtension, Skeleton, t, type ExtensionSettingsTab, type SettingsNavGroupId, type SkeletonProps} from '@herald/sdk/web';
   export const temp=()=>instanceShmDir();
   const settingsGroup: SettingsNavGroupId = 'system';
+  const skeletonProps: SkeletonProps = { width: '100%', height: 14, style: { marginTop: 8 } };
   const SettingsTabIcon = ({size = 15}: {size?: number}) => <span data-size={size} />;
   export const settingsTab: ExtensionSettingsTab = {
    id: 'portal-config',
@@ -76,7 +77,7 @@ test('external checkout → typecheck → same SDK registry → restricted route
    order: 20,
    keywords: 'portal config',
    visible: state => Boolean(state.actor?.adminView),
-   component: () => <div>{t('Settings','设置')}</div>,
+   component: () => <div>{t('Settings','设置')}<Skeleton {...skeletonProps} /><Skeleton width="100%" height={14} style={{ marginTop: 8 }} /></div>,
   };
   export const conditional = defineWebExtension({
    settingsTabs: [settingsTab],
@@ -142,6 +143,7 @@ test('SDK check rejects incompatible versions and invalid precompiled entrypoint
  const info=JSON.parse(sdk('features'));
  assert.ok(info.features.includes('chat.shared'));
  assert.ok(info.features.includes('web.settings-tabs'));
+ assert.ok(info.features.includes('web.skeleton'));
  assert.equal(info.formats.componentManifest,'0.0.1');
  assert.deepEqual(JSON.parse(sdk('doctor')).formats,info.formats);
  writeFileSync(file,JSON.stringify({...manifest,schemaVersion:'9.0.0'}));

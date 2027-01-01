@@ -16,7 +16,8 @@ export {useApp} from './context';
 export type {AppContextValue} from './context';
 export {useAsync} from './hooks';
 // ---- building blocks
-export {Button, useBusy, Field, Checkbox, SecretField, Badge, Card, Empty, Loading, ErrorNote, Note, Stat, Dialog, secretSaved, Tabs, Facts} from './components/ui';
+export {Button, useBusy, Field, Checkbox, SecretField, Badge, Card, Empty, Loading, Skeleton, ErrorNote, Note, Stat, Dialog, secretSaved, Tabs, Facts} from './components/ui';
+export type {SkeletonProps} from './components/ui';
 export {ConnectorCard, lines} from './connectors/ConnectorCard';
 export {RevokeButton} from './connectors/RevokeButton';
 export {Section} from './components/Section';

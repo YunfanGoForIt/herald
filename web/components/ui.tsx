@@ -151,6 +151,8 @@ export function Empty({ title, children, action }: { title: string; children?: R
   );
 }
 
+export { Skeleton, type SkeletonProps } from './Skeleton';
+
 export function Loading({ text = tr('loading') }: { text?: string }) {
   return (
     <div className="loading-inline">
