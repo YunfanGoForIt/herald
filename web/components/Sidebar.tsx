@@ -1,6 +1,7 @@
 import {LanguagePicker} from './LanguagePicker';
+import {useLocale} from '../i18n';
 import {tr} from '../lib/shell-text';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   BarChart3, Building2, Library, ListChecks, LogOut, MessageSquare, MessagesSquare,
   Plus, Puzzle, Settings, ShieldCheck, User, Users, LayoutDashboard, BookOpen, PanelLeftClose, PanelLeftOpen, type LucideIcon,
@@ -11,7 +12,8 @@ import { useApp, hasAdminView } from '../context';
 import { PLATFORM } from '../format';
 import { taskAttention } from '../lib/task-view';
 import { sceneHealth } from '../scenes';
-import { extensionNavOverrides, extensionPages, extensionSidebarWidgets, extensionTheme } from '../extensions';
+import { extensionNavOverrides, extensionPages, extensionSidebarSections, extensionSidebarWidgets, extensionTheme } from '../extensions';
+import { findActiveSidebarItemKey, isIconComponent } from '../lib/sidebar-sections';
 import { renderSlots } from './ExtensionSlot';
 import type { Space } from '../types';
 
@@ -52,12 +54,17 @@ export function Sidebar({
   onLogout: () => void;
   online: boolean;
 }) {
+  const locale = useLocale();
   const { state, spaces, connections } = useApp();
   const navOverrides = extensionNavOverrides(state);
   const [collapsed, setCollapsed] = useState<boolean>();
   const rail = navOverrides.rail !== undefined && (collapsed ?? navOverrides.rail);
   const toggleLabel = rail ? tr('expand') : tr('collapse');
   const sidebarWidgets = extensionSidebarWidgets(state);
+  const sidebarSections = useMemo(() => extensionSidebarSections(state), [state, locale]);
+  const currentQuery = typeof window !== 'undefined' ? (window.location.hash.split('?')[1] || '') : '';
+  const activeSectionItemKey = findActiveSidebarItemKey(sidebarSections, current, sceneId, currentQuery);
+  const hasActiveSectionItem = activeSectionItemKey !== null;
   const footerSlots = renderSlots(state, 'sidebarFooter', {});
   const theme = extensionTheme(state);
   const BrandLogo = theme.logo;
@@ -78,7 +85,7 @@ export function Sidebar({
     .map(p => ({ ...p, label: navOverrides.rename[p.id] || p.label, icon: p.icon || Puzzle }));
 
   const showSettings = hasAdminView(state) && !navOverrides.hide.has('settings') && !navOverrides.hide.has('system');
-  const settingsActive = current === 'settings' || current === 'system' || current === 'usage' || current === 'collab';
+  const settingsActive = !hasActiveSectionItem && (current === 'settings' || current === 'system' || current === 'usage' || current === 'collab');
 
   return (
     <aside className={`sidebar${open ? ' open' : ''}${rail ? ' sidebar-rail' : ''}`}>
@@ -103,24 +110,57 @@ export function Sidebar({
 
       <div className="sidebar-scroll">
         <nav className="nav" aria-label={tr('nav')}>
-          {primaryPages.map(p => (
-            <button
-              type="button"
-              key={p.id}
-              title={p.label}
-              aria-label={p.label}
-              aria-current={current === p.id ? 'page' : undefined}
-              className={current === p.id ? 'nav-item active' : 'nav-item'}
-              onClick={() => onNavigate(p.id)}
-            >
-              <p.icon size={17} />
-              <span>{p.label}</span>
-              {badges[p.id] > 0 && (
-                <b className={p.id === 'overview' ? 'nav-count warn' : 'nav-count'}>{badges[p.id]}</b>
-              )}
-            </button>
-          ))}
+          {primaryPages.map(p => {
+            const active = current === p.id && !hasActiveSectionItem;
+            return (
+              <button
+                type="button"
+                key={p.id}
+                title={p.label}
+                aria-label={p.label}
+                aria-current={active ? 'page' : undefined}
+                className={active ? 'nav-item active' : 'nav-item'}
+                onClick={() => onNavigate(p.id)}
+              >
+                <p.icon size={17} />
+                <span>{p.label}</span>
+                {badges[p.id] > 0 && (
+                  <b className={p.id === 'overview' ? 'nav-count warn' : 'nav-count'}>{badges[p.id]}</b>
+                )}
+              </button>
+            );
+          })}
         </nav>
+
+        {sidebarSections.map(section => (
+          <div key={section.id} className="sidebar-section">
+            <div className="nav-label">{section.label}</div>
+            <nav className="nav" aria-label={section.label}>
+              {section.items.map(item => {
+                const active = activeSectionItemKey === `${section.id}\0${item.id}`;
+                const Icon = isIconComponent(item.icon) ? item.icon : null;
+                const glyph = typeof item.icon === 'string' && item.icon ? item.icon : null;
+                return (
+                  <button
+                    type="button"
+                    key={item.id}
+                    title={item.title || item.label}
+                    aria-label={item.label}
+                    aria-current={active ? 'page' : undefined}
+                    className={active ? 'nav-item active' : 'nav-item'}
+                    onClick={() => onNavigate(item.path)}
+                  >
+                    {Icon ? <Icon size={17} /> : glyph ? <i className="nav-glyph" aria-hidden="true">{glyph}</i> : <Puzzle size={17} />}
+                    <span className="nav-text">{item.label}</span>
+                    {item.badge !== undefined && item.badge > 0 && (
+                      <b className="nav-count">{item.badge > 99 ? '99+' : item.badge}</b>
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
+        ))}
 
         {sidebarWidgets.length > 0 && (
           <div className="sidebar-widgets">
@@ -137,8 +177,8 @@ export function Sidebar({
               <button
                 type="button"
                 key={s.id}
-                className={current === 'scene' && sceneId === s.id ? 'nav-item active' : 'nav-item'}
-                aria-current={current === 'scene' && sceneId === s.id ? 'page' : undefined}
+                className={!hasActiveSectionItem && current === 'scene' && sceneId === s.id ? 'nav-item active' : 'nav-item'}
+                aria-current={!hasActiveSectionItem && current === 'scene' && sceneId === s.id ? 'page' : undefined}
                 aria-label={s.name}
                 onClick={() => onNavigate('scene/' + encodeURIComponent(s.id))}
                 title={s.platform ? `${s.name} · ${PLATFORM[s.platform]}` : s.name}

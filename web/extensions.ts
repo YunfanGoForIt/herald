@@ -5,7 +5,15 @@
 import {setExtensionLocaleLookup,type LocalePack} from './i18n';
 import type { ComponentType } from 'react';
 import { extensions as all, harnesses as harnessWeb } from 'virtual:herald-plugins';
+import {
+  resolveExtensionSidebarSections,
+  type ExtensionSidebarItem,
+  type ExtensionSidebarSection,
+  type ExtensionSidebarSectionProvider,
+} from './lib/sidebar-sections';
 import type { AppState, ConnectorId } from './types';
+
+export type { ExtensionSidebarItem, ExtensionSidebarSection, ExtensionSidebarSectionProvider };
 
 export interface ExtensionPage {
   id: string;
@@ -102,6 +110,8 @@ export interface ExtensionWeb {
   settingsTabs?: ExtensionSettingsTab[];
   /** Extra widgets rendered in the sidebar below navigation. */
   sidebarWidgets?: ComponentType[];
+  /** Rail-compatible navigation sections rendered in the sidebar scroll area. */
+  sidebarSections?: ExtensionSidebarSectionProvider;
   /** Onboarding steps rendered on 总览 while incomplete. */
   onboardingSteps?: ExtensionOnboardingStep[];
   /** Auth UI extensions (login extras, custom login page, account cards). */
@@ -158,6 +168,13 @@ export function extensionSettingsTabs(state: AppState): ExtensionSettingsTab[] {
 
 export function extensionSidebarWidgets(state: AppState): ComponentType[] {
   return loadedExtensions(state).flatMap(([, web]) => web.sidebarWidgets || []);
+}
+
+export function extensionSidebarSections(state: AppState): ExtensionSidebarSection[] {
+  const providers = loadedExtensions(state)
+    .map(([, web]) => web.sidebarSections)
+    .filter((fn): fn is ExtensionSidebarSectionProvider => typeof fn === 'function');
+  return resolveExtensionSidebarSections(providers, state);
 }
 
 export function extensionOnboardingSteps(state: AppState): ExtensionOnboardingStep[] {

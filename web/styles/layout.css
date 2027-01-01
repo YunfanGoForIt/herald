@@ -126,13 +126,25 @@
   transition: background 0.12s, color 0.12s;
 }
 .nav-item svg { flex: none; opacity: 0.85; }
+.nav-glyph {
+  width: 17px;
+  height: 17px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-style: normal;
+  font-size: 15px;
+  line-height: 1;
+  overflow: hidden;
+  flex: none;
+}
 .nav-item:hover { background: var(--surface-2); color: var(--text); }
 .nav-item.active {
   background: var(--surface-hover);
   color: var(--text);
   font-weight: 600;
 }
-.nav-item.active svg { opacity: 1; color: var(--accent); }
+.nav-item.active svg, .nav-item.active .nav-glyph { opacity: 1; color: var(--accent); }
 .nav-item.subtle { color: var(--muted); }
 .nav-item.subtle:hover { color: var(--text); }
 .nav-item span { flex: 1; min-width: 0; }
