@@ -93,7 +93,7 @@ function replyButton(b: {label: string}, i: number, outboxId: string) {
 /** Buttons wrap: up to three short buttons a row; longer labels stack vertically so mobile never crushes text. */
 const BUTTONS_PER_ROW = 3;
 const TWO_BTN_MAX_WIDTH = 12;
-const THREE_BTN_MAX_WIDTH = 8;
+const THREE_BTN_MAX_WIDTH = 6;
 
 function labelDisplayWidth(text: string): number {
  let width = 0;

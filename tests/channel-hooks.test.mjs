@@ -338,13 +338,15 @@ test('broker → private buttons → outbox delivery isolates tasks and ignores 
  assert.equal(JSON.parse(row(next).rich).closed,undefined);
  assert.deepEqual(JSON.parse(row(next).rich).buttons,[{label:'Later',reply:'Later'}]);
  // Channels declaring buttons without buttonLayout keep their card when send_message passes buttonLayout.
- addChannel({id:'buttons-only',cards:['text','buttons'],deliver:async()=>'bo-1'});
- const boRes=await app.inject({method:'POST',url:'/send',headers:{authorization:'Bearer '+(()=>{const tok=randomBytes(32).toString('hex');db.prepare(`INSERT INTO tasks(id,space_id,title,prompt,status,mode,origin,created,updated) VALUES('meeting-bo',?,'Plan','p','running','work',?,?,?)`).run(space,JSON.stringify({...origin,platform:'buttons-only',senderId:'owner',isOwner:true}),now(),now());db.prepare('INSERT INTO worker_tokens VALUES(?,?,?,?)').run(hash(tok),'meeting-bo',space,Date.now()+60000);return tok;})()},
-  payload:{text:'Pick one',card:{title:'Basic',buttonLayout:'column',buttons:[{label:'One'},{label:'Two'}]}}});
- assert.equal(boRes.statusCode,200,boRes.body);
- const boRow=row(boRes.json().id);
- assert.ok(boRow.rich,'card must not drop on channel lacking buttonLayout');
- assert.equal(JSON.parse(boRow.rich).buttonLayout,undefined);
+ addChannel({id:'buttons-only',cards:['text','buttons'],deliver:async(_c,_o,_row,_f,_r,confirm)=>{confirm?.();return 'bo-1';}});
+ saveCredential(space,'buttons-only',config);
+ try {
+  const bo=await submit('meeting-bo','buttons-only')('Basic',{buttonLayout:'column',buttons:[{label:'One'},{label:'Two'}]});
+  assert.ok(row(bo).rich,'card must not drop on channel lacking buttonLayout');
+  assert.equal(JSON.parse(row(bo).rich).buttonLayout,undefined);
+ } finally {
+  db.prepare("DELETE FROM credentials WHERE space_id=? AND kind='buttons-only'").run(space);
+ }
 });
 
 test('only a delivered interactive card replaces controls, scoped to its issuer, bot and private recipient',async()=>{
@@ -548,16 +550,18 @@ test('unsupported components, invalid defaults, oversized cards and explicit ref
  const single=row(enqueue(origin,plain,{rich:{title:'One',links:[{label:'查看',url:'https://example.com'}]}}));
  assert.equal(cardFor(single,origin).body.elements.length,1);
  assert.equal(cardFor(single,origin).body.elements[0].tag,'column_set');
- // Auto layout: short 2-button approval and short 3-button row stay horizontal; long labels stack vertically.
+ // Auto layout: short 2-button approval and short 3-button row (width <= 6) stay horizontal; longer labels stack vertically.
  const shortPair=row(enqueue(origin,plain,{rich:{title:'Short',buttons:[{label:'批准',reply:'批准'},{label:'拒绝',reply:'拒绝'}]}}));
  assert.equal(cardFor(shortPair,origin).body.elements.length,1);
- const shortThree=row(enqueue(origin,plain,{rich:{title:'Short3',buttons:[{label:'同意',reply:'同意'},{label:'暂缓',reply:'暂缓'},{label:'拒绝',reply:'拒绝'}]}}));
- assert.equal(cardFor(shortThree,origin).body.elements.length,1);
+ assert.equal(cardFor(shortPair,origin).body.elements[0].tag,'column_set');
+ const shortThree=row(enqueue(origin,plain,{rich:{title:'Short3',buttons:[{label:'已确认',reply:'已确认'},{label:'先暂缓',reply:'先暂缓'},{label:'稍后再',reply:'稍后再'}]}}));
+ const shortThreeEls=cardFor(shortThree,origin).body.elements;
+ assert.equal(shortThreeEls.length,1);
+ assert.equal(shortThreeEls[0].tag,'column_set');
  const longThree=row(enqueue(origin,plain,{rich:{title:'Long3',buttons:[{label:'继续推进',reply:'1'},{label:'保留现状',reply:'2'},{label:'延迟处理',reply:'3'}]}}));
- assert.equal(cardFor(longThree,origin).body.elements.length,1);
- const veryLongThree=row(enqueue(origin,plain,{rich:{title:'VeryLong3',buttons:[{label:'继续推进方案',reply:'1'},{label:'保留现状观察',reply:'2'},{label:'暂缓下周再议',reply:'3'}]}}));
- assert.equal(cardFor(veryLongThree,origin).body.elements.length,3);
- assert.equal(veryLongThree ? cardFor(veryLongThree,origin).body.elements[0].width : '', 'fill');
+ const longThreeEls=cardFor(longThree,origin).body.elements;
+ assert.equal(longThreeEls.length,3);
+ assert.deepEqual(longThreeEls.map(e=>[e.tag,e.width]),[['button','fill'],['button','fill'],['button','fill']]);
  const longPair=row(enqueue(origin,plain,{rich:{title:'Long',buttons:[{label:'方案A：继续主线推进',reply:'方案A'},{label:'方案B：先灰度观察',reply:'方案B'}]}}));
  assert.equal(cardFor(longPair,origin).body.elements.length,2);
  assert.equal(cardFor(longPair,origin).body.elements[0].width,'fill');
