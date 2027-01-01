@@ -6,7 +6,7 @@ labels: bug
 assignees: ''
 ---
 
-<!-- Security problems: do NOT file them here, see SECURITY.md. 安全问题请勿在此提交，见 SECURITY.md。 -->
+<!-- Security problems: do NOT file them here, see docs/SECURITY.md. 安全问题请勿在此提交，见 docs/SECURITY.md。 -->
 <!-- Remove credentials, tokens, personal data and internal hostnames from everything you paste. 粘贴内容前请删去凭据、令牌、个人信息和内部地址。 -->
 
 **What happened / 发生了什么**

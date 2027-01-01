@@ -2,7 +2,7 @@
 
 # Development
 
-How the repository is laid out, the rules components follow, how to check and test changes, how prompts and skills are organised, and the coding style. Start with [concepts.md](concepts.md) for the terms and [getting-started.md](getting-started.md) for a first deployment.
+How the repository is laid out, the rules components follow, how to check and test changes, how prompts and skills are organised, and the coding style. Start with [concepts.md](concepts.md) for the terms, [getting-started.md](getting-started.md) for a first deployment, and [CONTRIBUTING.md](../CONTRIBUTING.md) for pull request workflow, commit style, Code of Conduct and contribution licensing.
 
 ## Repository layout
 

@@ -1,5 +1,5 @@
 // Builds the Herald website into dist/: copies src/ (landing page, styles, scripts, assets), renders the
-// documentation (../docs/en, ../docs/zh) and the changelog (../CHANGELOG.md) into the docs layout, writes the
+// documentation (../docs/en, ../docs/zh) and the changelog (../docs/CHANGELOG.md) into the docs layout, writes the
 // per-language search indexes, sitemap.xml, robots.txt and 404.html, then checks every internal link and anchor.
 // Exits non-zero on a missing page or a broken link.
 
@@ -150,8 +150,8 @@ function resolveHref(href) {
   const target = posix.normalize(posix.join(posix.dirname(ctx.file), decodeURI(pathPart)));
   const page = SLUG_BY_FILE.get(target);
   if (page) return { href: docUrl(page.lang, page.slug) + (anchor ? `#${anchor}` : '') };
-  if (target === 'CHANGELOG.md') return { href: CHANGELOG_URL.en + (anchor ? `#${anchor}` : '') };
-  if (target === 'CHANGELOG.zh-CN.md') return { href: CHANGELOG_URL.zh + (anchor ? `#${anchor}` : '') };
+  if (target === 'docs/CHANGELOG.md') return { href: CHANGELOG_URL.en + (anchor ? `#${anchor}` : '') };
+  if (target === 'docs/CHANGELOG.zh-CN.md') return { href: CHANGELOG_URL.zh + (anchor ? `#${anchor}` : '') };
   if (target.startsWith('..') || !existsSync(join(ROOT, target))) {
     errors.push(`${ctx.file}: link to a missing file: ${href}`);
     return { href };
@@ -411,7 +411,7 @@ const HAS_SITE_CSS = existsSync(join(SRC, 'styles', 'site.css'));
 const HAS_SITE_JS = existsSync(join(SRC, 'scripts', 'site.js'));
 const HEADER = Object.fromEntries(LANGS.map((l) => [l, partial(`header.${l}.html`, placeholderHeader(l))]));
 const FOOTER = Object.fromEntries(LANGS.map((l) => [l, partial(`footer.${l}.html`, placeholderFooter(l))]));
-const CHANGELOG = readFileSync(join(ROOT, 'CHANGELOG.md'), 'utf8');
+const CHANGELOG = readFileSync(join(ROOT, 'docs/CHANGELOG.md'), 'utf8');
 const VERSION = (CHANGELOG.match(/^## \[(\d+\.\d+\.\d+)\]/m) || [, '0.0.0'])[1];
 
 // Every page on disk must be in NAV, and every NAV page on disk, in both languages.
@@ -474,9 +474,9 @@ for (const lang of LANGS) {
   console.log(`  docs/${lang}: ${present.length} pages, ${index.length} search records`);
 }
 
-// Changelog: CHANGELOG.md at /changelog/ and its Chinese translation CHANGELOG.zh-CN.md at /zh/changelog/.
+// Changelog: docs/CHANGELOG.md at /changelog/ and its Chinese translation docs/CHANGELOG.zh-CN.md at /zh/changelog/.
 {
-  const SOURCES = { en: 'CHANGELOG.md', zh: 'CHANGELOG.zh-CN.md' };
+  const SOURCES = { en: 'docs/CHANGELOG.md', zh: 'docs/CHANGELOG.zh-CN.md' };
   const have = LANGS.filter((l) => existsSync(join(ROOT, SOURCES[l])));
   const alternates = have.map((l) => ({ hreflang: l, href: CHANGELOG_URL[l] }));
   if (have.length > 1) alternates.push({ hreflang: 'x-default', href: CHANGELOG_URL.en });
