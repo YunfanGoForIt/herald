@@ -71,7 +71,7 @@ harnesses/<id>/
 | `relayRoutes` | 中转路径（精确路径，或以 `/` 结尾的前缀）。命令行（访客）任务和 webhook 任务也能访问。 |
 | `brokerRoutes(app, {worker})` | broker 路由，一般就是模型中转。 |
 | `routes(app)` | 看板 API 路由（登录流程），要看板登录。 |
-| `connectors` | 连接页卡片 `{<id>: {label, scenes?, order?, status(space)}}`；正文在 `web/index.tsx`。 |
+| `connectors` | 看板卡片 `{<id>: {label, scenes?, order?, status(space)}}`（私人空间下的执行器账号卡片显示在「执行器与模型」）；正文在 `web/index.tsx`。 |
 | `settings` | `owner_config action=settings` 能改的键：`{desc, check, get, set}`。 |
 | `status()` | 看板执行器列表和 `owner_config action=executor` 里的附加字段。 |
 | `statusLines()` | 聊天 `/状态` 里的行。 |

@@ -50,7 +50,7 @@ export function Scene({ id }: { id?: string }) {
   const isSupervisor = state.supervisor?.spaceId === space.id;
   const headerSlots = renderSlots(state, 'sceneHeader', { spaceId: space.id });
   const bodySlots = renderSlots(state, 'sceneBody', { spaceId: space.id });
-  const { sceneConnectors } = partitionSpaceConnectors(space, harnessConnectorIds());
+  const { sceneConnectors } = partitionSpaceConnectors(space, harnessConnectorIds(state));
 
   return (
     <Fragment key={space.id}>

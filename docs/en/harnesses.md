@@ -71,7 +71,7 @@ harnesses/<id>/
 | `relayRoutes` | Its relay paths (exact, or a prefix ending in `/`). CLI (guest) tasks may reach them; webhook tasks too. |
 | `brokerRoutes(app, {worker})` | Broker routes, normally the model relay. |
 | `routes(app)` | Dashboard API routes (login flows), behind the dashboard login. |
-| `connectors` | Connection-page cards `{<id>: {label, scenes?, order?, status(space)}}`; the body is in `web/index.tsx`. |
+| `connectors` | Dashboard cards `{<id>: {label, scenes?, order?, status(space)}}` (private-scene account cards appear in Harnesses and models); the body is in `web/index.tsx`. |
 | `settings` | Keys for `owner_config action=settings`: `{desc, check, get, set}`. |
 | `status()` | Extra fields in the dashboard's executor list and `owner_config action=executor`. |
 | `statusLines()` | Lines for the `/状态` (status) chat command. |

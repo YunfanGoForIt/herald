@@ -21,7 +21,7 @@ export function Overview() {
   const running = state.tasks.filter(t => t.status === 'running');
   const queued = state.tasks.filter(t => t.status === 'queued');
   const { decisions, questions, waiting, count } = taskAttention(state);
-  const hIds = harnessConnectorIds();
+  const hIds = harnessConnectorIds(state);
 
   const problems = spaces.flatMap(s =>
     s.connectors
@@ -115,23 +115,27 @@ export function Overview() {
           <div className="attention">
             {questions.map(q => <QuestionCard key={q.id} question={q} />)}
             {decisions.map(t => <DecisionCard key={t.id} task={t} />)}
-            {problems.map(p => (
-              <div className="attention-item" key={p.space.id + p.connector}>
-                <div className="attention-head">
-                  <Badge tone={p.health.tone}>{p.health.label}</Badge>
-                  <button
-                    type="button"
-                    className="link"
-                    onClick={() => navigate(connectorProblemRoute(p.space, p.connector, hIds))}
-                  >
-                    {p.space.name} · {connectorLabel(p.connector, connections[p.space.id]?.[p.connector])}
-                  </button>
+            {problems.map(p => {
+              const route = connectorProblemRoute(p.space, p.connector, hIds);
+              const prefix = route === 'settings/models' ? tr('harnesses') : p.space.name;
+              return (
+                <div className="attention-item" key={p.space.id + p.connector}>
+                  <div className="attention-head">
+                    <Badge tone={p.health.tone}>{p.health.label}</Badge>
+                    <button
+                      type="button"
+                      className="link"
+                      onClick={() => navigate(route)}
+                    >
+                      {prefix} · {connectorLabel(p.connector, connections[p.space.id]?.[p.connector])}
+                    </button>
+                  </div>
+                  {connections[p.space.id]?.[p.connector]?.detail && (
+                    <p className="muted">{connections[p.space.id]?.[p.connector]?.detail}</p>
+                  )}
                 </div>
-                {connections[p.space.id]?.[p.connector]?.detail && (
-                  <p className="muted">{connections[p.space.id]?.[p.connector]?.detail}</p>
-                )}
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </Card>}
@@ -185,7 +189,11 @@ export function Overview() {
                   <small className="muted">{s.platform ? PLATFORM[s.platform] : SPACE_KIND[s.kind]}</small>
                 </div>
                 <div className="badge-row">
-                  {sceneConnectors.length === 0 && <span className="muted small">{tr('knowledgeOnly')}</span>}
+                  {sceneConnectors.length === 0 && (
+                    <span className="muted small">
+                      {s.kind === 'shared' ? tr('knowledgeOnly') : tr('noConnections')}
+                    </span>
+                  )}
                   {sceneConnectors.map(c => {
                     const h = connectorHealth(c, connections[s.id]?.[c]);
                     return <Badge key={c} tone={h.tone} dot>{connectorLabel(c, connections[s.id]?.[c])}</Badge>;

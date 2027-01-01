@@ -5,6 +5,7 @@
 import {setExtensionLocaleLookup,type LocalePack} from './i18n';
 import type { ComponentType } from 'react';
 import { extensions as all, harnesses as harnessWeb, channels as channelWeb } from 'virtual:herald-plugins';
+import { collectHarnessConnectorIds, filterLoadedHarnesses } from './lib/harness-connectors';
 import type { AppState, ConnectorId } from './types';
 
 export interface ExtensionPage {
@@ -120,24 +121,25 @@ export function loadedExtensions(state: AppState): [string, ExtensionWeb][] {
   return all.filter(([name]) => Object.hasOwn(names, name));
 }
 
+/** Web parts of the harnesses the server has loaded (falls back to all bundled harnesses when state.harnesses is absent). */
+export function loadedHarnesses(state?: Pick<AppState, 'harnesses'>): [string, ExtensionWeb][] {
+  return filterLoadedHarnesses(harnessWeb, state?.harnesses);
+}
+
 export function extensionConnector(state: AppState, connector: ConnectorId) {
   for (const [, web] of loadedExtensions(state)) if (web.connectors?.[connector]) return web.connectors[connector];
-  for (const [, web] of harnessWeb) if (web.connectors?.[connector]) return web.connectors[connector];
+  for (const [, web] of loadedHarnesses(state)) if (web.connectors?.[connector]) return web.connectors[connector];
   for (const [, web] of channelWeb) if (web.connectors?.[connector]) return web.connectors[connector];
   return null;
 }
 
 /** Connector IDs whose dashboard cards are supplied by loaded harness web modules (excluding channels). */
-export function harnessConnectorIds(): Set<string> {
-  const ids = new Set<string>();
-  for (const [, web] of harnessWeb) {
-    for (const id of Object.keys(web.connectors || {})) ids.add(id);
-  }
-  return ids;
+export function harnessConnectorIds(state?: Pick<AppState, 'harnesses'>): Set<string> {
+  return collectHarnessConnectorIds(loadedHarnesses(state));
 }
 
-export function harnessConnectorComponent(connector: ConnectorId) {
-  for (const [, web] of harnessWeb) if (web.connectors?.[connector]) return web.connectors[connector];
+export function harnessConnectorComponent(state: Pick<AppState, 'harnesses'> | undefined, connector: ConnectorId) {
+  for (const [, web] of loadedHarnesses(state)) if (web.connectors?.[connector]) return web.connectors[connector];
   return null;
 }
 

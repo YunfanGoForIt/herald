@@ -3,6 +3,27 @@ import type { ConnectorId, Space } from '../types';
 
 const TONE_ORDER: Tone[] = ['bad', 'warn', 'info', 'ok', 'muted'];
 
+/** Filter bundled harness web entries to those the server reports as loaded; falls back to all when `loaded` is absent. */
+export function filterLoadedHarnesses<W>(
+  entries: readonly [string, W][],
+  loaded?: readonly { id: string }[],
+): [string, W][] {
+  if (!Array.isArray(loaded)) return [...entries];
+  const ids = new Set(loaded.map(h => h.id));
+  return entries.filter(([id]) => ids.has(id));
+}
+
+/** Collect connector IDs declared by the given harness web entries. */
+export function collectHarnessConnectorIds(
+  entries: readonly (readonly [string, { connectors?: Record<string, unknown> }])[],
+): Set<string> {
+  const ids = new Set<string>();
+  for (const [, web] of entries) {
+    for (const id of Object.keys(web.connectors || {})) ids.add(id);
+  }
+  return ids;
+}
+
 /** Split a space's connectors into harness-owned account connectors (on private) vs scene connectors. */
 export function partitionSpaceConnectors(
   space: Pick<Space, 'kind' | 'connectors'>,
@@ -27,10 +48,15 @@ export function worstConnectorTone(
   exclude?: ReadonlySet<string>,
 ): Tone {
   let worst: Tone = 'muted';
+  let worstIdx = TONE_ORDER.indexOf(worst);
   for (const c of connectors) {
     if (exclude?.has(c)) continue;
     const tone = toneOf(c);
-    if (TONE_ORDER.indexOf(tone) < TONE_ORDER.indexOf(worst)) worst = tone;
+    const idx = TONE_ORDER.indexOf(tone);
+    if (idx >= 0 && idx < worstIdx) {
+      worst = tone;
+      worstIdx = idx;
+    }
   }
   return worst;
 }

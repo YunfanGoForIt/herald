@@ -163,7 +163,9 @@ export default {
   activity: ['Activity', '运行记录'],
   live: ['Live updates', '实时更新'],
   workspaces: ['Workspaces', '空间'],
+  harnesses: ['Harnesses', '执行器'],
   knowledgeOnly: ['Knowledge only · No connections', '仅知识，无连接'],
+  noConnections: ['No connections', '无连接'],
 
   monthUsage: ['This month', '本月用量'],
   monthPrimary: ['Primary harness · This month', '主执行器本月'],

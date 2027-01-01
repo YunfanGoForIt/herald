@@ -140,8 +140,8 @@ export function Models() {
   const byId = Object.fromEntries(v.harnesses.map(h => [h.id, h]));
   const privateSpace = spaces.find(s => s.kind === 'private');
   const harnessAccountCards = canManageHarnesses && privateSpace
-    ? partitionSpaceConnectors(privateSpace, harnessConnectorIds()).harnessConnectors
-        .map(cid => [cid, harnessConnectorComponent(cid)] as const)
+    ? partitionSpaceConnectors(privateSpace, harnessConnectorIds(state)).harnessConnectors
+        .map(cid => [cid, harnessConnectorComponent(state, cid)] as const)
         .filter((x): x is [string, ComponentType<{ space: string }>] => Boolean(x[1]))
     : [];
   const move = (i: number, d: number) => {

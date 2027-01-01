@@ -78,7 +78,7 @@ export function Sidebar({
   ].filter(p => !navOverrides.hide.has(p.id))
     .map(p => ({ ...p, label: navOverrides.rename[p.id] || p.label, icon: p.icon || Puzzle }));
 
-  const hIds = harnessConnectorIds();
+  const hIds = harnessConnectorIds(state);
   const showSettings = hasAdminView(state) && !navOverrides.hide.has('settings') && !navOverrides.hide.has('system');
   const settingsActive = current === 'settings' || current === 'system' || current === 'usage' || current === 'collab';
 
