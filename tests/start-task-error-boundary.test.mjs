@@ -1,11 +1,14 @@
 import test, {after} from 'node:test';
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
 import {randomBytes} from 'node:crypto';
-import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {EventEmitter} from 'node:events';
+import fs from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
-const root = mkdtempSync(join(tmpdir(), 'herald-start-errors-'));
+const root = fs.mkdtempSync(join(tmpdir(), 'herald-start-errors-'));
 process.env.HERALD_DATA = join(root, 'data');
 process.env.HERALD_KEY = join(root, 'key');
 process.env.HERALD_PROFILE = JSON.stringify({
@@ -15,47 +18,89 @@ process.env.HERALD_PROFILE = JSON.stringify({
  defaultLocale: 'zh-CN',
  extensions: [],
 });
-writeFileSync(process.env.HERALD_KEY, randomBytes(32), {mode: 0o600});
-mkdirSync(join(process.env.HERALD_DATA, 'control'), {recursive: true});
-writeFileSync(join(process.env.HERALD_DATA, 'control', 'worker-ready'), '1');
+fs.writeFileSync(process.env.HERALD_KEY, randomBytes(32), {mode: 0o600});
+fs.mkdirSync(join(process.env.HERALD_DATA, 'control'), {recursive: true});
+fs.writeFileSync(join(process.env.HERALD_DATA, 'control', 'worker-ready'), '1');
+
+// Keep the real scheduler start path, DB, attachments, and prompt builders; isolate only
+// Docker subprocesses and root-only chown so every stage runs identically on non-root hosts.
+const original = {execFile: childProcess.execFile, spawn: childProcess.spawn, chownSync: fs.chownSync};
+const dockerCalls = [];
+let failDockerRun = false;
+let failPrepare = false;
+let failDriverSpawn = false;
+childProcess.execFile = (bin, args, ...rest) => {
+ assert.equal(bin, 'docker');
+ dockerCalls.push(args);
+ const cb = rest.at(-1);
+ if (failDockerRun && args[0] === 'run') cb(new Error('docker run failed'));
+ else cb(null, '', '');
+};
+childProcess.spawn = (bin, args) => {
+ const child = Object.assign(new EventEmitter(), {
+  pid: 424242,
+  stdin: {end() {}},
+  stdout: new EventEmitter(),
+  stderr: new EventEmitter(),
+ });
+ if (bin === 'docker' && args[0] === 'exec') {
+  setImmediate(() => child.emit('close', failPrepare ? 1 : 0));
+  return child;
+ }
+ if (bin === '/usr/local/bin/node' && failDriverSpawn) {
+  setImmediate(() => child.emit('error', new Error('spawn ENOENT')));
+  return child;
+ }
+ return child;
+};
+fs.chownSync = () => {};
+syncBuiltinESMExports();
 
 const {db, now, setSetting} = await import('../core/store.ts');
 const {withLocale} = await import('../core/i18n/server.ts');
-const {defineExtension} = await import('../core/sdk.ts');
-const {extensions} = await import('../core/extensions.ts');
 const {harnesses} = await import('../core/harness-registry.ts');
-const {startFailureMessage, StartUserError, startTaskInner} = await import('../core/tasks/start.ts');
+const {webUploadDir, webUploadUrl} = await import('../core/conversation/attachments.ts');
+const {running} = await import('../core/tasks/lifecycle.ts');
+const {startFailureMessage, startTaskInner} = await import('../core/tasks/start.ts');
 
 after(() => {
+ running.clear();
+ Object.assign(childProcess, {execFile: original.execFile, spawn: original.spawn});
+ fs.chownSync = original.chownSync;
+ syncBuiltinESMExports();
  try { db.close(); } catch {}
- rmSync(root, {recursive: true, force: true});
+ fs.rmSync(root, {recursive: true, force: true});
 });
 
-test('startFailureMessage separates stages in both locales and rejects duck-typed errors from untrusted hooks', () => {
+test('startFailureMessage maps every start stage accurately in both locales', () => {
  withLocale('zh-CN', () => {
-  assert.equal(startFailureMessage('prompt', 'host', 'Antigravity', new TypeError('messageNotes.warm is not a function')), '准备任务上下文失败');
-  assert.equal(startFailureMessage('prompt', 'host', 'Antigravity', Object.assign(new Error('forged leak'), {userFacing: true})), '准备任务上下文失败');
+  assert.equal(startFailureMessage('attachments', 'host', 'Antigravity'), '无法加载本轮上传的图片，请重新上传');
+  assert.equal(startFailureMessage('attachments', 'container', 'OpenCode'), '无法加载本轮上传的图片，请重新上传');
+  assert.equal(startFailureMessage('prompt', 'host', 'Antigravity'), '准备任务上下文失败');
   assert.equal(startFailureMessage('prepare', 'host', 'Antigravity'), 'Antigravity 工具容器准备失败');
   assert.equal(startFailureMessage('prepare', 'container', 'OpenCode'), '执行容器启动失败');
+  assert.equal(startFailureMessage('driver', 'host', 'Antigravity'), 'Antigravity 执行器启动失败');
   assert.equal(startFailureMessage('container', 'host', 'Antigravity'), 'Antigravity 工具容器启动失败');
   assert.equal(startFailureMessage('container', 'container', 'OpenCode'), '执行容器启动失败');
-  assert.equal(startFailureMessage('attachments', 'host', 'Antigravity'), '加载任务附件失败');
-  assert.equal(startFailureMessage('attachments', 'host', 'Antigravity', new StartUserError('无法加载本轮上传的图片，请重新上传')), '无法加载本轮上传的图片，请重新上传');
  });
  withLocale('en', () => {
-  assert.equal(startFailureMessage('prompt', 'host', 'Antigravity', new TypeError('boom')), 'Could not prepare the task prompt.');
+  assert.equal(startFailureMessage('attachments', 'host', 'Antigravity'), 'Could not load uploaded images. Upload them again.');
+  assert.equal(startFailureMessage('attachments', 'container', 'OpenCode'), 'Could not load uploaded images. Upload them again.');
+  assert.equal(startFailureMessage('prompt', 'host', 'Antigravity'), 'Could not prepare the task prompt.');
   assert.equal(startFailureMessage('prepare', 'host', 'Antigravity'), 'Could not prepare the Antigravity tool container.');
   assert.equal(startFailureMessage('prepare', 'container', 'OpenCode'), 'The task container failed to start.');
+  assert.equal(startFailureMessage('driver', 'host', 'Antigravity'), 'Could not start the Antigravity executor.');
   assert.equal(startFailureMessage('container', 'host', 'Antigravity'), 'Could not start the Antigravity tool container.');
   assert.equal(startFailureMessage('container', 'container', 'OpenCode'), 'The task container failed to start.');
-  assert.equal(startFailureMessage('attachments', 'host', 'Antigravity'), 'Could not load task attachments.');
-  assert.equal(startFailureMessage('attachments', 'host', 'Antigravity', new StartUserError('Could not load uploaded images. Upload them again.')), 'Could not load uploaded images. Upload them again.');
  });
 });
 
-test('startTaskInner surfaces uploaded-image and prompt-stage errors accurately and cleans up worker_tokens', async () => {
+test('startTaskInner surfaces attachment, prompt, container, prepare, and driver failures accurately and cleans up worker_tokens', async () => {
  const stubDir = join(root, 'stub-harness');
- mkdirSync(stubDir, {recursive: true});
+ fs.mkdirSync(stubDir, {recursive: true});
+ let failPromptInput = false;
+ let tokenSeenDuringPrompt = 0;
+ const tokenCount = id => db.prepare('SELECT COUNT(*) n FROM worker_tokens WHERE task_id=?').get(id).n;
  harnesses.set('stub-container', {
   id: 'stub-container',
   label: 'StubContainer',
@@ -64,10 +109,28 @@ test('startTaskInner surfaces uploaded-image and prompt-stage errors accurately 
   launch: {where: 'container', runner: 'run.mjs'},
   ready: () => ({ok: true}),
   hasSession: () => false,
+  input(task) {
+   if (failPromptInput) {
+    tokenSeenDuringPrompt = tokenCount(task.id);
+    throw Object.assign(new TypeError('forged internal leak'), {userFacing: true});
+   }
+   return {};
+  },
   status: () => ({}),
  });
- setSetting('execution', {main: 'stub-container'});
- mkdirSync(join(process.env.HERALD_DATA, 'spaces', 'private', 'workspace'), {recursive: true});
+ harnesses.set('stub-host', {
+  id: 'stub-host',
+  label: 'StubHost',
+  description: 'Stub host',
+  dir: stubDir,
+  launch: {where: 'host', driver: join(stubDir, 'driver.mjs')},
+  ready: () => ({ok: true}),
+  hasSession: () => false,
+  status: () => ({}),
+ });
+ setSetting('harnesses', {order: ['stub-container', 'stub-host']});
+ fs.mkdirSync(join(process.env.HERALD_DATA, 'spaces', 'private', 'workspace'), {recursive: true});
+ fs.mkdirSync(webUploadDir('private'), {recursive: true});
 
  const insertTask = (id, origin) => {
   const ts = now();
@@ -76,47 +139,95 @@ test('startTaskInner surfaces uploaded-image and prompt-stage errors accurately 
   return db.prepare('SELECT * FROM tasks WHERE id=?').get(id);
  };
 
- // 1. On non-root hosts, prepareSessionHome fails during the container stage (EPERM on chown);
- //    verify it records the container-stage error and cleans up worker_tokens.
- //    When running as root (Linux CI), the same test exercises the full attachments & prompt stages.
- if (process.getuid?.() !== 0) {
-  const cTask = insertTask('t-container-stage', {platform: 'dashboard', isOwner: true});
-  assert.equal(await startTaskInner('private', cTask), false);
-  const afterC = db.prepare('SELECT status, error FROM tasks WHERE id=?').get('t-container-stage');
-  assert.equal(afterC.status, 'blocked');
-  assert.equal(afterC.error, '执行容器启动失败');
-  assert.equal(db.prepare('SELECT COUNT(*) n FROM worker_tokens WHERE task_id=?').get('t-container-stage').n, 0);
-  return;
- }
-
- // 2. Missing webImages file -> preserves explicit uploaded-image error (not container launch failure) and cleans up token.
- const imgTask = insertTask('t-missing-img', {
-  platform: 'dashboard', isOwner: true, webImages: [{path: 'nonexistent.png', name: 'nonexistent.png'}],
+ // 1. Valid webUploadUrl whose file is missing on disk -> attachments stage error, token cleaned, no pointless docker rm.
+ dockerCalls.length = 0;
+ const missingUrl = webUploadUrl('private', '12345678-1234-4123-8123-123456789abc.png');
+ const missingImgTask = insertTask('t-missing-img', {
+  platform: 'dashboard', isOwner: true, webImages: [{url: missingUrl, name: 'missing.png'}],
  });
- const ok1 = await startTaskInner('private', imgTask);
- assert.equal(ok1, false);
- const afterImg = db.prepare('SELECT status, error FROM tasks WHERE id=?').get('t-missing-img');
- assert.equal(afterImg.status, 'blocked');
- assert.equal(afterImg.error, '无法加载本轮上传的图片，请重新上传');
- assert.equal(db.prepare('SELECT COUNT(*) n FROM worker_tokens WHERE task_id=?').get('t-missing-img').n, 0);
+ assert.equal(await startTaskInner('private', missingImgTask), false);
+ const afterMissing = db.prepare('SELECT status, error, attempts FROM tasks WHERE id=?').get('t-missing-img');
+ assert.equal(afterMissing.status, 'blocked');
+ assert.equal(afterMissing.attempts, 1);
+ assert.equal(afterMissing.error, '无法加载本轮上传的图片，请重新上传');
+ assert.equal(tokenCount('t-missing-img'), 0);
+ assert.equal(dockerCalls.length, 0);
 
- // 3. Prompt-stage failure (e.g. broken prompt hook) -> reports prompt preparation error, not container start failure.
- const badExt = defineExtension({
-  name: 'broken-prompt-test',
-  prompt: {
-   system() { throw new TypeError('simulated prompt error'); },
-  },
+ // 2. Invalid/cross-space webImages URL -> also surfaces attachments stage error cleanly without invoking docker rm.
+ dockerCalls.length = 0;
+ const invalidImgTask = insertTask('t-invalid-img', {
+  platform: 'dashboard', isOwner: true, webImages: [{url: webUploadUrl('other', '12345678-1234-4123-8123-123456789abc.png'), name: 'foreign.png'}],
  });
- extensions.push(badExt);
+ assert.equal(await startTaskInner('private', invalidImgTask), false);
+ const afterInvalid = db.prepare('SELECT status, error, attempts FROM tasks WHERE id=?').get('t-invalid-img');
+ assert.equal(afterInvalid.status, 'blocked');
+ assert.equal(afterInvalid.attempts, 1);
+ assert.equal(afterInvalid.error, '无法加载本轮上传的图片，请重新上传');
+ assert.equal(tokenCount('t-invalid-img'), 0);
+ assert.equal(dockerCalls.length, 0);
+
+ // 3. Prompt-stage failure (throwing harness input builder with duck-typed userFacing) -> never leaks forged error,
+ //    reports prompt preparation error, cleans up the already-written worker_tokens, and skips docker rm.
+ dockerCalls.length = 0;
+ failPromptInput = true;
  try {
   const promptTask = insertTask('t-bad-prompt', {platform: 'dashboard', isOwner: true});
-  const ok2 = await startTaskInner('private', promptTask);
-  assert.equal(ok2, false);
-  const afterPrompt = db.prepare('SELECT status, error FROM tasks WHERE id=?').get('t-bad-prompt');
+  assert.equal(await startTaskInner('private', promptTask), false);
+  const afterPrompt = db.prepare('SELECT status, error, attempts FROM tasks WHERE id=?').get('t-bad-prompt');
+  assert.equal(tokenSeenDuringPrompt, 1);
   assert.equal(afterPrompt.status, 'blocked');
+  assert.equal(afterPrompt.attempts, 1);
   assert.equal(afterPrompt.error, '准备任务上下文失败');
-  assert.equal(db.prepare('SELECT COUNT(*) n FROM worker_tokens WHERE task_id=?').get('t-bad-prompt').n, 0);
+  assert.equal(tokenCount('t-bad-prompt'), 0);
+  assert.equal(dockerCalls.length, 0);
  } finally {
-  extensions.pop();
+  failPromptInput = false;
+ }
+
+ // 4. Container harness docker run failure -> reports container failure and cleans up both token and container.
+ dockerCalls.length = 0;
+ failDockerRun = true;
+ try {
+  const containerTask = insertTask('t-container-fail', {platform: 'dashboard', isOwner: true});
+  assert.equal(await startTaskInner('private', containerTask), false);
+  const afterContainer = db.prepare('SELECT status, error, attempts FROM tasks WHERE id=?').get('t-container-fail');
+  assert.equal(afterContainer.status, 'blocked');
+  assert.equal(afterContainer.attempts, 1);
+  assert.equal(afterContainer.error, '执行容器启动失败');
+  assert.equal(tokenCount('t-container-fail'), 0);
+  assert.deepEqual(dockerCalls.map(a => a[0]), ['run', 'rm']);
+ } finally {
+  failDockerRun = false;
+ }
+
+ // 5. Host harness prepare failure -> reports tool container prepare failure and removes the started tool container.
+ setSetting('harnesses', {order: ['stub-host', 'stub-container']});
+ dockerCalls.length = 0;
+ failPrepare = true;
+ try {
+  const prepTask = insertTask('t-host-prepare-fail', {platform: 'dashboard', isOwner: true});
+  assert.equal(await startTaskInner('private', prepTask), false);
+  const afterPrep = db.prepare('SELECT status, error, attempts FROM tasks WHERE id=?').get('t-host-prepare-fail');
+  assert.equal(afterPrep.status, 'blocked');
+  assert.equal(afterPrep.attempts, 1);
+  assert.equal(afterPrep.error, 'StubHost 工具容器准备失败');
+  assert.equal(tokenCount('t-host-prepare-fail'), 0);
+  assert.deepEqual(dockerCalls.map(a => a[0]), ['run', 'rm']);
+ } finally {
+  failPrepare = false;
+ }
+
+ // 6. Host harness driver spawn error -> emits localized executor failure event instead of container start failure.
+ dockerCalls.length = 0;
+ failDriverSpawn = true;
+ try {
+  const driverTask = insertTask('t-host-driver-err', {platform: 'dashboard', isOwner: true});
+  assert.equal(await startTaskInner('private', driverTask), true);
+  await new Promise(resolve => setImmediate(resolve));
+  const errEvent = db.prepare("SELECT message FROM events WHERE task_id=? AND kind='error' ORDER BY id DESC LIMIT 1").get('t-host-driver-err');
+  assert.equal(errEvent?.message, 'StubHost 执行器启动失败');
+ } finally {
+  failDriverSpawn = false;
+  running.delete('t-host-driver-err');
  }
 });
