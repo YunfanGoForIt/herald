@@ -5,7 +5,7 @@ import { useApp, canWrite } from '../context';
 import { formatTime, relativeTime } from '../format';
 import { useAsync } from '../hooks';
 import type { DocumentFull, DocumentRow } from '../types';
-import { Badge, Button, Card, Dialog, Empty, ErrorNote, Field, Loading, useBusy } from '../components/ui';
+import { Badge, Button, Card, Dialog, Empty, ErrorNote, Field, Loading, Skeleton, useBusy } from '../components/ui';
 import { PageHeader } from './PageHeader';
 import { brand } from '../brand';
 import { createTranslator } from '../i18n';
@@ -62,7 +62,19 @@ export default function Knowledge({ initialSpace }: { initialSpace?: string }) {
           </label>
         </div>
         {fallback.error && !state.documents && <ErrorNote>{fallback.error}</ErrorNote>}
-        {!state.documents && fallback.loading && <Loading />}
+        {!state.documents && fallback.loading && (
+          <div className="rows" role="status" aria-busy="true" aria-label={tr('loading')}>
+            {[0, 1, 2, 3].map(i => (
+              <div key={i} className="skeleton-row">
+                <div className="skeleton-row-main">
+                  <Skeleton width={`${42 + (i % 3) * 14}%`} height={15} />
+                  <Skeleton width={`${74 - (i % 2) * 12}%`} height={12} />
+                  <Skeleton width="34%" height={11} />
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
         {shown.length ? (
           <div className="rows">
             {shown.map(d => (
@@ -94,7 +106,7 @@ export default function Knowledge({ initialSpace }: { initialSpace?: string }) {
 
 function DocumentDialog({ id, onClose }: { id: string; onClose: () => void }) {
   const { state, spaceName } = useApp();
-  const { data: doc, error, reload } = useAsync(() => api.document(id), [id]);
+  const { data: doc, error, loading, reload } = useAsync(() => api.document(id), [id]);
   const [editing, setEditing] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
 
@@ -104,7 +116,20 @@ function DocumentDialog({ id, onClose }: { id: string; onClose: () => void }) {
   return (
     <Dialog title={doc?.title || tr('document')} onClose={onClose} wide>
       {error && <ErrorNote>{error}</ErrorNote>}
-      {!doc ? <Loading /> : (
+      {loading && !doc ? (
+        <div className="skeleton-stack" role="status" aria-busy="true" aria-label={tr('loading')}>
+          <div className="doc-meta">
+            <Skeleton width={68} height={22} radius={999} />
+            <Skeleton width={180} height={13} />
+          </div>
+          <Skeleton width="94%" height={14} />
+          <Skeleton width="88%" height={14} />
+          <Skeleton width="96%" height={14} />
+          <Skeleton width="72%" height={14} />
+          <Skeleton width="90%" height={14} />
+          <Skeleton width="60%" height={14} />
+        </div>
+      ) : doc ? (
         <>
           <div className="doc-meta">
             <Badge>{spaceName(doc.space_id)}</Badge>
@@ -117,7 +142,7 @@ function DocumentDialog({ id, onClose }: { id: string; onClose: () => void }) {
           {showHistory && <DocumentHistory doc={doc} onRestored={reload} />}
           <article className="doc-body">{doc.body}</article>
         </>
-      )}
+      ) : null}
     </Dialog>
   );
 }

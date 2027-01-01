@@ -6,6 +6,7 @@ export default {
   mode: ['Mode', '方式'],
   cancel: ['Cancel', '取消'],
   submit: ['Submit', '提交'],
+  loading: ['Loading…', '正在读取…'],
   retry: ['Retry', '重试'],
   refresh: ['Refresh', '刷新'],
   completed: ['Completed', '已完成'],
