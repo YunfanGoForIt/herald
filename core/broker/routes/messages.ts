@@ -3,10 +3,10 @@ import {t as tr, translate, localeForOrigin} from '../../i18n/server.ts';
 // Broker routes — Talking to people: the inbox, messages (with the disclosure check), images, follow-up wakes.
 // Registered by messagesRoutes: POST /inbox, /schedule (a follow-up wake), /send (send_message: to the chat, another
 // group, the owner, or a CLI requester's terminal), /image (read an image from the task's container for the model).
-import {db, credential, event, now} from '../../store.ts';
+import {db, credential, event, getSpace, hash, listSpaces, now} from '../../store.ts';
 import type {RichMessage} from '../../channel.ts';
 import {channelIds,channelOf} from '../../channel.ts';
-import {inbox, enqueue, outboundProblems, stripMarker, isOwnerDestination, bigramSet, overlapShare, taintOf, canContinueChat, currentChatBranch} from '../../conversation/collab.ts';
+import {inbox, enqueue, outboundProblems, stripMarker, isOwnerDestination, bigramSet, overlapShare, taintOf, canContinueChat, currentChatBranch, registerChat} from '../../conversation/collab.ts';
 import {ownerInbox,ownerInboxVia} from '../desk.ts';
 import {exec} from '../../tasks/scheduler.ts';
 import {attachmentsFor,resolveAttachments} from '../../container/files.ts';
@@ -95,21 +95,166 @@ export function resolveReplyTarget(appId:string,chatId:string,rawReplyTo:unknown
  return {messageId:id,threadId:row?.thread_id?String(row.thread_id):null};
 }
 
-// Another group the bot is a member of. Returns {target} or {error: reply already sent}.
-function otherChatTarget(w:any,b:any,reply:any):{target?:any,error?:any}{
+const CHAT_ID_RE=/^[A-Za-z0-9._-]{1,128}$/;
+const isValidChatId=(id:string)=>CHAT_ID_RE.test(id)&&!id.includes('..');
+const MAX_RESOLVE_PROBES_PER_TASK=8;
+const MAX_TASK_PROBE_CACHE=2000;
+const NEGATIVE_RESOLVE_TTL_MS=60_000;
+const MAX_NEGATIVE_CACHE=4000;
+const RESOLVE_TIMEOUT_MS=8_000;
+const RESOLVE_CONCURRENCY=3;
+const taskResolveProbes=new Map<string,number>();
+const negativeResolveCache=new Map<string,number>();
+const inFlightResolves=new Map<string,Promise<{member:boolean;name?:string}|null>>();
+
+function bumpTaskResolveProbes(taskId:string,nextCount:number){
+ taskResolveProbes.delete(taskId);
+ taskResolveProbes.set(taskId,nextCount);
+ while(taskResolveProbes.size>MAX_TASK_PROBE_CACHE){
+  const oldest=taskResolveProbes.keys().next().value;
+  if(oldest===undefined)break;
+  taskResolveProbes.delete(oldest);
+ }
+}
+function setNegativeResolveCache(key:string,expiresAt:number){
+ const nowMs=Date.now();
+ negativeResolveCache.delete(key);
+ if(negativeResolveCache.size>=MAX_NEGATIVE_CACHE){
+  for(const [k,exp] of negativeResolveCache){
+   if(exp<=nowMs)negativeResolveCache.delete(k);
+  }
+ }
+ while(negativeResolveCache.size>=MAX_NEGATIVE_CACHE){
+  const oldest=negativeResolveCache.keys().next().value;
+  if(oldest===undefined)break;
+  negativeResolveCache.delete(oldest);
+ }
+ negativeResolveCache.set(key,expiresAt);
+}
+function credRevision(spaceId:string,platform:string){
+ const row:any=db.prepare('SELECT value FROM credentials WHERE space_id=? AND kind=?').get(spaceId,platform);
+ return hash(String(row?.value??''));
+}
+function withResolveTimeout<T>(p:Promise<T>):Promise<T>{
+ return new Promise<T>((resolve,reject)=>{
+  const t=setTimeout(()=>reject(new Error('resolveChat timeout')),RESOLVE_TIMEOUT_MS);
+  t.unref?.();
+  p.then(v=>{clearTimeout(t);resolve(v);},e=>{clearTimeout(t);reject(e);});
+ });
+}
+function probeResolveChat(
+ key:string,
+ ch:NonNullable<ReturnType<typeof channelOf>>,
+ cfg:any,
+ spaceId:string,
+ chatId:string,
+):Promise<{member:boolean;name?:string}|null>{
+ const existing=inFlightResolves.get(key);
+ if(existing)return existing;
+ const p=withResolveTimeout(Promise.resolve().then(()=>ch.resolveChat!(cfg,spaceId,chatId)))
+  .catch(()=>null)
+  .finally(()=>{
+   if(inFlightResolves.get(key)===p)inFlightResolves.delete(key);
+  });
+ inFlightResolves.set(key,p);
+ return p;
+}
+
+// Another group the bot is a member of. Returns {target, worker} or {error: reply already sent}.
+async function otherChatTarget(req:any,w:any,b:any,reply:any):Promise<{target?:any,worker?:any,error?:any}>{
  const why=can(w.task,'message.otherChat');
  if(why)return {error:reply.code(403).send({error:why})};
  // Historic messages are not evidence of current membership. Only dispatch
  // to a unique, enabled group connection in the caller's permitted scope.
  const web=JSON.parse(w.task.origin).platform==='web';
- const rows=db.prepare("SELECT app_id,space_id,chat_id FROM chats WHERE chat_id=? AND kind='group' AND member=1").all(b.chatId);
+ const chatId=String(b.chatId||'').trim();
+ const rows=db.prepare("SELECT app_id,space_id,chat_id FROM chats WHERE chat_id=? AND kind='group' AND member=1").all(chatId);
  if(web && rows.length && rows.every(r=>r.space_id!==w.space_id))return {error:reply.code(403).send({error:tr("Web tasks can send messages only to groups in the current workspace.", "网页任务只能向当前空间的群发送消息")})};
- const targets=[];
+ const targets:any[]=[];
  for(const row of rows){
   if(web && row.space_id!==w.space_id)continue;
   for(const platform of channelIds()){
    const cfg=credential(String(row.space_id),platform);
    if(cfg?.enabled && cfg.appId && cfg.appId===row.app_id)targets.push({chat:row,platform,cfg});
+  }
+ }
+ // On cache miss (e.g. newly joined group when event push is active and polling is off), probe enabled channels that support resolveChat.
+ if(!targets.length && isValidChatId(chatId)){
+  const used=taskResolveProbes.get(w.task_id)||0;
+  if(used<MAX_RESOLVE_PROBES_PER_TASK){
+   const allowedSpaces=(web||w.space_id!=='private')
+    ?[w.space_id]
+    :listSpaces().map((s:any)=>String(s.id)).sort();
+   type ProbeCandidate={
+    spaceId:string;
+    platform:string;
+    ch:NonNullable<ReturnType<typeof channelOf>>;
+    cfg:any;
+    cacheKey:string;
+    revBefore:string;
+   };
+   const candidates:ProbeCandidate[]=[];
+   const nowMs=Date.now();
+   for(const spaceId of allowedSpaces){
+    const sp=getSpace(spaceId);
+    if(!sp)continue;
+    for(const platform of channelIds()){
+     if(!sp.connectors.includes(platform))continue;
+     const ch=channelOf(platform);
+     if(!ch?.resolveChat)continue;
+     const cfg=credential(spaceId,platform);
+     if(!cfg?.enabled || !cfg.appId)continue;
+     const cacheKey=`${spaceId}\0${platform}\0${cfg.appId}\0${chatId}`;
+     const negUntil=negativeResolveCache.get(cacheKey)||0;
+     if(negUntil>nowMs)continue;
+     if(negUntil)negativeResolveCache.delete(cacheKey);
+     // Never probe or overwrite a chat already bound as p2p or owned by another space on this app.
+     const existingBefore:any=db.prepare('SELECT space_id,kind FROM chats WHERE app_id=? AND chat_id=?').get(cfg.appId,chatId);
+     if(existingBefore && (existingBefore.kind==='p2p' || existingBefore.space_id!==spaceId))continue;
+     candidates.push({spaceId,platform,ch,cfg,cacheKey,revBefore:credRevision(spaceId,platform)});
+    }
+   }
+   if(candidates.length){
+    bumpTaskResolveProbes(w.task_id,used+1);
+    const results=new Array<{member:boolean;name?:string}|null>(candidates.length).fill(null);
+    let nextIdx=0;
+    const concurrency=Math.min(RESOLVE_CONCURRENCY,candidates.length);
+    await Promise.all(Array.from({length:concurrency},async()=>{
+     while(true){
+      const idx=nextIdx++;
+      if(idx>=candidates.length)return;
+      const c=candidates[idx];
+      results[idx]=await probeResolveChat(c.cacheKey,c.ch,c.cfg,c.spaceId,chatId);
+     }
+    }));
+    // Re-authenticate and reload the live task row after awaiting external I/O so status, grants and taint stay fresh.
+    w=worker(req);
+    const sendDeniedAfter=can(w.task,'message.send');
+    if(sendDeniedAfter)return {error:reply.code(403).send({error:sendDeniedAfter})};
+    const otherDeniedAfter=can(w.task,'message.otherChat');
+    if(otherDeniedAfter)return {error:reply.code(403).send({error:otherDeniedAfter})};
+    const freshWeb=JSON.parse(w.task.origin).platform==='web';
+    for(let i=0;i<candidates.length;i++){
+     const c=candidates[i];
+     const res=results[i];
+     if(freshWeb && c.spaceId!==w.space_id)continue;
+     if(!getSpace(c.spaceId)?.connectors.includes(c.platform))continue;
+     if(credRevision(c.spaceId,c.platform)!==c.revBefore)continue;
+     const liveCfg=credential(c.spaceId,c.platform);
+     if(!liveCfg?.enabled || liveCfg.appId!==c.cfg.appId)continue;
+     const existingAfter:any=db.prepare('SELECT space_id,kind FROM chats WHERE app_id=? AND chat_id=?').get(c.cfg.appId,chatId);
+     if(existingAfter && (existingAfter.kind==='p2p' || existingAfter.space_id!==c.spaceId))continue;
+     if(!res || typeof res.member!=='boolean')continue;
+     if(!res.member){
+      setNegativeResolveCache(c.cacheKey,Date.now()+NEGATIVE_RESOLVE_TTL_MS);
+      continue;
+     }
+     negativeResolveCache.delete(c.cacheKey);
+     const name=typeof res.name==='string'&&res.name.trim()?res.name.trim().slice(0,200):undefined;
+     registerChat(c.cfg.appId,c.spaceId,chatId,{kind:'group',member:1,...(name?{name}:{})});
+     targets.push({chat:{app_id:c.cfg.appId,space_id:c.spaceId,chat_id:chatId},platform:c.platform,cfg:liveCfg});
+    }
+   }
   }
  }
  if(!targets.length)return {error:reply.code(404).send({error:tr("No group with verified membership. Refresh the group list first.", "没有找到已确认成员身份的群，请先刷新群列表")})};
@@ -118,18 +263,19 @@ function otherChatTarget(w:any,b:any,reply:any):{target?:any,error?:any}{
  const globalGroup=!!channelOf(platform)?.globalGroups&&globalGroupAllowed(String(chat.space_id),platform,cfg,String(chat.chat_id));
  const resolvedReply=b.replyTo?resolveReplyTarget(cfg.appId,String(chat.chat_id),b.replyTo):{messageId:null,threadId:null};
  if(resolvedReply.error)return {error:reply.code(400).send({error:resolvedReply.error})};
- return {target:{platform,configSpace:chat.space_id,appId:cfg.appId,chatId:chat.chat_id,messageId:resolvedReply.messageId,threadId:resolvedReply.threadId,isPrivate:false,globalGroup}};
+ return {target:{platform,configSpace:chat.space_id,appId:cfg.appId,chatId:chat.chat_id,messageId:resolvedReply.messageId,threadId:resolvedReply.threadId,isPrivate:false,globalGroup},worker:w};
 }
 
 // POST /send (send_message).
 const SEND_AHEAD_MAX_MS=14*86400e3;
-function sendMessage(req:any,reply:any){
- const w=worker(req),b=req.body||{};
+async function sendMessage(req:any,reply:any){
+ let w=worker(req);
+ const b=req.body||{};
  const sendDenied=can(w.task,'message.send');
  if(sendDenied)return reply.code(403).send({error:sendDenied});
  const text=String(b.text||'').trim().slice(0,MESSAGE_MAX);
  // Resolve target before validating attachments so oversized files (e.g. >5MB QQ, >30MB general) turn into expiring links.
- const origin=JSON.parse(w.task.origin);
+ let origin=JSON.parse(w.task.origin);
  if(origin.cli){
   let cliFiles:any[]=[];
   try{cliFiles=attachmentsFor(w.task,b.files);}catch(e:any){return reply.code(400).send({error:e.message});}
@@ -143,8 +289,10 @@ function sendMessage(req:any,reply:any){
   if(!t)return reply.code(b.via?400:409).send({error:b.via?tr("The {first} bot cannot message the owner privately. Set via to a company space ID or name.", "没有能私信本人的「{first}」机器人：via 用公司空间 id 或名称", {first: String(b.via).slice(0,40)}):tr("No private chat is available for the owner.", "没有可用的本人私聊入口")});
   target=t;
  }else if(b.chatId&&b.chatId!==origin.chatId){
-  const other=otherChatTarget(w,b,reply);
+  const other=await otherChatTarget(req,w,b,reply);
   if(other.error)return other.error;
+  w=other.worker;
+  origin=JSON.parse(w.task.origin);
   target=other.target;
  }else if(!origin.chatId)return reply.code(400).send({error:tr("Dashboard tasks require chatId or to=owner.", "看板任务没有聊天来源；请指定 chatId 或 to=owner")});
  else if(b.replyTo){
@@ -208,7 +356,7 @@ function sendMessage(req:any,reply:any){
   body=(body?body+'\n\n':'')+translate(locale, "📎 Large attachments are available for 48 hours:\n{first}", "📎 以下附件超过聊天上限，已生成 48 小时下载链接：\n{first}", {first: links.join('\n')});
  }
  const outgoing=question?translate(locale, "{AGENT} has a question about “{second}”:\n{text}\n\nReply directly to this message to continue.", "{AGENT} 想确认（{second}）：\n{text}\n\n直接回复本条即可，我会接着做。", {AGENT, second: w.task.title.slice(0,QUESTION_TITLE_MAX), text}):body;
- const {rich, droppedButtons} = cardOf(b.card, body);
+ const {rich, droppedButtons} = cardOf(b.card, body, target.platform);
  const warning = droppedButtons.length
   ? tr("Removed {length} buttons that could trigger approvals or commands ({second}). Use the approval flow for decisions. Avoid approval words and slash commands in other buttons.", "已自动移除 {length} 个可能触发审批或命令的按钮（{second}）；如需让对方批准请走对应审批流程，普通选项请使用不含审批词或斜杠命令的文案。", {length: droppedButtons.length, second: droppedButtons.join('、')})
   : undefined;
@@ -277,7 +425,7 @@ async function readImage(req:any,reply:any){
 // text elsewhere, with the reply options appended). Buttons reply as the reader.
 const CARD_TONES=['info','decide','done','fail','warn'];
 const unsafeButton=(l:string)=>l.trim().startsWith('/')||decidesApproval(l);
-function cardOf(c:any,body:string):{rich?:RichMessage,droppedButtons:string[]}{
+function cardOf(c:any,body:string,platform?:string):{rich?:RichMessage,droppedButtons:string[]}{
  if(!c||typeof c!=='object')return {droppedButtons:[]};
  const str=(x:any,n:number)=>typeof x==='string'&&x.trim()?x.trim().slice(0,n):undefined;
  const title=str(c.title,60);
@@ -293,6 +441,8 @@ function cardOf(c:any,body:string):{rich?:RichMessage,droppedButtons:string[]}{
  const fields=list(c.fields).map((f:any)=>({label:str(f?.label,20)||'',value:str(f?.value,200)||''})).filter((f:any)=>f.label&&f.value).slice(0,12);
  // A title alone adds chrome to a message the recipient can already read.
  if(!buttons.length && !links.length && !fields.length && !str(c.headline,120))return {droppedButtons};
+ const features=platform?channelOf(platform)?.cards:undefined;
+ const supportsLayout=!features||features.includes('buttonLayout');
  return {
   droppedButtons,
   rich:{
@@ -304,6 +454,7 @@ function cardOf(c:any,body:string):{rich?:RichMessage,droppedButtons:string[]}{
    // A tap sends exactly the words on the button (nothing hidden behind a harmless label), and never an approval or a
    // command: a model-made card must not be a way to make the owner approve something unseen.
    buttons,
+   buttonLayout:supportsLayout&&(c.buttonLayout==='row'||c.buttonLayout==='column')?c.buttonLayout:undefined,
    supersedeKey:typeof c.supersedeKey==='string' && c.supersedeKey.length<=80 ? c.supersedeKey.trim() || undefined : undefined,
   },
  };

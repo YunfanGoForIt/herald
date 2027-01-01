@@ -34,3 +34,10 @@ Herald 是一套自托管的智能体平台：聊天渠道（飞书、QQ、微�
 - [HTTP 客户端](client.md)
 - [受限连接](connections.md)
 - [任务事件](task-events.md)
+
+## 项目
+
+- [参与贡献](../CONTRIBUTING.zh-CN.md)
+- [更新日志](../CHANGELOG.zh-CN.md)
+- [安全策略](../SECURITY.md)
+- [行为准则](../CODE_OF_CONDUCT.md)

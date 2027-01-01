@@ -39,6 +39,19 @@ import {INPUT_FILE, TASK_LABEL, driverExited, watchContainer, writeTaskInput} fr
 import {freshenColdSession, prepareSessionHome} from './session-home.ts';
 import {depCacheArgs} from './dep-cache.ts';
 const START_COOLDOWN_MS=30000;
+export type StartStage = 'container' | 'attachments' | 'prompt' | 'prepare' | 'driver';
+
+/** Map an internal startTask failure stage to an accurate, safe user-facing message. */
+export function startFailureMessage(stage: StartStage, where: 'host' | 'container', label: string): string {
+ if (stage === 'attachments') return tr('Could not load uploaded images. Upload them again.', '无法加载本轮上传的图片，请重新上传');
+ if (stage === 'prompt') return tr('Could not prepare the task prompt.', '准备任务上下文失败');
+ if (stage === 'prepare' && where === 'host') return tr('Could not prepare the {label} tool container.', '{label} 工具容器准备失败', {label});
+ if (stage === 'driver') return tr('Could not start the {label} executor.', '{label} 执行器启动失败', {label});
+ return where === 'host'
+  ? tr('Could not start the {label} tool container.', '{label} 工具容器启动失败', {label})
+  : tr('The task container failed to start.', '执行容器启动失败');
+}
+
 export function deploymentPrompt(task:import('../extension-types.ts').PromptTask,scoped:boolean,guest:boolean) {
  if (scoped) return {extensionTurn:'',persona:'',extensionSystem:'',extensionPrivacy:'',guestBase:''};
  return {
@@ -116,10 +129,11 @@ async function startLocalized(space:string,t:any,locale:import('../i18n/shared.t
  // The library a task sees: a webhook's task only the shared scope (access/hook.ts).
  const libraryAs=readSpace(t);
  // A start that fails part-way leaves no container, token or 'running' row behind (and never overrides a cancel).
+ let containerStarted=false;
  const discard=async()=>{
   clearTimeout(cliTimer);
   releaseSkills(t.id,attempt);
-  await exec('docker',['rm','-f',name]).catch(()=>{});
+  if(containerStarted)await exec('docker',['rm','-f',name]).catch(()=>{});
   db.prepare('DELETE FROM worker_tokens WHERE token=?').run(hash(token));
  };
  const abandon=async(error:string)=>{
@@ -128,7 +142,7 @@ async function startLocalized(space:string,t:any,locale:import('../i18n/shared.t
   event('blocked',error,space,t.id);
   return false;
  };
- let home='',forkFrom:string|null=null,input:any,args:string[]=[];
+ let home='',forkFrom:string|null=null,input:any,args:string[]=[],stage:StartStage='container';
  try{
   ({home,forkFrom}=prepareSessionHome(space,sessionKey,h,sessionScope));
   const guest=space==='guest';
@@ -202,6 +216,7 @@ async function startLocalized(space:string,t:any,locale:import('../i18n/shared.t
   if(h.launch.where==='host'){
    args.push('-d','--entrypoint','sleep',WORKER_IMAGE,'infinity');
    if(leaseValid && !leaseValid())throw Error('Launch lease expired');
+   containerStarted=true;
    await exec('docker',args);
   }
   else {
@@ -220,11 +235,14 @@ async function startLocalized(space:string,t:any,locale:import('../i18n/shared.t
    origin.executorAuto?t.execution_tried??null:null,attempt,deadline,now(),now(),now(),t.id,t.attempts);
   if(!claimed.changes){await discard();return false;}
   if(deadline!==null)cliTimer=armCliLimit(t.id,space,attempt,deadline);
+  stage='prompt';
   if(!origin.connectionGrantId&&!t.attempts&&t.mode!=='distill')noticeSiblings(t,origin);
+  stage='attachments';
   const images=await preloadAttachments(t,origin,home).catch(error=>{
-   if(origin.webImages?.length)throw new Error(tr('Could not load uploaded images. Upload them again.','无法加载本轮上传的图片，请重新上传'),{cause:error});
+   if(origin.webImages?.length)throw error;
    return [] as string[];
   });
+  stage='prompt';
   const knowledge=kbOverview(libraryAs).filter((d:any)=>d.space_id!=='private'||privateLibrary);
   const ctx=origin.chatId&&!origin.isPrivate?chatContext(origin.appId,origin.chatId,t.created):null;
   const chat=chatOf(t,origin,guest,ctx);
@@ -279,17 +297,21 @@ async function startLocalized(space:string,t:any,locale:import('../i18n/shared.t
   };
   noteSessionRun(sessionKey,{model:input.model,effort:input.effort,role:input.role,harness:executor,profileId:pick.profile?.id??null,providerId:pick.profile?.provider??null});
   // A host harness uses the container only as its shell: prepare /session in it before the driver starts.
-  if(h.launch.where==='host')await new Promise<void>((resolve,reject)=>{
-   const prep=spawn('docker',['exec','-i',name,'node','/opt/worker/prepare.mjs'],{stdio:['pipe','ignore','pipe']});
-   prep.stdin.end(JSON.stringify(input));
-   prep.on('error',reject);
-   prep.on('close',code=>code===0?resolve():reject(new Error(tr('Could not prepare the Claude workspace.','Claude 工作目录准备失败'))));
-  });
+  if(h.launch.where==='host'){
+   stage='prepare';
+   await new Promise<void>((resolve,reject)=>{
+    const prep=spawn('docker',['exec','-i',name,'node','/opt/worker/prepare.mjs'],{stdio:['pipe','ignore','pipe']});
+    prep.stdin.end(JSON.stringify(input));
+    prep.on('error',reject);
+    prep.on('close',code=>code===0?resolve():reject(new Error(tr('Could not prepare the {label} workspace.','{label} 工作目录准备失败',{label:h.label}))));
+   });
+  }
   // Membership may have changed during attachment loading or container setup.
   if(!admitted()){await discard();return false;}
+  stage='container';
  }catch(e:any){
-  console.error('[startTask]',t.id,String(e?.message||e).slice(0,300));
-  return abandon(h.launch.where==='host'?tr('Could not prepare the {label} tool container.','{label} 工具容器准备失败',{label:h.label}):tr('The task container failed to start.','执行容器启动失败'));
+  console.error('[startTask]',stage,t.id,String(e?.message||e).slice(0,300));
+  return abandon(startFailureMessage(stage,h.launch.where,h.label));
  }
  // Cancelled or paused while the container was being prepared.
  if((db.prepare('SELECT status FROM tasks WHERE id=?').get(t.id) as any)?.status!=='running'){await discard();return false;}
@@ -297,11 +319,12 @@ async function startLocalized(space:string,t:any,locale:import('../i18n/shared.t
   try{
    writeTaskInput(home,input);
    if(leaseValid && !leaseValid())throw Error('Launch lease expired');
+   containerStarted=true;
    await exec('docker',args);
   }catch(e:any){
-   console.error('[startTask]',t.id,String(e?.message||e).slice(0,300));
+   console.error('[startTask]','container',t.id,String(e?.message||e).slice(0,300));
    rmSync(join(home,INPUT_FILE),{force:true});
-   return abandon(tr('The task container failed to start.','执行容器启动失败'));
+   return abandon(startFailureMessage('container','container',h.label));
   }
   const w=watchContainer(name,{executor,taskId:t.id,attempt,sessionKey,space,background:t.mode==='distill'});
   w.cliTimer=cliTimer;
@@ -327,7 +350,7 @@ async function startLocalized(space:string,t:any,locale:import('../i18n/shared.t
  const keepTail=(b:any)=>{tail=(tail+b.toString()).slice(-TAIL_CHARS);};
  p.stdout.on('data',keepTail);
  p.stderr.on('data',keepTail);
- p.on('error',()=>event('error',tr('The task container failed to start.','执行容器启动失败'),space,t.id));
+ p.on('error',()=>event('error',withLocale(locale,()=>startFailureMessage('driver','host',h.label)),space,t.id));
  p.cliTimer=cliTimer;
  p.on('close',(code:any)=>driverExited(t.id,space,p,code,tail.replaceAll(token,'[redacted]')));
  p.stdin.end(JSON.stringify(input));

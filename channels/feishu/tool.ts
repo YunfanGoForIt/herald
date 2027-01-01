@@ -5,7 +5,7 @@
 import {t as tr} from '../../core/sdk.ts';
 import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {db, root, credential, getSetting, sessionHome, attachmentsFor, readFileIn, taskRoots, AGENT, OWNER, profile, authorizedWork, ownerReleased, ownerAlias, taint, must} from '../../core/sdk.ts';
+import {db, root, credential, event, getSetting, sessionHome, attachmentsFor, readFileIn, taskRoots, AGENT, OWNER, IS_TEAM, profile, authorizedWork, requestSource, ownerPrivateSeat, ownerReleased, ownerAlias, taint, must, currentChannelRecipient, teamPolicy, actorForUserId, requireSpaceAccess} from '../../core/sdk.ts';
 import {isP2P} from './feishu.ts';
 import {larkDownload} from './lark.ts';
 import {runLark} from './lark.ts';
@@ -92,15 +92,21 @@ function compactLark(r: any) {
 }
 const safeName = (s: string) => s.replace(/[^\w.\-\u4e00-\u9fa5]/g, '_');
 
-/** Download commands keep only the file name of --output (the CLI saves into its own folder). Edits `dlArgs` in place. */
-function keepOutputName(dlArgs: string[]) {
- const i = dlArgs.findIndex((x: string) => x === '--output' || x.startsWith('--output='));
- if (i < 0) return;
- const inline = dlArgs[i].includes('=');
- const v = inline ? dlArgs[i].split('=').slice(1).join('=') : dlArgs[i + 1] || '';
- dlArgs.splice(i, inline ? 1 : 2);
- const name = safeName(String(v).split('/').pop() ?? '');
- if (name && name !== '.' && name !== '..') dlArgs.push('--output', name);
+/** Download commands keep only the file name of every --output (the CLI saves into its own folder). Edits `dlArgs` in place. */
+export function keepOutputName(dlArgs: string[]) {
+ const out: string[] = [];
+ for (let i = 0; i < dlArgs.length; i++) {
+  const a = dlArgs[i];
+  if (a === '--output' || a.startsWith('--output=')) {
+   const inline = a.includes('=');
+   const v = inline ? a.slice('--output='.length) : (i + 1 < dlArgs.length ? String(dlArgs[++i] || '') : '');
+   const name = safeName(String(v).split(/[\\/]/).pop() ?? '');
+   if (name && name !== '.' && name !== '..') out.push('--output', name);
+   continue;
+  }
+  out.push(a);
+ }
+ dlArgs.splice(0, dlArgs.length, ...out);
 }
 /** Local files named by --file / --file=… / @/path: rewritten to staged copies' names in `dlArgs`; returns what to stage. */
 function localInputs(task: any, dlArgs: string[]) {
@@ -163,6 +169,268 @@ export function argProblem(x: string, released: boolean, download: boolean, inpu
  return '';
 }
 const MAX_ARGS = 80, MAX_ARG_CHARS = 200000;
+
+const RESOURCE_DOWNLOAD_FLAGS = new Set(['--message-id', '--file-key', '--type', '--output']);
+const FEISHU_MESSAGE_ID_RE = /^om_[A-Za-z0-9_-]{1,128}$/;
+const FEISHU_FILE_KEY_RE = /^[A-Za-z0-9_-]{1,256}$/;
+const FEISHU_RESOURCE_TYPE_RE = /^[A-Za-z0-9_-]{1,32}$/;
+
+/**
+ * Strictly parses `im +messages-resources-download` arguments and returns the single validated `--message-id`,
+ * or `null` if repeated/missing/unknown/malformed flags or `--` appear (prevents last-flag-wins flag smuggling).
+ */
+export function parseResourceDownloadMessageId(args: string[]): string | null {
+ if (args[0] !== 'im' || args[1] !== '+messages-resources-download') return null;
+ const seen = new Set<string>();
+ let messageId: string | null = null;
+ let fileKey: string | null = null;
+ for (let i = 2; i < args.length; i++) {
+  const a = args[i];
+  if (!a || a === '--' || !a.startsWith('--')) return null;
+  const eq = a.indexOf('=');
+  const flag = eq >= 0 ? a.slice(0, eq) : a;
+  if (!RESOURCE_DOWNLOAD_FLAGS.has(flag) || seen.has(flag)) return null;
+  seen.add(flag);
+  let val: string;
+  if (eq >= 0) {
+   val = a.slice(eq + 1);
+  } else {
+   if (i + 1 >= args.length) return null;
+   val = String(args[++i] ?? '');
+  }
+  if (!val || val.startsWith('-')) return null;
+  if (flag === '--message-id') {
+   if (!FEISHU_MESSAGE_ID_RE.test(val)) return null;
+   messageId = val;
+  } else if (flag === '--file-key') {
+   if (!FEISHU_FILE_KEY_RE.test(val)) return null;
+   fileKey = val;
+  } else if (flag === '--type') {
+   if (!FEISHU_RESOURCE_TYPE_RE.test(val)) return null;
+  } else if (flag === '--output') {
+   if (/[\x00-\x1f\x7f/\\]/.test(val) || val === '.' || val === '..') return null;
+  }
+ }
+ return messageId && fileKey ? messageId : null;
+}
+
+const USER_SCOPE_ERROR_CODES = new Set([99991672, 99991679, 99991668, 99991677]);
+const DENIED_ACCESS_CODE_RE = /\b(?:230002|230027)\b/;
+const USER_SCOPE_ERROR_RE = /\b(?:missing_scope|get_as_user|99991672|99991679|99991668|99991677|user_access_token|no user(?:\s+(?:token|login|session|auth|logged\s+in))?|not logged in)\b|im:message\.[\w.:-]*get_as_user/i;
+
+function numericErrorCode(v: unknown): number | null {
+ if (typeof v === 'number' && Number.isInteger(v)) return v;
+ if (typeof v === 'string' && /^\d+$/.test(v.trim())) return Number(v.trim());
+ return null;
+}
+
+/** Returns true only when larkDownload failed due to missing user OAuth scope or missing/expired user token. */
+export function isUserScopeDownloadError(r: any): boolean {
+ if (!r || r.ok) return false;
+ const codes = [numericErrorCode(r.error?.code), numericErrorCode(r.code)].filter((c): c is number => c !== null);
+ if (codes.some(c => USER_SCOPE_ERROR_CODES.has(c))) return true;
+ // Explicit Feishu OpenAPI error code (e.g. 230002 not in chat, 230027 no permission, 230011 not found) must not fall back.
+ if (codes.some(c => c >= 10000)) return false;
+ const parts: string[] = [];
+ if (typeof r.error === 'string') {
+  parts.push(r.error);
+ } else if (r.error && typeof r.error === 'object') {
+  for (const k of ['type', 'code', 'message', 'msg', 'detail', 'hint', 'reason']) {
+   const v = r.error[k];
+   if (typeof v === 'string' || typeof v === 'number') parts.push(String(v));
+  }
+ }
+ for (const k of ['msg', 'message', 'diagnostic', 'stderr']) {
+  if (typeof r[k] === 'string' && r[k]) parts.push(r[k]);
+ }
+ // Only inspect raw non-JSON stdout when no structured error or stderr diagnostic is present.
+ if (!parts.length && typeof r.output === 'string' && r.output) {
+  parts.push(r.output);
+ }
+ const text = parts.join('\n').slice(0, 4000);
+ if (!text || DENIED_ACCESS_CODE_RE.test(text)) return false;
+ return USER_SCOPE_ERROR_RE.test(text);
+}
+
+function parseOrigin(raw: any): any | null {
+ if (raw && typeof raw === 'object') return raw;
+ if (typeof raw !== 'string') return {};
+ try {
+  const parsed = JSON.parse(raw || '{}');
+  return parsed && typeof parsed === 'object' ? parsed : null;
+ } catch {
+  return null;
+ }
+}
+
+function isActiveFeishuSupervisor(space: string, appId: string): boolean {
+ if (!space || !appId) return false;
+ const sup = getSetting('supervisor');
+ return Boolean(sup && sup.spaceId === space && sup.kind === 'feishu' && sup.appId === appId);
+}
+
+/**
+ * Only `im +messages-resources-download` may fall back from `--as user` to `--as bot` when the
+ * owner's user OAuth token lacks `im:message.group_msg:get_as_user`:
+ * - Overheard tasks (`requestSource === 'overheard'`) are always rejected.
+ * - Target `lspace` must have an enabled Feishu credential matching `appId`.
+ * - Owner private seat (1:1 DM, dashboard, owner CLI) is allowed, except if the message is recorded
+ *   locally as `handled='denied'`, `[已撤回]`, or another person's `p2p` DM.
+ * - Group chat tasks are strictly bound to Feishu, the same app, the same space (or a non-team
+ *   `globalGroup` whose `configSpace === lspace` with an active matching supervisor setting),
+ *   the same active group (`c.kind='group'`, `c.member=1`), and a non-denied, non-retracted message
+ *   with a single validated `--message-id` and `--file-key`.
+ */
+export function canFallbackResourceDownloadToBot(
+ args: string[],
+ appId: string,
+ w: {space_id: string; task: any},
+ lspace: string,
+): boolean {
+ if (!appId || !w?.task || !lspace) return false;
+ if (requestSource(w.task) === 'overheard') return false;
+ const cred = credential(lspace, 'feishu');
+ const credAppId = String(cred?.appId || '').trim();
+ if (!cred?.enabled || !credAppId || credAppId !== appId) return false;
+ const messageId = parseResourceDownloadMessageId(args);
+ if (!messageId) return false;
+ const origin = parseOrigin(w.task.origin);
+ if (!origin) return false;
+
+ if (ownerPrivateSeat(w.task)) {
+  const localRow: any = db.prepare(
+   "SELECT m.chat_id, m.handled, m.text, c.kind FROM chat_messages m " +
+   "LEFT JOIN chats c ON c.app_id=m.app_id AND c.chat_id=m.chat_id " +
+   "WHERE m.app_id=? AND m.message_id=? LIMIT 1",
+  ).get(credAppId, messageId);
+  if (localRow) {
+   if (localRow.handled === 'denied' || localRow.text === '[已撤回]') return false;
+   if (localRow.kind === 'p2p') {
+    const isOwnerDm = cred.privateChatId
+     ? localRow.chat_id === String(cred.privateChatId)
+     : (origin.platform === 'feishu' && Boolean(origin.isPrivate) && Boolean(origin.isOwner)
+      && (!origin.appId || String(origin.appId) === credAppId)
+      && String(origin.chatId || '') === localRow.chat_id);
+    if (!isOwnerDm) return false;
+   }
+  }
+  return true;
+ }
+
+ if (origin.platform !== 'feishu') return false;
+ if (origin.appId && String(origin.appId) !== credAppId) return false;
+ if (origin.isPrivate || !origin.chatId) return false;
+
+ const sameSpace = lspace === w.space_id;
+ const validGlobalGroup = !IS_TEAM && w.space_id === 'private' && Boolean(origin.globalGroup) && origin.configSpace === lspace && isActiveFeishuSupervisor(lspace, credAppId);
+ if (!sameSpace && !validGlobalGroup) return false;
+
+ const msgSpace = lspace;
+ const row: any = db.prepare(
+  "SELECT c.kind, c.member FROM chat_messages m JOIN chats c ON c.app_id=m.app_id AND c.chat_id=m.chat_id " +
+  "WHERE m.app_id=? AND m.message_id=? AND m.chat_id=? AND m.space_id=? AND c.space_id=? " +
+  "AND m.handled IS NOT 'denied' AND m.text != '[已撤回]' LIMIT 1",
+ ).get(credAppId, messageId, String(origin.chatId), msgSpace, msgSpace);
+ return row?.kind === 'group' && !!row?.member;
+}
+
+/**
+ * Re-verifies task liveness, Feishu credential stability, live supervisor/owner-DM binding, live team
+ * membership, and fallback eligibility after awaiting `--as user` and before issuing `--as bot` (fail-closed).
+ */
+export function canFallbackResourceDownloadToBotLive(
+ args: string[],
+ expectedAppId: string,
+ w: {task_id?: string; space_id: string; task: any},
+ lspace: string,
+): boolean {
+ try {
+  if (!expectedAppId || !w?.task || !lspace) return false;
+  const liveCred = credential(lspace, 'feishu');
+  const liveAppId = String(liveCred?.appId || '').trim();
+  if (!liveCred?.enabled || !liveAppId || liveAppId !== expectedAppId) return false;
+
+  const taskId = String(w.task_id || w.task?.id || '').trim();
+  if (!taskId) return false;
+  const liveTask: any = db.prepare('SELECT * FROM tasks WHERE id=?').get(taskId);
+  if (!liveTask || liveTask.status !== 'running' || liveTask.space_id !== w.space_id) return false;
+
+  const liveOrigin = parseOrigin(liveTask.origin);
+  if (!liveOrigin) return false;
+
+  if (liveTask.space_id === 'private' && liveOrigin.platform === 'feishu' && !liveOrigin.globalGroup) {
+   const originSpace = String(liveOrigin.configSpace || '').trim();
+   const originCred = originSpace ? credential(originSpace, 'feishu') : null;
+   const originAppId = String(originCred?.appId || '').trim();
+   if (!originCred?.enabled || !originAppId || !isActiveFeishuSupervisor(originSpace, originAppId)) return false;
+   if (!originCred.ownerId || !originCred.privateChatId) return false;
+   if (!liveOrigin.isPrivate || String(liveOrigin.senderId || '') !== String(originCred.ownerId) || String(liveOrigin.chatId || '') !== String(originCred.privateChatId)) return false;
+   if (liveOrigin.appId && String(liveOrigin.appId) !== originAppId) return false;
+  }
+
+  if (!IS_TEAM) {
+   if (liveOrigin.teamUserId || liveOrigin.teamAdmission || liveOrigin.memberWorkspace || liveOrigin.sharedThread) return false;
+   if (liveTask.space_id === 'private' && liveOrigin.globalGroup) {
+    if (!isActiveFeishuSupervisor(lspace, liveAppId)) return false;
+   }
+  } else {
+   if (liveOrigin.globalGroup) return false;
+   if (liveOrigin.teamUserId || liveOrigin.teamAdmission) {
+    if (liveOrigin.configSpace && liveOrigin.configSpace !== liveTask.space_id) return false;
+    if (!liveOrigin.appId || String(liveOrigin.appId) !== liveAppId || liveCred.ownerId === liveOrigin.senderId) return false;
+    if (!currentChannelRecipient(liveOrigin)) return false;
+    if (liveOrigin.delegated && !liveOrigin.approvedBy && teamPolicy(liveTask.space_id).chat === 'review') return false;
+   }
+   if (liveOrigin.platform === 'web') {
+    if (liveOrigin.delegated && !liveOrigin.ownerSubmitted && !liveOrigin.approvedBy && teamPolicy(liveTask.space_id).web !== 'delegated') return false;
+    if (liveOrigin.userId) {
+     const actor = actorForUserId(String(liveOrigin.userId));
+     if (!actor) return false;
+     requireSpaceAccess({actor}, liveTask.space_id, 'read');
+    }
+   }
+  }
+
+  return canFallbackResourceDownloadToBot(args, liveAppId, {...w, task: liveTask}, lspace);
+ } catch {
+  return false;
+ }
+}
+
+/** Runs a Feishu CLI download as user, falling back to bot only after strict scope + live TOCTOU checks. */
+export async function runDownloadWithFallback(
+ lspace: string,
+ final: string[],
+ w: any,
+ downloadFn: typeof larkDownload = larkDownload,
+) {
+ const initialAppId = String(credential(lspace, 'feishu')?.appId || '').trim();
+ let {r, files} = await downloadFn(lspace, [...final, '--as', 'user'], sessionHome(w.task));
+ let downloadHint: string | undefined;
+ if (isUserScopeDownloadError(r) && canFallbackResourceDownloadToBotLive(final, initialAppId, w, lspace)) {
+  const botRes = await downloadFn(lspace, [...final, '--as', 'bot'], sessionHome(w.task)).catch(() => null);
+  if (botRes?.r?.ok) {
+   r = botRes.r;
+   files = botRes.files;
+   if (botRes.files.length) {
+    event('collab', tr('Downloaded Feishu group attachment via bot identity after user OAuth scope error.', '飞书用户授权缺少群附件读取权限，已安全回退为机器人身份下载附件'), lspace, w.task_id || w.task?.id);
+   } else {
+    downloadHint = tr(
+     'Bot fallback download succeeded, but no file was handed over (the attachment may exceed the 50 MB download limit or produce no output file).',
+     '已回退为机器人身份完成下载，但未交付文件（附件可能超过 50 MB 下载上限或未生成输出文件）',
+    );
+   }
+  }
+ }
+ const text = JSON.stringify(r).replace(/\/tmp\/herald-lark-dl-[\w]+\/(?:[^"]*\/)?/g, '/session/downloads/');
+ return {
+  ...compactLark(JSON.parse(text)),
+  files,
+  hint: files.length
+   ? tr('Saved to the listed paths. Inspect images with view_image.','已保存到上述路径；图片用 view_image 查看')
+   : downloadHint,
+ };
+}
 
 /** tool 'lark': run one lark-cli command for a task. */
 export async function larkTool(w: any, body: any) {
@@ -231,11 +499,7 @@ if (!help && !schema && args[0] !== 'skills') {
  const borrowed = lspace !== w.space_id && lspace === ({...LARK_BORROW, ...(getSetting('larkBorrow', {}) || {})}[w.space_id]);
  if (!(borrowed && BORROWED_DOC_DOMAINS.has(args[0]))) taint(w.task_id, [lspace]);
 }
- if (download) {
-  const {r, files} = await larkDownload(lspace, [...final, '--as', 'user'], sessionHome(w.task));
-  const text = JSON.stringify(r).replace(/\/tmp\/herald-lark-dl-[\w]+\/(?:[^"]*\/)?/g, '/session/downloads/');
-  return {...compactLark(JSON.parse(text)), files, hint: files.length ? tr('Saved to the listed paths. Inspect images with view_image.','已保存到上述路径；图片用 view_image 查看') : undefined};
- }
+ if (download) return runDownloadWithFallback(lspace, final, w);
  // `skills` only prints the CLI's embedded documentation and takes no identity flag.
  if (args[0] === 'skills') return compactLark(await runLark(lspace, final));
  if (!inputs.length) return compactLark(await runLark(lspace, [...final, '--as', 'user']));

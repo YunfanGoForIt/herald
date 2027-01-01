@@ -12,7 +12,7 @@ function loginError(message: string) {
 
 const WAITING = ['starting', 'waiting_for_login'];
 
-// The Claude Code harness's card on the private scene (connector id 'claude', declared in ../harness.ts).
+// The Claude Code harness's account card in Harnesses and models (connector id 'claude', declared in ../harness.ts).
 
 /** Claude Code account (subscription). Login is the official OAuth flow. */
 function ClaudeConnector() {

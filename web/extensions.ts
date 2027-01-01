@@ -4,7 +4,9 @@
 
 import {setExtensionLocaleLookup,type LocalePack} from './i18n';
 import type { ComponentType } from 'react';
-import { extensions as all, harnesses as harnessWeb } from 'virtual:herald-plugins';
+import { extensions as all, harnesses as harnessWeb, channels as channelWeb } from 'virtual:herald-plugins';
+import { resolveExtensionSettingsTabs, type SettingsNavGroupId } from './lib/settings-tabs';
+import { collectHarnessConnectorIds, filterLoadedHarnesses } from './lib/harness-connectors';
 import {
   resolveExtensionSidebarSections,
   type ExtensionSidebarItem,
@@ -13,7 +15,12 @@ import {
 } from './lib/sidebar-sections';
 import type { AppState, ConnectorId } from './types';
 
-export type { ExtensionSidebarItem, ExtensionSidebarSection, ExtensionSidebarSectionProvider };
+export type {
+  SettingsNavGroupId,
+  ExtensionSidebarItem,
+  ExtensionSidebarSection,
+  ExtensionSidebarSectionProvider,
+};
 
 export interface ExtensionPage {
   id: string;
@@ -32,6 +39,15 @@ export interface ExtensionPage {
 export interface ExtensionSettingsTab {
   id: string;
   label: string;
+  icon?: ComponentType<{ size?: number }>;
+  /** Target settings navigation group (defaults to 'extensions'). */
+  group?: SettingsNavGroupId;
+  /** Optional sort order among extension tabs within the target group, placed after built-in items (lower comes first; defaults to 100). */
+  order?: number;
+  /** Additional search keywords indexed by the Settings search box. */
+  keywords?: string;
+  /** Synchronous presentation filter for UI display only. Server routes must still authorize the caller independently. */
+  visible?: (state: AppState) => boolean;
   component: ComponentType;
 }
 
@@ -106,7 +122,7 @@ export interface ExtensionWeb {
   pages?: ExtensionPage[];
   /** Hide/rename core navigation entries or override the default landing page. */
   navOverrides?: ExtensionNavOverrides;
-  /** Extra tabs rendered on the 系统 page. */
+  /** Extra tabs rendered in Settings (slotted into their target group or 'extensions'). */
   settingsTabs?: ExtensionSettingsTab[];
   /** Extra widgets rendered in the sidebar below navigation. */
   sidebarWidgets?: ComponentType[];
@@ -130,9 +146,25 @@ export function loadedExtensions(state: AppState): [string, ExtensionWeb][] {
   return all.filter(([name]) => Object.hasOwn(names, name));
 }
 
+/** Web parts of the harnesses the server has loaded (falls back to all bundled harnesses when state.harnesses is absent). */
+export function loadedHarnesses(state?: Pick<AppState, 'harnesses'>): [string, ExtensionWeb][] {
+  return filterLoadedHarnesses(harnessWeb, state?.harnesses);
+}
+
 export function extensionConnector(state: AppState, connector: ConnectorId) {
   for (const [, web] of loadedExtensions(state)) if (web.connectors?.[connector]) return web.connectors[connector];
-  for (const [, web] of harnessWeb) if (web.connectors?.[connector]) return web.connectors[connector];
+  for (const [, web] of loadedHarnesses(state)) if (web.connectors?.[connector]) return web.connectors[connector];
+  for (const [, web] of channelWeb) if (web.connectors?.[connector]) return web.connectors[connector];
+  return null;
+}
+
+/** Connector IDs whose dashboard cards are supplied by loaded harness web modules (excluding channels). */
+export function harnessConnectorIds(state?: Pick<AppState, 'harnesses'>): Set<string> {
+  return collectHarnessConnectorIds(loadedHarnesses(state));
+}
+
+export function harnessConnectorComponent(state: Pick<AppState, 'harnesses'> | undefined, connector: ConnectorId) {
+  for (const [, web] of loadedHarnesses(state)) if (web.connectors?.[connector]) return web.connectors[connector];
   return null;
 }
 
@@ -163,7 +195,10 @@ export function extensionNavOverrides(state: AppState) {
 }
 
 export function extensionSettingsTabs(state: AppState): ExtensionSettingsTab[] {
-  return loadedExtensions(state).flatMap(([, web]) => web.settingsTabs || []);
+  return resolveExtensionSettingsTabs(
+    loadedExtensions(state).flatMap(([, web]) => web.settingsTabs || []),
+    state,
+  );
 }
 
 export function extensionSidebarWidgets(state: AppState): ComponentType[] {

@@ -1,6 +1,6 @@
 # Herald
 
-**English** | [简体中文](README.zh-CN.md)
+**English** | [简体中文](docs/README.zh-CN.md)
 
 Herald is a self-hosted agent platform. One kernel connects chat channels (Feishu/Lark, QQ, WeChat), a command-line client and a web dashboard to a scheduler that runs every task in its own container with a pluggable harness (Claude Code, Codex, Antigravity, OpenCode, Pi or ACP). A server-side broker checks every action a task takes outside its container, and extensions add tools, HTTP routes and channels without touching the kernel.
 
@@ -64,22 +64,11 @@ Run `node scripts/sdk.mjs features` to see the interfaces available on this host
 
 ## Documentation
 
-| Topic | English | 中文 |
-|---|---|---|
-| Overview | [docs/en/README.md](docs/en/README.md) | [docs/zh/README.md](docs/zh/README.md) |
-| Getting started | [docs/en/getting-started.md](docs/en/getting-started.md) | [docs/zh/getting-started.md](docs/zh/getting-started.md) |
-| Concepts | [docs/en/concepts.md](docs/en/concepts.md) | [docs/zh/concepts.md](docs/zh/concepts.md) |
-| Configuration | [docs/en/configuration.md](docs/en/configuration.md) | [docs/zh/configuration.md](docs/zh/configuration.md) |
-| Operations | [docs/en/operations.md](docs/en/operations.md) | [docs/zh/operations.md](docs/zh/operations.md) |
-| CLI | [docs/en/cli.md](docs/en/cli.md) | [docs/zh/cli.md](docs/zh/cli.md) |
-| Extensions | [docs/en/extensions.md](docs/en/extensions.md) | [docs/zh/extensions.md](docs/zh/extensions.md) |
-| Channels | [docs/en/channels.md](docs/en/channels.md) | [docs/zh/channels.md](docs/zh/channels.md) |
-| Harnesses | [docs/en/harnesses.md](docs/en/harnesses.md) | [docs/zh/harnesses.md](docs/zh/harnesses.md) |
-| Permissions | [docs/en/permissions.md](docs/en/permissions.md) | [docs/zh/permissions.md](docs/zh/permissions.md) |
-| Integrations | [docs/en/integrations.md](docs/en/integrations.md) | [docs/zh/integrations.md](docs/zh/integrations.md) |
-| Development | [docs/en/development.md](docs/en/development.md) | [docs/zh/development.md](docs/zh/development.md) |
+Full documentation index: **[English](docs/en/README.md)** · **[中文](docs/zh/README.md)**.
 
-Contributing: [CONTRIBUTING.md](CONTRIBUTING.md). Changes: [CHANGELOG.md](CHANGELOG.md).
+Start with [Concepts](docs/en/concepts.md) and [Getting started](docs/en/getting-started.md), then see [Configuration](docs/en/configuration.md) and [Extensions](docs/en/extensions.md).
+
+Project guides: [Contributing](docs/CONTRIBUTING.md) · [Changelog](docs/CHANGELOG.md) · [Security](docs/SECURITY.md) · [Code of Conduct](docs/CODE_OF_CONDUCT.md).
 
 ## Status
 
@@ -87,11 +76,11 @@ Herald **0.2.3** is an early release. Interfaces, the SDK and the database schem
 
 ## Security
 
-Please do not report vulnerabilities in public issues. See [SECURITY.md](SECURITY.md) for how to report privately.
+Please do not report vulnerabilities in public issues. See [docs/SECURITY.md](docs/SECURITY.md) for how to report privately.
 
 ## Author
 
-Herald was created by **Zhengming Zhang** ([montyzhang.com](https://montyzhang.com)), Southeast University, who maintains it. Contact: [zmzhang@astrollect.com](mailto:zmzhang@astrollect.com). Security reports go through [SECURITY.md](SECURITY.md), not email first.
+Herald was created by **Zhengming Zhang** ([montyzhang.com](https://montyzhang.com)), Southeast University, who maintains it. Contact: [zmzhang@astrollect.com](mailto:zmzhang@astrollect.com). Security reports go through [docs/SECURITY.md](docs/SECURITY.md), not email first.
 
 ## Citation
 

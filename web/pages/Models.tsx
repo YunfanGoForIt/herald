@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ComponentType } from 'react';
 import { ArrowDown, ArrowUp } from 'lucide-react';
 import { request } from '../api';
 import { Badge, Button, Card, ErrorNote, Facts, Field, Loading, Note } from '../components/ui';
-import { useApp } from '../context';
+import { hasAdminView, useApp } from '../context';
+import { harnessConnectorComponent, harnessConnectorIds } from '../extensions';
 import { ExecutionProfiles } from './ExecutionProfiles';
+import { partitionSpaceConnectors } from '../lib/harness-connectors';
 import { formatCount, formatTime, type Tone } from '../format';
 import { tr, harnessLabel, effortLabel, modelText, roleLabel, summarizeChange } from '../lib/model-text';
 
@@ -106,9 +108,10 @@ function Connection({ h, onSaved }: { h: Harness; onSaved: (v: View) => void }) 
 }
 
 export function Models() {
-  const { state } = useApp();
+  const { state, spaces } = useApp();
   const actor = state.actor;
   const owner = actor?.role === 'owner' && actor.adminView && state.spaces.every(s => actor.writableSpaces.includes(s.id));
+  const canManageHarnesses = hasAdminView(state);
   const [v, setV] = useState<View | null>(null);
   const [order, setOrder] = useState<string[]>([]);
   const [models, setModels] = useState<Record<string, Record<string, string>>>({});
@@ -135,6 +138,12 @@ export function Models() {
   if (!v) return <Card title={tr('harnesses')}><Loading /></Card>;
 
   const byId = Object.fromEntries(v.harnesses.map(h => [h.id, h]));
+  const privateSpace = spaces.find(s => s.kind === 'private');
+  const harnessAccountCards = canManageHarnesses && privateSpace
+    ? partitionSpaceConnectors(privateSpace, harnessConnectorIds(state)).harnessConnectors
+        .map(cid => [cid, harnessConnectorComponent(state, cid)] as const)
+        .filter((x): x is [string, ComponentType<{ space: string }>] => Boolean(x[1]))
+    : [];
   const move = (i: number, d: number) => {
     const next = [...order];
     const j = i + d;
@@ -224,6 +233,18 @@ export function Models() {
           })}
         </div>
       </Card>
+
+      {harnessAccountCards.length > 0 && privateSpace && (
+        <section>
+          <h2 className="group-title">{tr('harnessAccounts')}</h2>
+          <p className="muted small" style={{ marginBottom: 10 }}>{tr('harnessAccountsHelp')}</p>
+          <div className="connectors">
+            {harnessAccountCards.map(([cid, CardComp]) => (
+              <CardComp key={cid} space={privateSpace.id} />
+            ))}
+          </div>
+        </section>
+      )}
 
       <Card
         title={tr('modelsByRole')}

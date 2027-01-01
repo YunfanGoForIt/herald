@@ -78,8 +78,9 @@ const collab = {
     episodeMinutes: 120, aliases: ['herald', '小 t'], implicitReplies: true,
   },
   chats: [{ app_id: 'a', chat_id: 'oc_1', space_id: 'co-eng', name: '研发群', kind: 'group', member: 1, polled: ago(1), poll_error: '', last_message: ago(4), messages: 812 }],
-  calls: [{ space_id: 'co-eng', chat_id: 'oc_1', chat_name: '研发群', sender_name: '韩梅梅', sender_type: 'user', text: '@Herald 帮我看下这个 MR', created: ago(6), addressed: 1, for_owner: 0, implicit: 0, task_id: null, handled: null, task_status: null, task_result: null }],
+  calls: [{ id: 'call-1', space_id: 'co-eng', chat_id: 'oc_1', chat_name: '研发群', sender_name: '韩梅梅', sender_type: 'user', text: '@Herald 帮我看下这个 MR', created: ago(6), addressed: 1, for_owner: 0, implicit: 0, task_id: null, handled: null, task_status: null, task_result: null }],
   agents: [{ app_id: 'a', open_id: 'ou_1', name: '另一个 agent', kind: 'agent', seen: ago(30), messages: 40 }],
+  canWrite: true,
 };
 
 function reply(body: unknown, status = 200) {

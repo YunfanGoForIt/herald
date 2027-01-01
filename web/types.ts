@@ -233,6 +233,7 @@ export interface CollabChat {
 }
 
 export interface CollabCall {
+  id: string;
   space_id: string;
   chat_id: string;
   chat_name: string | null;
@@ -263,6 +264,7 @@ export interface CollabData {
   chats: CollabChat[];
   calls: CollabCall[];
   agents: CollabAgent[];
+  canWrite?: boolean;
 }
 
 export interface TaskTimeline {

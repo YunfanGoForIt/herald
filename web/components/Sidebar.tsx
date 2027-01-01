@@ -12,7 +12,8 @@ import { useApp, hasAdminView } from '../context';
 import { PLATFORM } from '../format';
 import { taskAttention } from '../lib/task-view';
 import { sceneHealth } from '../scenes';
-import { extensionNavOverrides, extensionPages, extensionSidebarSections, extensionSidebarWidgets, extensionTheme } from '../extensions';
+import { extensionNavOverrides, extensionPages, extensionSidebarSections, extensionSidebarWidgets, extensionTheme, harnessConnectorIds } from '../extensions';
+import { partitionSpaceConnectors } from '../lib/harness-connectors';
 import { findActiveSidebarItemKey, isIconComponent } from '../lib/sidebar-sections';
 import { renderSlots } from './ExtensionSlot';
 import type { Space } from '../types';
@@ -84,6 +85,7 @@ export function Sidebar({
   ].filter(p => !navOverrides.hide.has(p.id))
     .map(p => ({ ...p, label: navOverrides.rename[p.id] || p.label, icon: p.icon || Puzzle }));
 
+  const hIds = harnessConnectorIds(state);
   const showSettings = hasAdminView(state) && !navOverrides.hide.has('settings') && !navOverrides.hide.has('system');
   const settingsActive = !hasActiveSectionItem && (current === 'settings' || current === 'system' || current === 'usage' || current === 'collab');
 
@@ -172,7 +174,8 @@ export function Sidebar({
         <nav className="nav" aria-label={tr('workspaceNav')}>
           {spaces.map(s => {
             const Icon = sceneIcon(s);
-            const tone = sceneHealth(s, connections);
+            const { sceneConnectors } = partitionSpaceConnectors(s, hIds);
+            const tone = sceneHealth(s, connections, s.kind === 'private' ? hIds : undefined);
             return (
               <button
                 type="button"
@@ -185,7 +188,7 @@ export function Sidebar({
               >
                 <Icon size={17} />
                 <span className="nav-text">{s.name}</span>
-                {s.connectors.length > 0 && <i className={`health-dot ${tone}`} />}
+                {sceneConnectors.length > 0 && <i className={`health-dot ${tone}`} />}
               </button>
             );
           })}
