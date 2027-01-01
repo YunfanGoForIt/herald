@@ -4,7 +4,7 @@
 
 import {setExtensionLocaleLookup,type LocalePack} from './i18n';
 import type { ComponentType } from 'react';
-import { extensions as all, harnesses as harnessWeb } from 'virtual:herald-plugins';
+import { extensions as all, harnesses as harnessWeb, channels as channelWeb } from 'virtual:herald-plugins';
 import type { AppState, ConnectorId } from './types';
 
 export interface ExtensionPage {
@@ -122,6 +122,21 @@ export function loadedExtensions(state: AppState): [string, ExtensionWeb][] {
 
 export function extensionConnector(state: AppState, connector: ConnectorId) {
   for (const [, web] of loadedExtensions(state)) if (web.connectors?.[connector]) return web.connectors[connector];
+  for (const [, web] of harnessWeb) if (web.connectors?.[connector]) return web.connectors[connector];
+  for (const [, web] of channelWeb) if (web.connectors?.[connector]) return web.connectors[connector];
+  return null;
+}
+
+/** Connector IDs whose dashboard cards are supplied by loaded harness web modules (excluding channels). */
+export function harnessConnectorIds(): Set<string> {
+  const ids = new Set<string>();
+  for (const [, web] of harnessWeb) {
+    for (const id of Object.keys(web.connectors || {})) ids.add(id);
+  }
+  return ids;
+}
+
+export function harnessConnectorComponent(connector: ConnectorId) {
   for (const [, web] of harnessWeb) if (web.connectors?.[connector]) return web.connectors[connector];
   return null;
 }

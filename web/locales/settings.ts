@@ -204,7 +204,7 @@ export default {
   type: ['Type', '类型'],
   workspace: ['Workspace', '场景'],
   content: ['Content', '内容'],
-  privateInfo: ['Your private memory across workspaces. Manage shared harness accounts, extension connections and budgets here.', '只属于你的全局记忆。这里也配置所有空间共用的执行账号、扩展的连接和预算。'],
+  privateInfo: ['Your private memory and files across workspaces. Manage harness accounts in Harnesses and models, and sign-in preferences in Account and security.', '只属于你的全局记忆与工作目录。执行器账号请在「执行器与模型」管理，登录与偏好请在「账号与安全」配置。'],
   sharedInfo: ['Long-term preferences, technical choices and general knowledge shared across workspaces. This workspace has no chat connections.', '允许在各空间间共享的长期偏好、技术栈与通用知识。没有聊天连接。'],
   companyInfo: ['This workspace has its own documents, context, working directory and worker containers. Groups in the same company share a knowledge base.', '独立的资料、上下文、工作目录和执行容器；公司内各群共享工作库。'],
   qqInfo: ['Your personal QQ workspace has its own documents, context and working directory. All messages go through the QQ bot.', '你的个人 QQ：独立的资料、上下文和工作目录，只通过 QQ 机器人收发消息。'],
