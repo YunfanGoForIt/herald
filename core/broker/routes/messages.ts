@@ -208,7 +208,7 @@ function sendMessage(req:any,reply:any){
   body=(body?body+'\n\n':'')+translate(locale, "📎 Large attachments are available for 48 hours:\n{first}", "📎 以下附件超过聊天上限，已生成 48 小时下载链接：\n{first}", {first: links.join('\n')});
  }
  const outgoing=question?translate(locale, "{AGENT} has a question about “{second}”:\n{text}\n\nReply directly to this message to continue.", "{AGENT} 想确认（{second}）：\n{text}\n\n直接回复本条即可，我会接着做。", {AGENT, second: w.task.title.slice(0,QUESTION_TITLE_MAX), text}):body;
- const {rich, droppedButtons} = cardOf(b.card, body);
+ const {rich, droppedButtons} = cardOf(b.card, body, target.platform);
  const warning = droppedButtons.length
   ? tr("Removed {length} buttons that could trigger approvals or commands ({second}). Use the approval flow for decisions. Avoid approval words and slash commands in other buttons.", "已自动移除 {length} 个可能触发审批或命令的按钮（{second}）；如需让对方批准请走对应审批流程，普通选项请使用不含审批词或斜杠命令的文案。", {length: droppedButtons.length, second: droppedButtons.join('、')})
   : undefined;
@@ -277,7 +277,7 @@ async function readImage(req:any,reply:any){
 // text elsewhere, with the reply options appended). Buttons reply as the reader.
 const CARD_TONES=['info','decide','done','fail','warn'];
 const unsafeButton=(l:string)=>l.trim().startsWith('/')||decidesApproval(l);
-function cardOf(c:any,body:string):{rich?:RichMessage,droppedButtons:string[]}{
+function cardOf(c:any,body:string,platform?:string):{rich?:RichMessage,droppedButtons:string[]}{
  if(!c||typeof c!=='object')return {droppedButtons:[]};
  const str=(x:any,n:number)=>typeof x==='string'&&x.trim()?x.trim().slice(0,n):undefined;
  const title=str(c.title,60);
@@ -293,6 +293,8 @@ function cardOf(c:any,body:string):{rich?:RichMessage,droppedButtons:string[]}{
  const fields=list(c.fields).map((f:any)=>({label:str(f?.label,20)||'',value:str(f?.value,200)||''})).filter((f:any)=>f.label&&f.value).slice(0,12);
  // A title alone adds chrome to a message the recipient can already read.
  if(!buttons.length && !links.length && !fields.length && !str(c.headline,120))return {droppedButtons};
+ const features=platform?channelOf(platform)?.cards:undefined;
+ const supportsLayout=!features||features.includes('buttonLayout');
  return {
   droppedButtons,
   rich:{
@@ -304,6 +306,7 @@ function cardOf(c:any,body:string):{rich?:RichMessage,droppedButtons:string[]}{
    // A tap sends exactly the words on the button (nothing hidden behind a harmless label), and never an approval or a
    // command: a model-made card must not be a way to make the owner approve something unseen.
    buttons,
+   buttonLayout:supportsLayout&&(c.buttonLayout==='row'||c.buttonLayout==='column')?c.buttonLayout:undefined,
    supersedeKey:typeof c.supersedeKey==='string' && c.supersedeKey.length<=80 ? c.supersedeKey.trim() || undefined : undefined,
   },
  };

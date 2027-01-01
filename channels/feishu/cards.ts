@@ -90,12 +90,39 @@ function replyButton(b: {label: string}, i: number, outboxId: string) {
   behaviors: [{type: 'callback', value: {outbox: outboxId, reply: i}}]};
 }
 
-/** Buttons wrap: up to three a row, so six reply options still fit a phone screen. */
+/** Buttons wrap: up to three short buttons a row; longer labels stack vertically so mobile never crushes text. */
 const BUTTONS_PER_ROW = 3;
+const TWO_BTN_MAX_WIDTH = 12;
+const THREE_BTN_MAX_WIDTH = 8;
+
+function labelDisplayWidth(text: string): number {
+ let width = 0;
+ for (const ch of text) {
+  const cp = ch.codePointAt(0) || 0;
+  if (cp === 0x200d || (cp >= 0xfe00 && cp <= 0xfe0f) || /\p{Mn}/u.test(ch)) continue;
+  width += cp >= 0x1100 ? 2 : 1;
+ }
+ return width;
+}
+
+function effectiveButtonLayout(buttons: any[], layout?: RichMessage['buttonLayout']): 'row' | 'column' {
+ if (layout === 'row' || layout === 'column') return layout;
+ if (buttons.length <= 1) return 'row';
+ const maxWidth = Math.max(...buttons.map(b => labelDisplayWidth(String(b?.text?.content || ''))));
+ const rowSize = Math.min(buttons.length, BUTTONS_PER_ROW);
+ if (rowSize === 2) return maxWidth <= TWO_BTN_MAX_WIDTH ? 'row' : 'column';
+ return maxWidth <= THREE_BTN_MAX_WIDTH ? 'row' : 'column';
+}
+
 function buttonRows(buttons: any[], layout?: RichMessage['buttonLayout']) {
- const perRow = layout === 'column' ? 1 : BUTTONS_PER_ROW;
+ const resolved = effectiveButtonLayout(buttons, layout);
+ if (resolved === 'column') {
+  return buttons.map(b => ({...b, width: 'fill'}));
+ }
  const rows: any[] = [];
- for (let i = 0; i < buttons.length; i += perRow) rows.push(columns(buttons.slice(i, i + perRow).map(b => column([b], 'auto')), 'none'));
+ for (let i = 0; i < buttons.length; i += BUTTONS_PER_ROW) {
+  rows.push(columns(buttons.slice(i, i + BUTTONS_PER_ROW).map(b => column([b], 'auto')), 'none'));
+ }
  return rows;
 }
 
