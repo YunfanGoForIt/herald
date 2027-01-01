@@ -67,6 +67,16 @@ async function loadMembers(c: any, chatId: string) {
   pageToken = r.data.page_token;
  }
 }
+const FEISHU_CHAT_ID_RE = /^oc_[A-Za-z0-9_-]{1,128}$/;
+const RESOLVE_CHAT_TIMEOUT_MS = 8000;
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+ return new Promise<T>((resolve, reject) => {
+  const timer = setTimeout(() => reject(new Error('timeout')), ms);
+  timer.unref?.();
+  p.then(v => { clearTimeout(timer); resolve(v); }, e => { clearTimeout(timer); reject(e); });
+ });
+}
+
 function larkClient(c: any) {
  const key = c.appId + ':' + hash(String(c.appSecret));
  let client = clients.get(key);
@@ -339,7 +349,12 @@ export default defineChannel({
   const ws = new lark.WSClient({appId: c.appId, appSecret: c.appSecret, loggerLevel: lark.LoggerLevel.error});
   let botEvents = 0;
 
+  const current = () => {
+   const live = credential(space, 'feishu');
+   return !stopped && live?.enabled && live.appId === c.appId;
+  };
   const onMessage = async (data: any) => {
+   if (!current()) return;
    const m = data.message || {}, s = data.sender || {};
    if (!['user', 'app', 'bot'].includes(s.sender_type)) return;
    const isBot = s.sender_type !== 'user';
@@ -349,6 +364,13 @@ export default defineChannel({
    if (!text) return;
    // Other bots' messages come as sender_type 'bot' with the include_bot scopes (im:message.group_msg.include_bot:read).
    const senderId = s.sender_id?.open_id || s.sender_id?.app_id || s.sender_id?.union_id || '';
+   if (m.chat_type === 'group' && m.chat_id) {
+    // Feishu only pushes im.message.receive_v1 for groups the bot is currently in; keep membership live even when polling is off.
+    const existing: any = db.prepare('SELECT kind, space_id FROM chats WHERE app_id=? AND chat_id=?').get(c.appId, m.chat_id);
+    if (!existing || (existing.kind !== 'p2p' && existing.space_id === space)) {
+     registerChat(c.appId, space, m.chat_id, {kind: 'group', member: 1});
+    }
+   }
    const known = await senderName(c, senderId, m.chat_id, isBot);
    const inbound: Inbound = {
     messageId: m.message_id, chatId: m.chat_id, senderId, senderName: known, senderType: isBot ? 'app' : s.sender_type, text,
@@ -360,10 +382,6 @@ export default defineChannel({
     ctx.status(tr('Message processing failed. Check the event log.','消息处理失败，请查看运行事件'));
     event('error', String(e?.message).slice(0, 300), space);
    });
-  };
-  const current = () => {
-   const live = credential(space, 'feishu');
-   return !stopped && live?.enabled && live.appId === c.appId;
   };
   const comments = documentComments(ctx, infoClient, c.appId, () => meta.openId);
   const taps = cardActions(space, c.appId, ctx, () => meta.openId, (id, card) => patchCard(c, id, card));
@@ -382,15 +400,26 @@ export default defineChannel({
    },
    'im.message.reaction.deleted_v1': async () => {},
    // Chat upkeep from events (free) instead of re-listing chats: membership, renames, disbanding, recalls.
-   'im.chat.member.bot.added_v1': async (d: any) => { if (d?.chat_id) registerChat(c.appId, space, d.chat_id, {name: d.name || undefined, kind: 'group', member: 1}); },
-   'im.chat.member.bot.deleted_v1': async (d: any) => { if (d?.chat_id) registerChat(c.appId, space, d.chat_id, {member: 0}); },
-   'im.chat.disbanded_v1': async (d: any) => { if (d?.chat_id) registerChat(c.appId, space, d.chat_id, {member: 0}); },
+   'im.chat.member.bot.added_v1': async (d: any) => {
+    if (!current() || !d?.chat_id || !FEISHU_CHAT_ID_RE.test(String(d.chat_id))) return;
+    registerChat(c.appId, space, d.chat_id, {name: d.name || undefined, kind: 'group', member: 1});
+    if (!d.name) {
+     void withTimeout(infoClient.im.chat.get({path: {chat_id: d.chat_id}}), RESOLVE_CHAT_TIMEOUT_MS)
+      .then((r: any) => {
+       const name = typeof r?.data?.name === 'string' ? r.data.name.trim() : '';
+       if (name && current()) registerChat(c.appId, space, d.chat_id, {name: name.slice(0, 200)});
+      })
+      .catch(() => {});
+    }
+   },
+   'im.chat.member.bot.deleted_v1': async (d: any) => { if (current() && d?.chat_id) registerChat(c.appId, space, d.chat_id, {member: 0}); },
+   'im.chat.disbanded_v1': async (d: any) => { if (current() && d?.chat_id) registerChat(c.appId, space, d.chat_id, {member: 0}); },
    'im.chat.updated_v1': async (d: any) => {
     const name = d?.after_change?.name;
-    if (d?.chat_id && name) registerChat(c.appId, space, d.chat_id, {name});
+    if (current() && d?.chat_id && name) registerChat(c.appId, space, d.chat_id, {name});
    },
    'im.message.recalled_v1': async (d: any) => {
-    if (d?.message_id) db.prepare("UPDATE chat_messages SET text='[已撤回]' WHERE app_id=? AND message_id=?").run(c.appId, d.message_id);
+    if (current() && d?.message_id) db.prepare("UPDATE chat_messages SET text='[已撤回]' WHERE app_id=? AND message_id=?").run(c.appId, d.message_id);
    },
    // A button on one of Herald's cards (批准 / 拒绝): answered within Feishu's 3 s with a toast and the redrawn card.
    'card.action.trigger': async (d: any) => {
@@ -422,6 +451,26 @@ export default defineChannel({
  unsend: async (c, messageId) => {
   const r: any = await larkClient(c).im.message.delete({path: {message_id: messageId}});
   if (r?.code !== 0) throw new Error(tr('Feishu recall failed: ','飞书撤回失败：')+(r?.msg || r?.code));
+ },
+ // Live bot-membership probe for channelSetup.refreshGroup and send_message(chatId=...) cache misses.
+ resolveChat: async (c, _space, chatId) => {
+  if (!c?.appId || !c?.appSecret || !FEISHU_CHAT_ID_RE.test(String(chatId || ''))) return null;
+  try {
+   const client = larkClient(c);
+   const r: any = await withTimeout(client.im.chatMembers.isInChat({path: {chat_id: chatId}}), RESOLVE_CHAT_TIMEOUT_MS);
+   if (r?.code !== 0 || typeof r?.data?.is_in_chat !== 'boolean') return null;
+   if (!r.data.is_in_chat) return {member: false};
+   // Confirm via im.chat.get that this chat is actually a group/topic (never promote a 1:1 p2p DM to a group).
+   const info: any = await withTimeout(client.im.chat.get({path: {chat_id: chatId}}), RESOLVE_CHAT_TIMEOUT_MS);
+   if (info?.code !== 0 || !info?.data) return null;
+   const mode = String(info.data.chat_mode || '').toLowerCase();
+   if (mode === 'p2p') return {member: false};
+   if (mode && mode !== 'group' && mode !== 'topic') return null;
+   const name = typeof info.data.name === 'string' && info.data.name.trim() ? info.data.name.trim().slice(0, 200) : undefined;
+   return {member: true, ...(name ? {name} : {})};
+  } catch {
+   return null;
+  }
  },
  poll: ({receive}) => pollChats(async (space: string, config: any, m: Inbound, meta: any) => {
   const cur = credential(space, 'feishu');
