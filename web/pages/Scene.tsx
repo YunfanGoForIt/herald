@@ -2,7 +2,7 @@ import { Fragment, useState, type ReactNode } from 'react';
 import { ArrowRight, ChevronDown, ChevronRight, Plus } from 'lucide-react';
 import { useApp, canCreateTask } from '../context';
 import { PLATFORM, SPACE_KIND, isMainTask } from '../format';
-import type { AppState, ConnectorId, Space } from '../types';
+import type { AppState, ConnectorId, Space, SpaceKind } from '../types';
 import { FileBrowser } from '../components/FileBrowser';
 import { SpaceLanguage } from '../components/LanguagePicker';
 import { TaskList } from '../components/TaskRow';
@@ -38,10 +38,11 @@ export function Scene({ id }: { id?: string }) {
       </Card>
     );
   }
-  const ABOUT: Record<string, string> = {
+  const ABOUT: Record<SpaceKind | 'qq', string> = {
     private: tr('privateInfo'),
     shared: tr('sharedInfo'),
     company: tr('companyInfo'),
+    guest: tr('guestInfo'),
     qq: tr('qqInfo'),
   };
 
@@ -101,7 +102,7 @@ export function Scene({ id }: { id?: string }) {
         >
           <p className="muted">
             {state.documents ? tr('documentCount', { count: docCount }) : ''}
-            {space.kind === 'shared' ? tr('sharedDocs') : tr('privateDocs')}
+            {space.kind === 'shared' ? tr('sharedDocs') : space.kind === 'guest' ? tr('guestDocs') : tr('privateDocs')}
           </p>
         </Card>
       </div>

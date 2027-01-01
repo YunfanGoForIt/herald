@@ -3,7 +3,7 @@ import {tr} from '../lib/shell-text';
 import { useState } from 'react';
 import {
   BarChart3, Building2, Library, ListChecks, LogOut, MessageSquare, MessagesSquare,
-  Plus, Puzzle, Settings, ShieldCheck, User, Users, LayoutDashboard, BookOpen, PanelLeftClose, PanelLeftOpen, type LucideIcon,
+  Plus, Puzzle, Settings, ShieldCheck, Terminal, User, Users, LayoutDashboard, BookOpen, PanelLeftClose, PanelLeftOpen, type LucideIcon,
 } from 'lucide-react';
 import { AgentAvatar } from './Logo';
 import { brand, tagline } from '../brand';
@@ -30,8 +30,11 @@ export const GLOBAL_PAGES: { id: string; label: string; icon: LucideIcon }[] = [
 
 const SIDEBAR_CORE_IDS = ['chat', 'overview', 'tasks', 'knowledge'];
 
-export function sceneIcon(space: Space): LucideIcon {
-  return space.kind === 'private' ? User : space.kind === 'shared' ? Library : Building2;
+export function sceneIcon(space: Pick<Space, 'kind'>): LucideIcon {
+  return space.kind === 'private' ? User
+    : space.kind === 'shared' ? Library
+    : space.kind === 'guest' ? Terminal
+    : Building2;
 }
 
 export function Sidebar({

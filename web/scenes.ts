@@ -1,12 +1,12 @@
 // Scene (space) model on the client. The server is the source of truth for order, platform and
 // connectors; the fallbacks here only keep the page usable against an older server.
 
-import type { AppState, ConnectionInfo, Connections, ConnectorId, CredentialRow, Space } from './types';
+import type { AppState, ConnectionInfo, Connections, ConnectorId, CredentialRow, Space, SpaceKind } from './types';
 import type { Tone } from './format';
-import { worstConnectorTone } from './lib/harness-connectors';
+import { worstConnectorTone } from './lib/harness-connectors.ts';
 
-import { createTranslator, getLocale } from './i18n';
-import messages from './locales/overview';
+import { createTranslator, getLocale } from './i18n.ts';
+import messages from './locales/overview.ts';
 
 const tr = createTranslator(messages);
 
@@ -19,10 +19,10 @@ export const CONNECTOR_LABEL: Record<string, string> = {
 /** Card title: the core label, else the label an extension's connector sent with its status. */
 export const connectorLabel = (connector: ConnectorId, info?: ConnectionInfo) => CONNECTOR_LABEL[connector] || info?.label || connector;
 
-const KIND_ORDER: Record<string, number> = { private: 0, shared: 1, company: 2 };
+const KIND_ORDER: Record<SpaceKind, number> = { private: 0, shared: 1, company: 2, guest: 3 };
 
 function deriveConnectors(space: Pick<Space, 'id' | 'kind' | 'platform'>, creds: CredentialRow[]): ConnectorId[] {
-  if (space.kind === 'private' || space.kind === 'shared') return [];
+  if (space.kind === 'private' || space.kind === 'shared' || space.kind === 'guest') return [];
   if (space.platform === 'qq') return ['qq'];
   // Fallback only: the server sends each scene's connectors (store.ts connectorsFor, which also knows profile.gitlab.scene).
   const hasGitlab = creds.some(c => c.space_id === space.id && c.kind === 'gitlab');

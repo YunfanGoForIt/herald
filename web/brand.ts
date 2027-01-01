@@ -1,6 +1,6 @@
 // The agent's and owner's names, mode, time zone (GET /api/auth/status), and curated warm-paper theme system.
 
-import {tr} from './lib/shell-text';
+import {tr} from './lib/shell-text.ts';
 
 export type ThemeId =
   | 'warm-paper'

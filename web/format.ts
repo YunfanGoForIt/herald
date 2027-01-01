@@ -1,7 +1,8 @@
 // Dashboard timestamps use the deployment time zone, including after sign-in or a locale switch.
-import { brand } from './brand';
-import { createTranslator, getLocale } from './i18n';
-import messages from './locales/overview';
+import { brand } from './brand.ts';
+import { createTranslator, getLocale } from './i18n.ts';
+import messages from './locales/overview.ts';
+import type { SpaceKind } from './types';
 
 const tr = createTranslator(messages);
 
@@ -116,7 +117,7 @@ export function taskStatus(status: string) {
   return TASK_STATUS[status] || { label: status, tone: 'muted' as Tone };
 }
 
-export { NEEDS_OWNER, needsOwnerAction } from './lib/task-view';
+export { NEEDS_OWNER, needsOwnerAction } from './lib/task-view.ts';
 export const ACTIVE = ['queued', 'scheduled', 'running'];
 
 export const CATEGORY: Record<string, { label: string; hint: string }> = {
@@ -156,10 +157,11 @@ export const OUTBOX_STATUS: Record<string, string> = {
   get unknown() { return tr('unconfirmed'); },
 };
 
-export const SPACE_KIND: Record<string, string> = {
+export const SPACE_KIND: Record<SpaceKind, string> = {
   get private() { return tr('privateSpace'); },
   get shared() { return tr('sharedSpace'); },
   get company() { return tr('company'); },
+  get guest() { return tr('cliVisitors'); },
 };
 
 export const PLATFORM: Record<string, string> = { get feishu() { return tr('feishu'); }, qq: 'QQ' };
