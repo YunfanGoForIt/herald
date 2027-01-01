@@ -553,7 +553,7 @@ export default { connectors: { acme: AcmeCard } } satisfies ExtensionWeb;
 - `pnpm build` 收集内核内的扩展，以及构建环境的 `HERALD_EXTENSIONS` 和 `HERALD_PLUGIN_DIRS` 指定的外部扩展。新增看板部件后需要重新构建。
 - 只显示服务端报告已加载的扩展（`state.extensions` 里有它）。
 - 服务端数据：`useApp().state.extensions?.<name>`（`state()` 或 `stateForActor(actor)`）。调用自己的路由：`request(path, method?, body?)`，`path` 相对 `/api`。
-- 只从 `web/sdk.ts` 引用：`api`、`request`、`useApp`、`useAsync`、`Button`、`useBusy`、`Field`、`Checkbox`、`SecretField`、`secretSaved`、`Badge`、`Card`、`Empty`、`Loading`、`Skeleton`、`ErrorNote`、`Note`、`Stat`、`Dialog`、`Tabs`、`Facts`、`Section`、`ConnectorCard`、`lines`、`RevokeButton`、`brand`、`formatTime`、类型 `ExtensionWeb` 和看板数据的类型。`scripts/check` 拒绝看板部件引用 `web/` 的其他模块或服务端代码，也拒绝服务端代码引用 `web/`。若扩展依赖 `Skeleton`（支持 `width`、`height`、`radius`、`circle`、`className`；自身带 `aria-hidden="true"`，外层容器请加上 `role="status" aria-busy="true" aria-label={...}`），请在 `requiresSdk` 中声明 `web.skeleton`。
+- 只从 `web/sdk.ts` 引用：`api`、`request`、`useApp`、`useAsync`、`Button`、`useBusy`、`Field`、`Checkbox`、`SecretField`、`secretSaved`、`Badge`、`Card`、`Empty`、`Loading`、`Skeleton`、`ErrorNote`、`Note`、`Stat`、`Dialog`、`Tabs`、`Facts`、`Section`、`ConnectorCard`、`lines`、`RevokeButton`、`brand`、`formatTime`、类型 `ExtensionWeb` 和看板数据的类型。`scripts/check` 拒绝看板部件引用 `web/` 的其他模块或服务端代码，也拒绝服务端代码引用 `web/`。若扩展依赖 `Skeleton`（支持 `width`、`height`、`radius`、`circle`、`className`、`style`；自身带 `aria-hidden="true"`，外层容器请加上 `role="status" aria-busy="true" aria-label={...}`），请在 `requiresSdk` 中声明 `web.skeleton`。
 
 ### 对话侧栏
 
