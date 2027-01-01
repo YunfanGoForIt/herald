@@ -353,6 +353,10 @@ export default defineChannel({
    const live = credential(space, 'feishu');
    return !stopped && live?.enabled && live.appId === c.appId;
   };
+  const isBlockedChatRow = (chatId: string) => {
+   const row: any = db.prepare('SELECT kind, space_id FROM chats WHERE app_id=? AND chat_id=?').get(c.appId, chatId);
+   return !!row && (row.kind === 'p2p' || row.space_id !== space);
+  };
   const onMessage = async (data: any) => {
    if (!current()) return;
    const m = data.message || {}, s = data.sender || {};
@@ -364,13 +368,6 @@ export default defineChannel({
    if (!text) return;
    // Other bots' messages come as sender_type 'bot' with the include_bot scopes (im:message.group_msg.include_bot:read).
    const senderId = s.sender_id?.open_id || s.sender_id?.app_id || s.sender_id?.union_id || '';
-   if (m.chat_type === 'group' && m.chat_id) {
-    // Feishu only pushes im.message.receive_v1 for groups the bot is currently in; keep membership live even when polling is off.
-    const existing: any = db.prepare('SELECT kind, space_id FROM chats WHERE app_id=? AND chat_id=?').get(c.appId, m.chat_id);
-    if (!existing || (existing.kind !== 'p2p' && existing.space_id === space)) {
-     registerChat(c.appId, space, m.chat_id, {kind: 'group', member: 1});
-    }
-   }
    const known = await senderName(c, senderId, m.chat_id, isBot);
    const inbound: Inbound = {
     messageId: m.message_id, chatId: m.chat_id, senderId, senderName: known, senderType: isBot ? 'app' : s.sender_type, text,
@@ -378,7 +375,15 @@ export default defineChannel({
     created: m.create_time ? new Date(Number(m.create_time)).toISOString() : now(),
     isPrivate: m.chat_type === 'p2p', source: 'event', system: m.message_type === 'system',
    };
-   await handle(space, c, inbound, {self: meta.openId}).catch((e: any) => {
+   const recorded = (_row: any, fresh: boolean) => {
+    if (!fresh || m.chat_type !== 'group' || !FEISHU_CHAT_ID_RE.test(String(m.chat_id || '')) || !current()) return;
+    // Feishu only pushes im.message.receive_v1 for groups the bot is currently in; keep membership live for fresh messages even when polling is off.
+    const existing: any = db.prepare('SELECT kind, space_id, member FROM chats WHERE app_id=? AND chat_id=?').get(c.appId, m.chat_id);
+    if (!existing || (existing.kind !== 'p2p' && existing.space_id === space && !existing.member)) {
+     registerChat(c.appId, space, m.chat_id, {kind: 'group', member: 1});
+    }
+   };
+   await handle(space, c, inbound, {self: meta.openId, recorded}).catch((e: any) => {
     ctx.status(tr('Message processing failed. Check the event log.','消息处理失败，请查看运行事件'));
     event('error', String(e?.message).slice(0, 300), space);
    });
@@ -401,22 +406,39 @@ export default defineChannel({
    'im.message.reaction.deleted_v1': async () => {},
    // Chat upkeep from events (free) instead of re-listing chats: membership, renames, disbanding, recalls.
    'im.chat.member.bot.added_v1': async (d: any) => {
-    if (!current() || !d?.chat_id || !FEISHU_CHAT_ID_RE.test(String(d.chat_id))) return;
-    registerChat(c.appId, space, d.chat_id, {name: d.name || undefined, kind: 'group', member: 1});
-    if (!d.name) {
-     void withTimeout(infoClient.im.chat.get({path: {chat_id: d.chat_id}}), RESOLVE_CHAT_TIMEOUT_MS)
+    const chatId = String(d?.chat_id || '');
+    if (!current() || !FEISHU_CHAT_ID_RE.test(chatId) || isBlockedChatRow(chatId)) return;
+    const eventName = typeof d?.name === 'string' && d.name.trim() ? d.name.trim().slice(0, 200) : undefined;
+    registerChat(c.appId, space, chatId, {name: eventName, kind: 'group', member: 1});
+    if (!eventName) {
+     void withTimeout(infoClient.im.chat.get({path: {chat_id: chatId}}), RESOLVE_CHAT_TIMEOUT_MS)
       .then((r: any) => {
-       const name = typeof r?.data?.name === 'string' ? r.data.name.trim() : '';
-       if (name && current()) registerChat(c.appId, space, d.chat_id, {name: name.slice(0, 200)});
+       if (r?.code !== 0 || !current()) return;
+       const name = typeof r?.data?.name === 'string' ? r.data.name.trim().slice(0, 200) : '';
+       if (!name) return;
+       const live: any = db.prepare('SELECT kind, space_id, name FROM chats WHERE app_id=? AND chat_id=?').get(c.appId, chatId);
+       if (live && live.kind === 'group' && live.space_id === space && !String(live.name || '').trim()) {
+        registerChat(c.appId, space, chatId, {name});
+       }
       })
       .catch(() => {});
     }
    },
-   'im.chat.member.bot.deleted_v1': async (d: any) => { if (current() && d?.chat_id) registerChat(c.appId, space, d.chat_id, {member: 0}); },
-   'im.chat.disbanded_v1': async (d: any) => { if (current() && d?.chat_id) registerChat(c.appId, space, d.chat_id, {member: 0}); },
+   'im.chat.member.bot.deleted_v1': async (d: any) => {
+    const chatId = String(d?.chat_id || '');
+    if (!current() || !FEISHU_CHAT_ID_RE.test(chatId) || isBlockedChatRow(chatId)) return;
+    registerChat(c.appId, space, chatId, {member: 0});
+   },
+   'im.chat.disbanded_v1': async (d: any) => {
+    const chatId = String(d?.chat_id || '');
+    if (!current() || !FEISHU_CHAT_ID_RE.test(chatId) || isBlockedChatRow(chatId)) return;
+    registerChat(c.appId, space, chatId, {member: 0});
+   },
    'im.chat.updated_v1': async (d: any) => {
-    const name = d?.after_change?.name;
-    if (current() && d?.chat_id && name) registerChat(c.appId, space, d.chat_id, {name});
+    const chatId = String(d?.chat_id || '');
+    const name = typeof d?.after_change?.name === 'string' ? d.after_change.name.trim().slice(0, 200) : '';
+    if (!current() || !FEISHU_CHAT_ID_RE.test(chatId) || !name || isBlockedChatRow(chatId)) return;
+    registerChat(c.appId, space, chatId, {name});
    },
    'im.message.recalled_v1': async (d: any) => {
     if (current() && d?.message_id) db.prepare("UPDATE chat_messages SET text='[已撤回]' WHERE app_id=? AND message_id=?").run(c.appId, d.message_id);
@@ -455,17 +477,24 @@ export default defineChannel({
  // Live bot-membership probe for channelSetup.refreshGroup and send_message(chatId=...) cache misses.
  resolveChat: async (c, _space, chatId) => {
   if (!c?.appId || !c?.appSecret || !FEISHU_CHAT_ID_RE.test(String(chatId || ''))) return null;
+  const deadline = Date.now() + RESOLVE_CHAT_TIMEOUT_MS;
+  const remaining = () => {
+   const left = deadline - Date.now();
+   if (left <= 0) throw new Error('timeout');
+   return left;
+  };
   try {
    const client = larkClient(c);
-   const r: any = await withTimeout(client.im.chatMembers.isInChat({path: {chat_id: chatId}}), RESOLVE_CHAT_TIMEOUT_MS);
+   const r: any = await withTimeout(client.im.chatMembers.isInChat({path: {chat_id: chatId}}), remaining());
    if (r?.code !== 0 || typeof r?.data?.is_in_chat !== 'boolean') return null;
    if (!r.data.is_in_chat) return {member: false};
    // Confirm via im.chat.get that this chat is actually a group/topic (never promote a 1:1 p2p DM to a group).
-   const info: any = await withTimeout(client.im.chat.get({path: {chat_id: chatId}}), RESOLVE_CHAT_TIMEOUT_MS);
+   const info: any = await withTimeout(client.im.chat.get({path: {chat_id: chatId}}), remaining());
    if (info?.code !== 0 || !info?.data) return null;
+   if (info.data.chat_status && info.data.chat_status !== 'normal') return {member: false};
    const mode = String(info.data.chat_mode || '').toLowerCase();
    if (mode === 'p2p') return {member: false};
-   if (mode && mode !== 'group' && mode !== 'topic') return null;
+   if (mode !== 'group' && mode !== 'topic') return null;
    const name = typeof info.data.name === 'string' && info.data.name.trim() ? info.data.name.trim().slice(0, 200) : undefined;
    return {member: true, ...(name ? {name} : {})};
   } catch {

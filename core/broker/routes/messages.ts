@@ -96,12 +96,41 @@ export function resolveReplyTarget(appId:string,chatId:string,rawReplyTo:unknown
 }
 
 const CHAT_ID_RE=/^[A-Za-z0-9._-]{1,128}$/;
+const isValidChatId=(id:string)=>CHAT_ID_RE.test(id)&&!id.includes('..');
 const MAX_RESOLVE_PROBES_PER_TASK=8;
+const MAX_TASK_PROBE_CACHE=2000;
 const NEGATIVE_RESOLVE_TTL_MS=60_000;
+const MAX_NEGATIVE_CACHE=4000;
 const RESOLVE_TIMEOUT_MS=8_000;
+const RESOLVE_CONCURRENCY=3;
 const taskResolveProbes=new Map<string,number>();
 const negativeResolveCache=new Map<string,number>();
+const inFlightResolves=new Map<string,Promise<{member:boolean;name?:string}|null>>();
 
+function bumpTaskResolveProbes(taskId:string,nextCount:number){
+ taskResolveProbes.delete(taskId);
+ taskResolveProbes.set(taskId,nextCount);
+ while(taskResolveProbes.size>MAX_TASK_PROBE_CACHE){
+  const oldest=taskResolveProbes.keys().next().value;
+  if(oldest===undefined)break;
+  taskResolveProbes.delete(oldest);
+ }
+}
+function setNegativeResolveCache(key:string,expiresAt:number){
+ const nowMs=Date.now();
+ negativeResolveCache.delete(key);
+ if(negativeResolveCache.size>=MAX_NEGATIVE_CACHE){
+  for(const [k,exp] of negativeResolveCache){
+   if(exp<=nowMs)negativeResolveCache.delete(k);
+  }
+ }
+ while(negativeResolveCache.size>=MAX_NEGATIVE_CACHE){
+  const oldest=negativeResolveCache.keys().next().value;
+  if(oldest===undefined)break;
+  negativeResolveCache.delete(oldest);
+ }
+ negativeResolveCache.set(key,expiresAt);
+}
 function credRevision(spaceId:string,platform:string){
  const row:any=db.prepare('SELECT value FROM credentials WHERE space_id=? AND kind=?').get(spaceId,platform);
  return hash(String(row?.value??''));
@@ -113,9 +142,26 @@ function withResolveTimeout<T>(p:Promise<T>):Promise<T>{
   p.then(v=>{clearTimeout(t);resolve(v);},e=>{clearTimeout(t);reject(e);});
  });
 }
+function probeResolveChat(
+ key:string,
+ ch:NonNullable<ReturnType<typeof channelOf>>,
+ cfg:any,
+ spaceId:string,
+ chatId:string,
+):Promise<{member:boolean;name?:string}|null>{
+ const existing=inFlightResolves.get(key);
+ if(existing)return existing;
+ const p=withResolveTimeout(Promise.resolve().then(()=>ch.resolveChat!(cfg,spaceId,chatId)))
+  .catch(()=>null)
+  .finally(()=>{
+   if(inFlightResolves.get(key)===p)inFlightResolves.delete(key);
+  });
+ inFlightResolves.set(key,p);
+ return p;
+}
 
-// Another group the bot is a member of. Returns {target} or {error: reply already sent}.
-async function otherChatTarget(w:any,b:any,reply:any):Promise<{target?:any,error?:any}>{
+// Another group the bot is a member of. Returns {target, worker} or {error: reply already sent}.
+async function otherChatTarget(req:any,w:any,b:any,reply:any):Promise<{target?:any,worker?:any,error?:any}>{
  const why=can(w.task,'message.otherChat');
  if(why)return {error:reply.code(403).send({error:why})};
  // Historic messages are not evidence of current membership. Only dispatch
@@ -133,48 +179,80 @@ async function otherChatTarget(w:any,b:any,reply:any):Promise<{target?:any,error
   }
  }
  // On cache miss (e.g. newly joined group when event push is active and polling is off), probe enabled channels that support resolveChat.
- if(!targets.length && CHAT_ID_RE.test(chatId)){
+ if(!targets.length && isValidChatId(chatId)){
   const used=taskResolveProbes.get(w.task_id)||0;
   if(used<MAX_RESOLVE_PROBES_PER_TASK){
-   taskResolveProbes.set(w.task_id,used+1);
-   if(taskResolveProbes.size>2000)taskResolveProbes.clear();
    const allowedSpaces=(web||w.space_id!=='private')
     ?[w.space_id]
     :listSpaces().map((s:any)=>String(s.id)).sort();
+   type ProbeCandidate={
+    spaceId:string;
+    platform:string;
+    ch:NonNullable<ReturnType<typeof channelOf>>;
+    cfg:any;
+    cacheKey:string;
+    revBefore:string;
+   };
+   const candidates:ProbeCandidate[]=[];
+   const nowMs=Date.now();
    for(const spaceId of allowedSpaces){
     const sp=getSpace(spaceId);
     if(!sp)continue;
     for(const platform of channelIds()){
-     if(Array.isArray(sp.connectors)&&sp.connectors.length&&!sp.connectors.includes(platform))continue;
+     if(!sp.connectors.includes(platform))continue;
      const ch=channelOf(platform);
      if(!ch?.resolveChat)continue;
      const cfg=credential(spaceId,platform);
      if(!cfg?.enabled || !cfg.appId)continue;
-     const negKey=`${spaceId}:${platform}:${cfg.appId}:${chatId}`;
-     const negUntil=negativeResolveCache.get(negKey)||0;
-     if(negUntil>Date.now())continue;
+     const cacheKey=`${spaceId}\0${platform}\0${cfg.appId}\0${chatId}`;
+     const negUntil=negativeResolveCache.get(cacheKey)||0;
+     if(negUntil>nowMs)continue;
+     if(negUntil)negativeResolveCache.delete(cacheKey);
      // Never probe or overwrite a chat already bound as p2p or owned by another space on this app.
      const existingBefore:any=db.prepare('SELECT space_id,kind FROM chats WHERE app_id=? AND chat_id=?').get(cfg.appId,chatId);
      if(existingBefore && (existingBefore.kind==='p2p' || existingBefore.space_id!==spaceId))continue;
-     const revBefore=credRevision(spaceId,platform);
-     let res:{member:boolean;name?:string}|null=null;
-     try{res=await withResolveTimeout(ch.resolveChat(cfg,spaceId,chatId));}catch{res=null;}
-     // TOCTOU re-checks after async probe: verify credential revision, chat row, and task permission are still valid.
-     if(credRevision(spaceId,platform)!==revBefore)continue;
-     const liveCfg=credential(spaceId,platform);
-     if(!liveCfg?.enabled || liveCfg.appId!==cfg.appId)continue;
-     if(can(w.task,'message.otherChat'))return {error:reply.code(403).send({error:can(w.task,'message.otherChat')})};
-     const existingAfter:any=db.prepare('SELECT space_id,kind FROM chats WHERE app_id=? AND chat_id=?').get(cfg.appId,chatId);
-     if(existingAfter && (existingAfter.kind==='p2p' || existingAfter.space_id!==spaceId))continue;
-     if(!res?.member){
-      negativeResolveCache.set(negKey,Date.now()+NEGATIVE_RESOLVE_TTL_MS);
-      if(negativeResolveCache.size>4000)negativeResolveCache.clear();
+     candidates.push({spaceId,platform,ch,cfg,cacheKey,revBefore:credRevision(spaceId,platform)});
+    }
+   }
+   if(candidates.length){
+    bumpTaskResolveProbes(w.task_id,used+1);
+    const results=new Array<{member:boolean;name?:string}|null>(candidates.length).fill(null);
+    let nextIdx=0;
+    const concurrency=Math.min(RESOLVE_CONCURRENCY,candidates.length);
+    await Promise.all(Array.from({length:concurrency},async()=>{
+     while(true){
+      const idx=nextIdx++;
+      if(idx>=candidates.length)return;
+      const c=candidates[idx];
+      results[idx]=await probeResolveChat(c.cacheKey,c.ch,c.cfg,c.spaceId,chatId);
+     }
+    }));
+    // Re-authenticate and reload the live task row after awaiting external I/O so status, grants and taint stay fresh.
+    w=worker(req);
+    const sendDeniedAfter=can(w.task,'message.send');
+    if(sendDeniedAfter)return {error:reply.code(403).send({error:sendDeniedAfter})};
+    const otherDeniedAfter=can(w.task,'message.otherChat');
+    if(otherDeniedAfter)return {error:reply.code(403).send({error:otherDeniedAfter})};
+    const freshWeb=JSON.parse(w.task.origin).platform==='web';
+    for(let i=0;i<candidates.length;i++){
+     const c=candidates[i];
+     const res=results[i];
+     if(freshWeb && c.spaceId!==w.space_id)continue;
+     if(!getSpace(c.spaceId)?.connectors.includes(c.platform))continue;
+     if(credRevision(c.spaceId,c.platform)!==c.revBefore)continue;
+     const liveCfg=credential(c.spaceId,c.platform);
+     if(!liveCfg?.enabled || liveCfg.appId!==c.cfg.appId)continue;
+     const existingAfter:any=db.prepare('SELECT space_id,kind FROM chats WHERE app_id=? AND chat_id=?').get(c.cfg.appId,chatId);
+     if(existingAfter && (existingAfter.kind==='p2p' || existingAfter.space_id!==c.spaceId))continue;
+     if(!res || typeof res.member!=='boolean')continue;
+     if(!res.member){
+      setNegativeResolveCache(c.cacheKey,Date.now()+NEGATIVE_RESOLVE_TTL_MS);
       continue;
      }
-     negativeResolveCache.delete(negKey);
+     negativeResolveCache.delete(c.cacheKey);
      const name=typeof res.name==='string'&&res.name.trim()?res.name.trim().slice(0,200):undefined;
-     registerChat(cfg.appId,spaceId,chatId,{kind:'group',member:1,...(name?{name}:{})});
-     targets.push({chat:{app_id:cfg.appId,space_id:spaceId,chat_id:chatId},platform,cfg:liveCfg});
+     registerChat(c.cfg.appId,c.spaceId,chatId,{kind:'group',member:1,...(name?{name}:{})});
+     targets.push({chat:{app_id:c.cfg.appId,space_id:c.spaceId,chat_id:chatId},platform:c.platform,cfg:liveCfg});
     }
    }
   }
@@ -185,18 +263,19 @@ async function otherChatTarget(w:any,b:any,reply:any):Promise<{target?:any,error
  const globalGroup=!!channelOf(platform)?.globalGroups&&globalGroupAllowed(String(chat.space_id),platform,cfg,String(chat.chat_id));
  const resolvedReply=b.replyTo?resolveReplyTarget(cfg.appId,String(chat.chat_id),b.replyTo):{messageId:null,threadId:null};
  if(resolvedReply.error)return {error:reply.code(400).send({error:resolvedReply.error})};
- return {target:{platform,configSpace:chat.space_id,appId:cfg.appId,chatId:chat.chat_id,messageId:resolvedReply.messageId,threadId:resolvedReply.threadId,isPrivate:false,globalGroup}};
+ return {target:{platform,configSpace:chat.space_id,appId:cfg.appId,chatId:chat.chat_id,messageId:resolvedReply.messageId,threadId:resolvedReply.threadId,isPrivate:false,globalGroup},worker:w};
 }
 
 // POST /send (send_message).
 const SEND_AHEAD_MAX_MS=14*86400e3;
 async function sendMessage(req:any,reply:any){
- const w=worker(req),b=req.body||{};
+ let w=worker(req);
+ const b=req.body||{};
  const sendDenied=can(w.task,'message.send');
  if(sendDenied)return reply.code(403).send({error:sendDenied});
  const text=String(b.text||'').trim().slice(0,MESSAGE_MAX);
  // Resolve target before validating attachments so oversized files (e.g. >5MB QQ, >30MB general) turn into expiring links.
- const origin=JSON.parse(w.task.origin);
+ let origin=JSON.parse(w.task.origin);
  if(origin.cli){
   let cliFiles:any[]=[];
   try{cliFiles=attachmentsFor(w.task,b.files);}catch(e:any){return reply.code(400).send({error:e.message});}
@@ -210,8 +289,10 @@ async function sendMessage(req:any,reply:any){
   if(!t)return reply.code(b.via?400:409).send({error:b.via?tr("The {first} bot cannot message the owner privately. Set via to a company space ID or name.", "没有能私信本人的「{first}」机器人：via 用公司空间 id 或名称", {first: String(b.via).slice(0,40)}):tr("No private chat is available for the owner.", "没有可用的本人私聊入口")});
   target=t;
  }else if(b.chatId&&b.chatId!==origin.chatId){
-  const other=await otherChatTarget(w,b,reply);
+  const other=await otherChatTarget(req,w,b,reply);
   if(other.error)return other.error;
+  w=other.worker;
+  origin=JSON.parse(w.task.origin);
   target=other.target;
  }else if(!origin.chatId)return reply.code(400).send({error:tr("Dashboard tasks require chatId or to=owner.", "看板任务没有聊天来源；请指定 chatId 或 to=owner")});
  else if(b.replyTo){
