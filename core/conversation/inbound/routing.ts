@@ -55,7 +55,11 @@ export async function receive(channel: Channel, configSpace: string, config: any
  }
  if ((ambient || (row.implicit && implicit)) && groupQuietUntil(m)) { markHandled(row.id,'quiet'); return; }
  if (ambient) return ambientCollect(configSpace, channel, c, m, row);
- if (m.backfill || !(row.addressed || (row.implicit && collabSettings().implicitReplies))) return;
+ if (m.backfill) {
+  if (row.addressed && !row.handled) markHandled(row.id, 'ignored');
+  return;
+ }
+ if (!(row.addressed || (row.implicit && collabSettings().implicitReplies))) return;
  const privateEntry = isSupervisor(configSpace, channel.id, c.appId) && m.isPrivate && isOwner && !!c.privateChatId && m.chatId === c.privateChatId;
  const globalGroup = !!channel.globalGroups && !m.isPrivate && globalGroupAllowed(configSpace, channel.id, c, m.chatId);
  const space = privateEntry || globalGroup ? 'private' : configSpace;
@@ -123,7 +127,10 @@ export async function receive(channel: Channel, configSpace: string, config: any
    return;
   }
   if (implicit) {
-   if (m.senderType === 'app' && !agentBudgetOk(c.appId, m.chatId, false)) return;
+   if (m.senderType === 'app' && !agentBudgetOk(c.appId, m.chatId, false)) {
+    markHandled(row.id, 'budget');
+    return;
+   }
    const id = await taskCreate(space, tr('Listening: ','旁听：') + command.replace(/\s+/g, ' ').slice(0, 70), command, 'qa', {...origin, implicit: true}, true);
    link(id);
    return;
@@ -188,6 +195,7 @@ export async function receive(channel: Channel, configSpace: string, config: any
    if (reply) {
     if (!quietRefusal(origin,!/^\/(拒绝|reject)(?:\s|$)/i.test(command))) enqueue(origin,reply,{kind:'notice'});
     else react(collabSettings().okEmoji||'Get');
+    markHandled(row.id, 'replied');
     return;
    }
   }

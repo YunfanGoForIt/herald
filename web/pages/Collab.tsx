@@ -17,6 +17,11 @@ const tr = createTranslator(messages);
 function callStatus(c: CollabCall): { label: string; tone: Tone } {
   if (c.handled === 'reacted') return { label: tr('reacted'), tone: 'muted' };
   if (c.handled === 'ignored') return { label: tr('ignored'), tone: 'muted' };
+  if (c.handled === 'replied') return { label: tr('replied'), tone: 'ok' };
+  if (c.handled === 'budget') return { label: tr('budgetLimited'), tone: 'muted' };
+  if (c.handled === 'quiet') return { label: tr('quietHours'), tone: 'muted' };
+  if (c.handled === 'denied') return { label: tr('denied'), tone: 'muted' };
+  if (c.handled === 'dismissed') return { label: tr('dismissed'), tone: 'muted' };
   if (c.implicit && c.task_status === 'complete' && /^\s*(\[静默\]|静默)?\s*$/.test(c.task_result || '')) {
     return { label: tr('listenedQuietly'), tone: 'muted' };
   }
@@ -30,7 +35,7 @@ function callStatus(c: CollabCall): { label: string; tone: Tone } {
 
 /** Group collaboration: who called Herald, which chats are watched, and the reply policy. */
 export default function Collab() {
-  const { run, openTask, spaceName } = useApp();
+  const { run, openTask, spaceName, refresh } = useApp();
   const { data, error, reload } = useAsync(() => api.collab(), []);
   const [view, setView] = useState<'calls' | 'chats' | 'agents' | 'settings'>('calls');
   const [busy, wrap] = useBusy();
@@ -72,7 +77,7 @@ export default function Collab() {
               {data.calls.map((c, i) => {
                 const s = callStatus(c);
                 return (
-                  <li key={i}>
+                  <li key={c.id || i}>
                     <span className={`event-kind tone-${s.tone}`} />
                     <div>
                       <p>
@@ -84,7 +89,27 @@ export default function Collab() {
                         {c.chat_name || tr('privateChat')} · {spaceName(c.space_id)} · {relativeTime(c.created)} ·{' '}
                         {c.task_id
                           ? <button type="button" className="link" onClick={() => openTask(c.task_id!)}>{s.label}</button>
-                          : s.label}
+                          : <>
+                              {s.label}
+                              {c.addressed && !c.handled && c.id ? (
+                                <>
+                                  {' · '}
+                                  <button
+                                    type="button"
+                                    className="link"
+                                    disabled={busy}
+                                    onClick={() => wrap(async () => {
+                                      if (await run(() => api.dismissCall(c.id), tr('callDismissed'))) {
+                                        reload();
+                                        void refresh();
+                                      }
+                                    })}
+                                  >
+                                    {tr('dismissCall')}
+                                  </button>
+                                </>
+                              ) : null}
+                            </>}
                       </small>
                     </div>
                   </li>

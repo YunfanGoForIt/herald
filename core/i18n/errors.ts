@@ -86,6 +86,7 @@ const messages: Record<string, [string, string]> = {
  SPACE_READ_ONLY: ['当前空间仅授予只读权限', 'You have read-only access to this space.'],
  GUEST_READ_ONLY: ['访客账号仅限只读访问', 'Guest accounts have read-only access.'],
  COLLAB_ADMIN_REQUIRED: ['群协作需要完整的空间权限', 'Group collaboration requires access to all spaces.'],
+ COLLAB_CALL_NOT_FOUND: ['未找到待处理的呼叫记录', 'Pending mention was not found.'],
  TASK_SPACE_INVALID: ['请选择可执行的场景', 'Choose a space where tasks can run.'],
  TASK_NOT_FOUND: ['任务不存在', 'Task not found.'],
  TASK_ACCESS_DENIED: ['无权访问该任务', 'You do not have access to this task.'],

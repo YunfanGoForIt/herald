@@ -53,7 +53,7 @@ export function agentBudgetOk(appId:string,chatId:string,addressed=true){
 }
 const CHATS_SQL="SELECT c.*,(SELECT COUNT(*) FROM chat_messages m WHERE m.app_id=c.app_id AND m.chat_id=c.chat_id) messages "
  +"FROM chats c WHERE c.kind!='p2p' ORDER BY c.last_message DESC NULLS LAST";
-const callsSql = (includePrivate: boolean) => "SELECT m.space_id,m.chat_id,c.name chat_name,m.sender_name,m.sender_type,substr(m.text,1,300) text,m.created,"
+const callsSql = (includePrivate: boolean) => "SELECT m.id,m.space_id,m.chat_id,c.name chat_name,m.sender_name,m.sender_type,substr(m.text,1,300) text,m.created,"
  +"m.addressed,m.for_owner,m.implicit,m.task_id,m.handled,t.status task_status,t.result task_result FROM chat_messages m "
  +"LEFT JOIN chats c ON c.app_id=m.app_id AND c.chat_id=m.chat_id LEFT JOIN tasks t ON t.id=m.task_id "
  +`WHERE (m.addressed=1 OR m.for_owner=1 OR m.implicit=1) ${includePrivate ? '' : "AND c.kind!='p2p'"} ORDER BY m.created DESC LIMIT 60`;
@@ -66,6 +66,22 @@ export function collabState(includePrivate = false){
   calls:db.prepare(includePrivate ? CALLS_SQL : GROUP_CALLS_SQL).all(),
   agents:db.prepare("SELECT * FROM agents ORDER BY kind,messages DESC LIMIT 80").all(),
  };
+}
+export function pendingCollabCount(includePrivate = false): number {
+ const row = db.prepare(`SELECT COUNT(*) n FROM (
+  SELECT m.addressed,m.task_id,m.handled FROM chat_messages m
+  LEFT JOIN chats c ON c.app_id=m.app_id AND c.chat_id=m.chat_id
+  WHERE (m.addressed=1 OR m.for_owner=1 OR m.implicit=1) ${includePrivate ? '' : "AND c.kind!='p2p'"}
+  ORDER BY m.created DESC LIMIT 60
+ ) WHERE addressed=1 AND task_id IS NULL AND handled IS NULL`).get() as any;
+ return Number(row?.n || 0);
+}
+export function dismissCollabCall(id: string, includePrivate = false): boolean {
+ const res = db.prepare(`UPDATE chat_messages SET handled='dismissed'
+  WHERE id=? AND addressed=1 AND task_id IS NULL AND handled IS NULL
+    AND (?=1 OR EXISTS (SELECT 1 FROM chats c WHERE c.app_id=chat_messages.app_id AND c.chat_id=chat_messages.chat_id AND c.kind!='p2p'))`)
+  .run(id, includePrivate ? 1 : 0);
+ return res.changes > 0;
 }
 export function saveCollabSettings(p:any){
  setSetting('collab',{...getSetting('collab',{}),...p});
